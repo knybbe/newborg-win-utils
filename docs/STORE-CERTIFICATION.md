@@ -37,7 +37,7 @@ for local sideloading and WACK testing.)
 | Target | Build Verification | Runtime Verification |
 |---|---|---|
 | `x86_64-pc-windows-msvc` (x64) | Full release build (`cargo build --release --target x86_64-pc-windows-msvc`) + MSIX pack & bundle | Unit/vector/fuzz tests (`cargo test --workspace`), `--selftest`, `--selftest-shot`, manual feature walkthrough on Windows 11 x64 |
-| `aarch64-pc-windows-msvc` (ARM64) | Cross-check verified (`cargo check --workspace --target aarch64-pc-windows-msvc`); release link & MSIX pack require Visual Studio ARM64 MSVC libraries (or `-Arm64BinDir` from an ARM64 build runner) | **Build-only** unless executed on physical Windows 11 ARM64 hardware (e.g. Snapdragon X / Surface Pro ARM64) |
+| `aarch64-pc-windows-msvc` (ARM64) | Release binaries cross-built on Linux with `cargo xwin build --release --target aarch64-pc-windows-msvc` (clang/lld + xwin MSVC CRT/SDK), resources embedded, PE machine ARM64 (0xAA64); packed into `NewborgWinUtils_0.1.0.0_arm64.msix` and the x64+ARM64 `.msixbundle` with `scripts\build-msix.ps1 -Arm64BinDir` (2026-11-22) | **Built and packaged only, never run.** No ARM64 Windows device was available. WACK results for ARM64 are static only (run from an x64 machine). |
 
 ## 4. Draft "Notes for Certification" (Partner Center Submission Text)
 

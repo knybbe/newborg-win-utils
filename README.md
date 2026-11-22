@@ -101,3 +101,14 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
+## ARM64 builds without Visual Studio ARM64 tools
+
+The ARM64 executables can be cross-built on Linux or any machine with clang/lld:
+
+```bash
+cargo install --locked cargo-xwin
+cargo xwin build --release --target aarch64-pc-windows-msvc
+```
+
+`cargo xwin` downloads the MSVC CRT and Windows SDK libraries (accepting Microsoft's licence for them). Copy `target/aarch64-pc-windows-msvc/release/*.exe` to the Windows packaging machine and run `scripts\build-msix.ps1 -Arm64BinDir <dir>`.
