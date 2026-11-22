@@ -171,6 +171,9 @@ pub fn run_snap_selftest(out_path: &Path) -> i32 {
                 class_name: "NewborgWinUtils.SelfTestTarget",
                 title: "Newborg Snap Self-Test",
                 style: (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0,
+                // Topmost so the synthetic drag always grabs OUR window even when another
+                // process owns the foreground (SetForegroundWindow may be refused).
+                ex_style: 0x0000_0008, // WS_EX_TOPMOST
                 x: start_x,
                 y: start_y,
                 width: 520,
@@ -212,6 +215,39 @@ pub fn run_snap_selftest(out_path: &Path) -> i32 {
     let vis_before = winpos::visible_frame(test_hwnd).unwrap_or(PixelRect::new(start_x, start_y, 520, 360));
     let grab = PixelPoint::new(vis_before.x + vis_before.width / 2, vis_before.y + 14);
     let dest = expected.center();
+
+    // Safety net: never synthesise a drag on somebody else's window.
+    let under = winpos::window_at(grab.x, grab.y);
+    if under != test_hwnd {
+        {
+            let mut st = app.borrow_mut();
+            snap::reset(&mut st, ResetReason::Shutdown);
+            st.overlays.destroy_all();
+            if let Some(it) = st.input_thread.take() {
+                it.stop();
+            }
+        }
+        let _ = newborg_platform::window::post(test_hwnd, newborg_platform::window::wm::WM_CLOSE, 0, 0);
+        if let Some(t) = target_thread {
+            let _ = t.join();
+        }
+        destroy(ctrl_hwnd);
+        write_json(
+            out_path,
+            &SnapTestReport {
+                passed: false,
+                expected: Some(expected),
+                actual: None,
+                error: Some(format!(
+                    "aborted: the grab point {},{} is covered by another window (\"{}\"); no input was sent",
+                    grab.x,
+                    grab.y,
+                    winpos::title(under)
+                )),
+            },
+        );
+        return 1;
+    }
 
     // Drive SendInput from a background thread while the main thread pumps controller events.
     let driver = std::thread::Builder::new()
@@ -281,6 +317,8 @@ pub fn run_shot_selftest(out_path: &Path) -> i32 {
         class_name: "NewborgWinUtils.SelfTestShot",
         title: "Newborg Screenshot Self-Test",
         style: (WS_OVERLAPPEDWINDOW | WS_VISIBLE).0,
+        ex_style: 0x0000_0008, // WS_EX_TOPMOST so occluding windows cannot spoil the capture
+
         x: 160,
         y: 120,
         width: 640,

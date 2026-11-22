@@ -6,14 +6,14 @@ use crate::util::{from_wide, rect_from, Hwnd};
 use newborg_core::geometry::PixelRect;
 use newborg_core::placement::FrameInsets;
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW,
     GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos,
-    ShowWindow, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WS_CHILD,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
+    WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 pub fn foreground_window() -> Hwnd {
@@ -25,6 +25,19 @@ pub fn foreground_window() -> Hwnd {
         }
         let root = GetAncestor(f, GA_ROOT);
         Hwnd::from_raw(if root.0.is_null() { f } else { root })
+    }
+}
+
+/// Top-level window under a physical-pixel screen point (null if none).
+pub fn window_at(x: i32, y: i32) -> Hwnd {
+    // SAFETY: WindowFromPoint/GetAncestor have no preconditions and tolerate null handles.
+    unsafe {
+        let w = WindowFromPoint(POINT { x, y });
+        if w.0.is_null() {
+            return Hwnd::NULL;
+        }
+        let root = GetAncestor(w, GA_ROOT);
+        Hwnd::from_raw(if root.0.is_null() { w } else { root })
     }
 }
 

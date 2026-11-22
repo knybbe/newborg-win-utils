@@ -229,12 +229,19 @@ fn capture_window_wgc(hwnd: Hwnd) -> Result<CapturedImage, String> {
     let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd.raw()) }
         .map_err(|e| format!("WGC CreateForWindow failed: {e}"))?;
     let raw = capture_wgc_item(&item)?;
-    // WGC captures the outer window rect; crop to the visible DWM frame to remove invisible borders.
+    // On current Windows, WGC window frames are already the visible DWM frame (no invisible
+    // resize borders). Only crop when the frame is the outer GetWindowRect size, otherwise a
+    // second inset crop would cut real pixels off the left/top edge.
     if let (Some(win_r), Some(vis_r)) = (winpos::window_rect(hwnd), winpos::visible_frame(hwnd)) {
-        let insets = FrameInsets::measure(&win_r, &vis_r);
-        let crop = PixelRect::new(insets.left, insets.top, vis_r.width, vis_r.height);
-        if let Some(tight) = crop_bgra(&raw, &crop) {
-            return Ok(tight);
+        let (fw, fh) = (raw.width as i32, raw.height as i32);
+        let outer_sized = (fw - win_r.width).abs() <= 1 && (fh - win_r.height).abs() <= 1;
+        let visible_sized = (fw - vis_r.width).abs() <= 1 && (fh - vis_r.height).abs() <= 1;
+        if outer_sized && !visible_sized {
+            let insets = FrameInsets::measure(&win_r, &vis_r);
+            let crop = PixelRect::new(insets.left, insets.top, vis_r.width, vis_r.height);
+            if let Some(tight) = crop_bgra(&raw, &crop) {
+                return Ok(tight);
+            }
         }
     }
     Ok(raw)
