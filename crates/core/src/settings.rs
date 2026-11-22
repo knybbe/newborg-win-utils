@@ -40,7 +40,13 @@ pub struct SnapSettings {
 
 impl Default for SnapSettings {
     fn default() -> Self {
-        SnapSettings { enabled: true, modifier: SnapModifier::Shift, show_overlay: true, show_zone_numbers: true, band: 12 }
+        SnapSettings {
+            enabled: true,
+            modifier: SnapModifier::Shift,
+            show_overlay: true,
+            show_zone_numbers: true,
+            band: 12,
+        }
     }
 }
 
@@ -181,7 +187,8 @@ mod tests {
     #[test]
     fn partial_and_unknown_fields() {
         let s: AppSettings =
-            serde_json::from_str(r#"{"snap":{"modifier":"alt"},"future":1,"hotkeys":{"windowMenu":false}}"#).unwrap();
+            serde_json::from_str(r#"{"snap":{"modifier":"alt"},"future":1,"hotkeys":{"windowMenu":false}}"#)
+                .unwrap();
         assert_eq!(s.snap.modifier, SnapModifier::Alt);
         assert!(s.snap.enabled);
         assert!(!s.hotkey_enabled(HotkeyAction::WindowMenu));

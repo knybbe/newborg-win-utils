@@ -114,7 +114,12 @@ pub struct ZoneLayout {
 impl ZoneLayout {
     pub const MAX_ZONES: usize = 256;
 
-    pub fn new(name: impl Into<String>, display_key: DisplayLayoutKey, usable_rect: PixelRect, zones: Vec<Zone>) -> Self {
+    pub fn new(
+        name: impl Into<String>,
+        display_key: DisplayLayoutKey,
+        usable_rect: PixelRect,
+        zones: Vec<Zone>,
+    ) -> Self {
         ZoneLayout { id: LayoutId::new_random(), name: name.into(), display_key, usable_rect, zones }
     }
 

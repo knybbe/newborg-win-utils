@@ -15,18 +15,17 @@ pub fn availability(st: &AppState) -> (bool, Option<String>) {
         return (false, Some("Could not query Windows display configuration.".into()));
     };
     let endpoints = cfg.endpoints();
-    let enrollment = st
-        .profiles
-        .value
-        .enrollment
-        .clone()
-        .or_else(|| DuoConnection::propose_enrollment(&endpoints));
+    let enrollment =
+        st.profiles.value.enrollment.clone().or_else(|| DuoConnection::propose_enrollment(&endpoints));
     match DuoConnection::resolve(&endpoints, enrollment.as_ref()) {
         DuoConnection::Both(_, _) => (true, None),
         DuoConnection::Ambiguous => {
             (false, Some("Two extra displays could not be distinguished uniquely.".into()))
         }
-        _ => (false, Some("Connect two extra displays alongside your primary display to use Duo presets.".into())),
+        _ => (
+            false,
+            Some("Connect two extra displays alongside your primary display to use Duo presets.".into()),
+        ),
     }
 }
 
@@ -40,7 +39,11 @@ pub fn apply_preset(st: &mut AppState, arrangement: Arrangement) {
     let cfg = match DisplayConfig::query() {
         Ok(c) => c,
         Err(e) => {
-            dialogs::message_box_error(st.controller, "Display presets", &format!("Could not read displays (error {e})."));
+            dialogs::message_box_error(
+                st.controller,
+                "Display presets",
+                &format!("Could not read displays (error {e})."),
+            );
             return;
         }
     };
@@ -104,12 +107,8 @@ pub fn apply_preset(st: &mut AppState, arrangement: Arrangement) {
 pub fn swap_duo_screens(st: &mut AppState) {
     let Ok(cfg) = DisplayConfig::query() else { return };
     let endpoints = cfg.endpoints();
-    let current = st
-        .profiles
-        .value
-        .enrollment
-        .clone()
-        .or_else(|| DuoConnection::propose_enrollment(&endpoints));
+    let current =
+        st.profiles.value.enrollment.clone().or_else(|| DuoConnection::propose_enrollment(&endpoints));
     if let Some(mut e) = current {
         std::mem::swap(&mut e.upper, &mut e.lower);
         if let Err(err) = st.profiles.update(|p| p.enrollment = Some(e)) {

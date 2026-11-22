@@ -30,7 +30,12 @@ impl RectF {
     }
     /// Rounds to whole pixels (half away from zero).
     pub fn to_px(&self) -> PixelRect {
-        PixelRect::new(self.x.round() as i32, self.y.round() as i32, self.width.round() as i32, self.height.round() as i32)
+        PixelRect::new(
+            self.x.round() as i32,
+            self.y.round() as i32,
+            self.width.round() as i32,
+            self.height.round() as i32,
+        )
     }
 }
 
@@ -171,7 +176,12 @@ impl DimensionPreservation {
 }
 
 /// The size a window should get for an aspect ratio, keeping one dimension.
-pub fn aspect_target_size(width: f64, height: f64, ratio: &AspectRatio, keep: DimensionPreservation) -> (f64, f64) {
+pub fn aspect_target_size(
+    width: f64,
+    height: f64,
+    ratio: &AspectRatio,
+    keep: DimensionPreservation,
+) -> (f64, f64) {
     match keep {
         DimensionPreservation::PreserveWidth => (width, (width / ratio.ratio()).round()),
         DimensionPreservation::PreserveHeight => ((height * ratio.ratio()).round(), height),
@@ -230,7 +240,12 @@ pub fn calculate_adjusted_frame(
 /// The region rectangle while dragging from `anchor` to `current` (both inclusive pixels),
 /// optionally locked to an aspect ratio (the larger extent wins, the other follows), clamped to
 /// `bounds` (shrinking proportionally from the anchor when locked).
-pub fn region_rect(anchor: PixelPoint, current: PixelPoint, aspect: Option<&AspectRatio>, bounds: &PixelRect) -> PixelRect {
+pub fn region_rect(
+    anchor: PixelPoint,
+    current: PixelPoint,
+    aspect: Option<&AspectRatio>,
+    bounds: &PixelRect,
+) -> PixelRect {
     let dx = current.x - anchor.x;
     let dy = current.y - anchor.y;
     let sx = if dx < 0 { -1 } else { 1 };
@@ -238,8 +253,10 @@ pub fn region_rect(anchor: PixelPoint, current: PixelPoint, aspect: Option<&Aspe
     let mut w = f64::from(dx.abs() + 1);
     let mut h = f64::from(dy.abs() + 1);
     // Room available from the anchor in the drag direction.
-    let room_w = f64::from(if sx > 0 { bounds.max_x() - anchor.x } else { anchor.x - bounds.min_x() + 1 }).max(1.0);
-    let room_h = f64::from(if sy > 0 { bounds.max_y() - anchor.y } else { anchor.y - bounds.min_y() + 1 }).max(1.0);
+    let room_w =
+        f64::from(if sx > 0 { bounds.max_x() - anchor.x } else { anchor.x - bounds.min_x() + 1 }).max(1.0);
+    let room_h =
+        f64::from(if sy > 0 { bounds.max_y() - anchor.y } else { anchor.y - bounds.min_y() + 1 }).max(1.0);
     if let Some(a) = aspect {
         let r = a.ratio();
         if w >= h * r {
@@ -294,7 +311,8 @@ mod tests {
         assert!((a("16:9").ratio() - 16.0 / 9.0).abs() < 1e-4);
         assert!((a("1:1").ratio() - 1.0).abs() < 1e-4);
         assert_eq!(a("40:9").display_label(), "40:9");
-        for (id, w) in [("4:9", 400.0), ("8:9", 800.0), ("12:9", 1200.0), ("16:9", 1600.0), ("24:9", 2400.0)] {
+        for (id, w) in [("4:9", 400.0), ("8:9", 800.0), ("12:9", 1200.0), ("16:9", 1600.0), ("24:9", 2400.0)]
+        {
             assert_eq!((900.0 * a(id).ratio()).round(), w);
         }
         assert_eq!(AspectRatio::standard_presets().len(), 13);
@@ -302,9 +320,18 @@ mod tests {
 
     #[test]
     fn preservation() {
-        assert_eq!(aspect_target_size(1920.0, 500.0, &a("16:9"), DimensionPreservation::PreserveWidth), (1920.0, 1080.0));
-        assert_eq!(aspect_target_size(1920.0, 500.0, &a("4:3"), DimensionPreservation::PreserveWidth), (1920.0, 1440.0));
-        assert_eq!(aspect_target_size(10.0, 1080.0, &a("1:1"), DimensionPreservation::PreserveHeight), (1080.0, 1080.0));
+        assert_eq!(
+            aspect_target_size(1920.0, 500.0, &a("16:9"), DimensionPreservation::PreserveWidth),
+            (1920.0, 1080.0)
+        );
+        assert_eq!(
+            aspect_target_size(1920.0, 500.0, &a("4:3"), DimensionPreservation::PreserveWidth),
+            (1920.0, 1440.0)
+        );
+        assert_eq!(
+            aspect_target_size(10.0, 1080.0, &a("1:1"), DimensionPreservation::PreserveHeight),
+            (1080.0, 1080.0)
+        );
     }
 
     #[test]
@@ -318,8 +345,14 @@ mod tests {
     #[test]
     fn region_free_and_locked() {
         let b = PixelRect::new(0, 0, 1920, 1080);
-        assert_eq!(region_rect(PixelPoint::new(10, 10), PixelPoint::new(109, 59), None, &b), PixelRect::new(10, 10, 100, 50));
-        assert_eq!(region_rect(PixelPoint::new(109, 59), PixelPoint::new(10, 10), None, &b), PixelRect::new(10, 10, 100, 50));
+        assert_eq!(
+            region_rect(PixelPoint::new(10, 10), PixelPoint::new(109, 59), None, &b),
+            PixelRect::new(10, 10, 100, 50)
+        );
+        assert_eq!(
+            region_rect(PixelPoint::new(109, 59), PixelPoint::new(10, 10), None, &b),
+            PixelRect::new(10, 10, 100, 50)
+        );
         assert_eq!(
             region_rect(PixelPoint::new(0, 0), PixelPoint::new(1599, 10), Some(&a("16:9")), &b),
             PixelRect::new(0, 0, 1600, 900)

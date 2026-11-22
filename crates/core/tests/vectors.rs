@@ -43,7 +43,8 @@ fn zone_selection() {
     let v = load("zone_selection.json");
     for c in v["cases"].as_array().unwrap() {
         let zones: Vec<Zone> = de(&c["zones"]);
-        let mut s = ZoneSelector::new(c["band"].as_i64().unwrap() as i32, c["hysteresis"].as_i64().unwrap() as i32);
+        let mut s =
+            ZoneSelector::new(c["band"].as_i64().unwrap() as i32, c["hysteresis"].as_i64().unwrap() as i32);
         for step in c["steps"].as_array().unwrap() {
             let p: PixelPoint = de(&step["point"]);
             let want: Option<ZoneSelection> = de(&step["expect"]);
@@ -163,7 +164,11 @@ fn aspect_ratio() {
         let a = AspectRatio::by_id(c["aspect"].as_str().unwrap()).unwrap();
         let keep: DimensionPreservation = de(&c["keep"]);
         let got = aspect_target_size(c["width"].as_f64().unwrap(), c["height"].as_f64().unwrap(), &a, keep);
-        assert_eq!(got, (c["expect"]["width"].as_f64().unwrap(), c["expect"]["height"].as_f64().unwrap()), "{c}");
+        assert_eq!(
+            got,
+            (c["expect"]["width"].as_f64().unwrap(), c["expect"]["height"].as_f64().unwrap()),
+            "{c}"
+        );
     }
     for c in v["windowPresets"].as_array().unwrap() {
         let p = WindowSizePreset::by_id(c["id"].as_str().unwrap()).unwrap();

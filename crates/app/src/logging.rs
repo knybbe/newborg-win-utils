@@ -46,7 +46,8 @@ impl Log for RotatingLogger {
 /// and installs a global panic hook that records panics to the log before unwinding.
 pub fn init() {
     let dir = paths::logs_dir();
-    let writer = RotatingLog::open(&dir, "newborg", RotatingLog::DEFAULT_MAX_BYTES, RotatingLog::DEFAULT_KEEP).ok();
+    let writer =
+        RotatingLog::open(&dir, "newborg", RotatingLog::DEFAULT_MAX_BYTES, RotatingLog::DEFAULT_KEEP).ok();
     let logger = Box::leak(Box::new(RotatingLogger { writer: Mutex::new(writer) }));
     if log::set_logger(logger).is_ok() {
         log::set_max_level(LevelFilter::Info);

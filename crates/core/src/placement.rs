@@ -130,7 +130,8 @@ mod tests {
 
     #[test]
     fn bogus_insets_ignored() {
-        let i = FrameInsets::measure(&PixelRect::new(0, 0, 100, 100), &PixelRect::new(-32000, -32000, 10, 10));
+        let i =
+            FrameInsets::measure(&PixelRect::new(0, 0, 100, 100), &PixelRect::new(-32000, -32000, 10, 10));
         assert_eq!(i, FrameInsets::default());
     }
 

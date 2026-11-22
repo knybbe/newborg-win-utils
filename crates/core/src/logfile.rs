@@ -21,7 +21,14 @@ impl RotatingLog {
     pub fn open(dir: impl Into<PathBuf>, stem: &str, max_bytes: u64, keep: usize) -> io::Result<RotatingLog> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)?;
-        let mut log = RotatingLog { dir, stem: stem.to_string(), max_bytes: max_bytes.max(1024), keep: keep.max(1), file: None, size: 0 };
+        let mut log = RotatingLog {
+            dir,
+            stem: stem.to_string(),
+            max_bytes: max_bytes.max(1024),
+            keep: keep.max(1),
+            file: None,
+            size: 0,
+        };
         log.reopen()?;
         Ok(log)
     }

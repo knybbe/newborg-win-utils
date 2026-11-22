@@ -222,7 +222,8 @@ impl Canvas {
     /// Size of a label drawn with `draw_label`.
     pub fn label_size(text: &str, scale: i32) -> (i32, i32) {
         let scale = scale.max(1);
-        let w: i32 = text.chars().map(|ch| if glyph(ch).is_some() { 6 } else { 3 }).sum::<i32>() * scale - scale;
+        let w: i32 =
+            text.chars().map(|ch| if glyph(ch).is_some() { 6 } else { 3 }).sum::<i32>() * scale - scale;
         (w.max(0), 7 * scale)
     }
 
@@ -238,7 +239,8 @@ impl Canvas {
 
 /// Coverage (0..1) of pixel (x, y) by a rounded rectangle (or its outline of `stroke` width).
 fn coverage(r: &PixelRect, rad: f32, x: i32, y: i32, stroke: Option<f32>) -> f32 {
-    let outer = rounded_coverage(r.min_x() as f32, r.min_y() as f32, r.max_x() as f32, r.max_y() as f32, rad, x, y);
+    let outer =
+        rounded_coverage(r.min_x() as f32, r.min_y() as f32, r.max_x() as f32, r.max_y() as f32, rad, x, y);
     match stroke {
         None => outer,
         Some(w) => {

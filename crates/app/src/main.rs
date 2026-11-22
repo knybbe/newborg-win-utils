@@ -1,1 +1,74 @@
-fn main(){}
+#![windows_subsystem = "windows"]
+
+#[cfg(windows)]
+mod controller;
+#[cfg(windows)]
+mod displays;
+#[cfg(windows)]
+mod editor;
+#[cfg(windows)]
+mod logging;
+#[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
+mod screenshot;
+#[cfg(windows)]
+mod selftest;
+#[cfg(windows)]
+mod snap;
+#[cfg(windows)]
+mod state;
+#[cfg(windows)]
+mod window_menu;
+
+#[cfg(windows)]
+fn main() {
+    use newborg_platform::com::ComGuard;
+    use newborg_platform::messages::WM_NB_OPEN_SETTINGS;
+    use newborg_platform::process::{ensure_per_monitor_v2, single_instance, InstanceCheck};
+    use std::path::PathBuf;
+
+    ensure_per_monitor_v2();
+    logging::init();
+    let _com = match ComGuard::init_sta() {
+        Ok(g) => Some(g),
+        Err(e) => {
+            log::warn!("{e}");
+            None
+        }
+    };
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(pos) = args.iter().position(|a| a == "--selftest") {
+        let out = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("wu-selftest.json"));
+        let code = selftest::run_snap_selftest(&out);
+        std::process::exit(code);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--selftest-shot") {
+        let out = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("wu-selftest-shot.json"));
+        let code = selftest::run_shot_selftest(&out);
+        std::process::exit(code);
+    }
+
+    let _instance = match single_instance(WM_NB_OPEN_SETTINGS) {
+        InstanceCheck::First(guard) => guard,
+        InstanceCheck::AlreadyRunning { notified } => {
+            log::info!("second instance detected (notified existing: {notified}); exiting");
+            return;
+        }
+    };
+
+    let code = controller::run_tray_app();
+    std::process::exit(code);
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Newborg Win Utils runs on Windows only.");
+}

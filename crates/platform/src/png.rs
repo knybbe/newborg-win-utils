@@ -15,15 +15,17 @@ pub fn encode_bgra(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, Stri
         return Err("cannot encode empty image".into());
     }
     let stride = width.checked_mul(4).ok_or_else(|| "image stride overflow".to_string())?;
-    let expected = (stride as usize).checked_mul(height as usize).ok_or_else(|| "image size overflow".to_string())?;
+    let expected =
+        (stride as usize).checked_mul(height as usize).ok_or_else(|| "image size overflow".to_string())?;
     if bgra.len() < expected {
         return Err("BGRA buffer smaller than dimensions".into());
     }
 
     // SAFETY: COM is initialized on the calling thread (`ComGuard::init_sta`); CLSID_WICImagingFactory
     // creates the standard in-process WIC imaging factory.
-    let factory: IWICImagingFactory = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-        .map_err(|e| format!("WIC factory creation failed: {e}"))?;
+    let factory: IWICImagingFactory =
+        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("WIC factory creation failed: {e}"))?;
 
     // SAFETY: allocates an in-memory IStream backed by an HGLOBAL freed when the stream drops.
     let stream = unsafe { CreateStreamOnHGlobal(Default::default(), true) }
@@ -58,8 +60,8 @@ pub fn encode_bgra(width: u32, height: u32, bgra: &[u8]) -> Result<Vec<u8>, Stri
 
     // Read the encoded PNG bytes back from the underlying HGLOBAL.
     // SAFETY: `stream` was created by CreateStreamOnHGlobal, so GetHGlobalFromStream succeeds.
-    let hglobal = unsafe { GetHGlobalFromStream(&stream) }
-        .map_err(|e| format!("GetHGlobalFromStream failed: {e}"))?;
+    let hglobal =
+        unsafe { GetHGlobalFromStream(&stream) }.map_err(|e| format!("GetHGlobalFromStream failed: {e}"))?;
     // SAFETY: locking the HGLOBAL for read access and unlocking immediately after copying.
     let size = unsafe { GlobalSize(hglobal) };
     // SAFETY: locking the HGLOBAL; returns null on failure.

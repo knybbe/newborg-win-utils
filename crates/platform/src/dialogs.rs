@@ -10,14 +10,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateFontW, DeleteObject, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, FF_SWISS, FW_NORMAL, HGDIOBJ, OUT_DEFAULT_PRECIS, CLEARTYPE_QUALITY};
+use windows::Win32::Graphics::Gdi::{
+    CreateFontW, DeleteObject, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
+    FF_SWISS, FW_NORMAL, HGDIOBJ, OUT_DEFAULT_PRECIS,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetWindowTextW, IsDialogMessageW,
-    MessageBoxW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowTextW, TranslateMessage, BM_CLICK,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR, MB_ICONINFORMATION,
-    MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_SHOW,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_SETFONT, WM_TIMER, WS_BORDER, WS_CAPTION, WS_CHILD,
-    WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetWindowTextW,
+    IsDialogMessageW, MessageBoxW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowTextW,
+    TranslateMessage, BM_CLICK, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG,
+    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_SETFONT,
+    WM_TIMER, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 thread_local! {
@@ -55,7 +59,12 @@ pub fn message_box_info(owner: Hwnd, title: &str, text: &str) {
     let m = wide(text);
     // SAFETY: NUL-terminated UTF-16 strings; owner may be None.
     let _ = unsafe {
-        MessageBoxW(owner.opt(), PCWSTR(m.as_ptr()), PCWSTR(t.as_ptr()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND)
+        MessageBoxW(
+            owner.opt(),
+            PCWSTR(m.as_ptr()),
+            PCWSTR(t.as_ptr()),
+            MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+        )
     };
 }
 
@@ -64,7 +73,12 @@ pub fn message_box_error(owner: Hwnd, title: &str, text: &str) {
     let m = wide(text);
     // SAFETY: NUL-terminated UTF-16 strings; owner may be None.
     let _ = unsafe {
-        MessageBoxW(owner.opt(), PCWSTR(m.as_ptr()), PCWSTR(t.as_ptr()), MB_OK | MB_ICONERROR | MB_SETFOREGROUND)
+        MessageBoxW(
+            owner.opt(),
+            PCWSTR(m.as_ptr()),
+            PCWSTR(t.as_ptr()),
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+        )
     };
 }
 
@@ -360,10 +374,7 @@ impl WindowHandler for RectEditHandler {
 /// Modal numeric entry dialog for editing `(x, y, width, height)` in pixels of a selected zone.
 pub fn edit_zone_rect_dialog(owner: Hwnd, current: PixelRect) -> Option<PixelRect> {
     let _ = BM_CLICK;
-    let handler = Rc::new(RectEditHandler {
-        edits: Cell::new([Hwnd::NULL; 4]),
-        result: Cell::new(None),
-    });
+    let handler = Rc::new(RectEditHandler { edits: Cell::new([Hwnd::NULL; 4]), result: Cell::new(None) });
     // SAFETY: GetSystemMetrics has no preconditions.
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let (w, h) = (300, 210);
@@ -383,11 +394,20 @@ pub fn edit_zone_rect_dialog(owner: Hwnd, current: PixelRect) -> Option<PixelRec
     };
     let hwnd = create_window(&spec, handler.clone()).ok()?;
     let font = create_ui_font(15);
-    let fields = [("X:", current.x), ("Y:", current.y), ("Width:", current.width), ("Height:", current.height)];
+    let fields =
+        [("X:", current.x), ("Y:", current.y), ("Width:", current.width), ("Height:", current.height)];
     let mut edit_hwnds = [Hwnd::NULL; 4];
     for (i, (lbl, val)) in fields.iter().enumerate() {
         let row_y = 16 + (i as i32) * 32;
-        let _ = create_child(hwnd, "STATIC", lbl, 0, PixelRect::new(16, row_y + 3, 72, 22), (200 + i) as isize, font);
+        let _ = create_child(
+            hwnd,
+            "STATIC",
+            lbl,
+            0,
+            PixelRect::new(16, row_y + 3, 72, 22),
+            (200 + i) as isize,
+            font,
+        );
         if let Some(eh) = create_child(
             hwnd,
             "EDIT",

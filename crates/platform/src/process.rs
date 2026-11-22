@@ -94,7 +94,9 @@ impl Drop for SingleInstance {
 pub enum InstanceCheck {
     First(SingleInstance),
     /// Another instance runs; its controller window (if found) was asked to open Settings.
-    AlreadyRunning { notified: bool },
+    AlreadyRunning {
+        notified: bool,
+    },
 }
 
 pub fn single_instance(open_settings_msg: u32) -> InstanceCheck {
@@ -110,7 +112,8 @@ pub fn single_instance(open_settings_msg: u32) -> InstanceCheck {
                 // SAFETY: closing the handle to the existing mutex we just opened.
                 let _ = unsafe { CloseHandle(handle) };
             }
-            let mut notified = crate::ipc::send_tray_command(&newborg_core::ipc::TrayCommand::OpenSettings).is_ok();
+            let mut notified =
+                crate::ipc::send_tray_command(&newborg_core::ipc::TrayCommand::OpenSettings).is_ok();
             if !notified {
                 let class = wide(CONTROLLER_CLASS);
                 // SAFETY: NUL-terminated class name.

@@ -72,7 +72,9 @@ impl Harness {
     fn input(&self, e: &Ev) -> DragInput {
         let now = self.now;
         match *e {
-            Ev::Start { window, snappable } => DragInput::MoveSizeStart { window: WindowId(window.into()), now, snappable },
+            Ev::Start { window, snappable } => {
+                DragInput::MoveSizeStart { window: WindowId(window.into()), now, snappable }
+            }
             Ev::End { window } => DragInput::MoveSizeEnd { window: WindowId(window.into()), now },
             Ev::Pointer { down, modifier } => DragInput::Pointer { now, left_down: down, modifier },
             Ev::Select(t) => DragInput::Selection { target: t.map(target) },
@@ -86,8 +88,12 @@ impl Harness {
         let before = self.m.phase();
         let selection_before = self.m.selection();
         match input {
-            DragInput::Pointer { modifier, .. } | DragInput::Tick { modifier, .. } => self.last_modifier = modifier,
-            DragInput::Selection { target } if before == Phase::DraggingWithModifier => self.last_selection = target,
+            DragInput::Pointer { modifier, .. } | DragInput::Tick { modifier, .. } => {
+                self.last_modifier = modifier
+            }
+            DragInput::Selection { target } if before == Phase::DraggingWithModifier => {
+                self.last_selection = target
+            }
             DragInput::MoveSizeStart { .. } => self.last_selection = None,
             _ => {}
         }
@@ -125,7 +131,12 @@ impl Harness {
             assert!(self.last_selection.is_some(), "entered Placing without a zone");
         }
         assert!((0..=1).contains(&self.tracking), "unbalanced tracking {}", self.tracking);
-        assert_eq!(self.tracking == 1, self.m.is_tracking(), "tracking flag mismatch in {:?}", self.m.phase());
+        assert_eq!(
+            self.tracking == 1,
+            self.m.is_tracking(),
+            "tracking flag mismatch in {:?}",
+            self.m.phase()
+        );
         assert_eq!(self.overlay, self.m.overlay_visible());
         assert_eq!(self.overlay, self.m.phase() == Phase::DraggingWithModifier);
     }

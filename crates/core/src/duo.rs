@@ -26,7 +26,8 @@ pub enum Arrangement {
 }
 
 impl Arrangement {
-    pub const ALL: [Arrangement; 4] = [Arrangement::Left, Arrangement::Right, Arrangement::Tent, Arrangement::TopStrip];
+    pub const ALL: [Arrangement; 4] =
+        [Arrangement::Left, Arrangement::Right, Arrangement::Tent, Arrangement::TopStrip];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -65,7 +66,10 @@ impl EndpointIdentity {
         if !self.uuid.is_empty() && self.uuid == o.uuid {
             return true;
         }
-        self.serial != 0 && self.vendor_id == o.vendor_id && self.product_id == o.product_id && self.serial == o.serial
+        self.serial != 0
+            && self.vendor_id == o.vendor_id
+            && self.product_id == o.product_id
+            && self.serial == o.serial
     }
 
     pub fn canonical(&self) -> String {
@@ -151,7 +155,8 @@ pub struct CombinationKey(pub String);
 impl CombinationKey {
     pub fn new(endpoints: &[Endpoint]) -> Self {
         let head = if endpoints.iter().any(|e| e.is_reference) { "builtin" } else { "clamshell" };
-        let mut ids: Vec<String> = endpoints.iter().filter(|e| !e.is_reference).map(|e| e.identity.canonical()).collect();
+        let mut ids: Vec<String> =
+            endpoints.iter().filter(|e| !e.is_reference).map(|e| e.identity.canonical()).collect();
         ids.sort();
         let mut parts = vec![head.to_string()];
         parts.extend(ids);
@@ -204,7 +209,12 @@ pub struct DisplayPlan {
 
 impl DisplayPlan {
     pub fn new(arrangement: Arrangement) -> Self {
-        DisplayPlan { arrangement, origins: BTreeMap::new(), mirrors: BTreeMap::new(), awaiting_disconnect: Vec::new() }
+        DisplayPlan {
+            arrangement,
+            origins: BTreeMap::new(),
+            mirrors: BTreeMap::new(),
+            awaiting_disconnect: Vec::new(),
+        }
     }
 
     fn mirrored(&self, d: u32) -> bool {
@@ -287,7 +297,10 @@ pub fn plan(
             let (Some(u), Some(l)) = (upper, lower) else { return Err(PlanError::NeedsBothScreens) };
             let ly = b.min_y() - l.bounds.height;
             p.origins.insert(l.id, PixelPoint::new(centred_x(&b, l.bounds.width, top_strip_offset), ly));
-            p.origins.insert(u.id, PixelPoint::new(centred_x(&b, u.bounds.width, top_strip_offset), ly - u.bounds.height));
+            p.origins.insert(
+                u.id,
+                PixelPoint::new(centred_x(&b, u.bounds.width, top_strip_offset), ly - u.bounds.height),
+            );
         }
     }
     Ok(p)
@@ -461,7 +474,10 @@ mod tests {
     #[test]
     fn resolve() {
         let (b, u, l, e) = fixture();
-        assert_eq!(DuoConnection::resolve(&[b.clone(), l.clone(), u.clone()], Some(&e)), DuoConnection::Both(u.clone(), l));
+        assert_eq!(
+            DuoConnection::resolve(&[b.clone(), l.clone(), u.clone()], Some(&e)),
+            DuoConnection::Both(u.clone(), l)
+        );
         assert_eq!(DuoConnection::resolve(&[b.clone(), u.clone()], None), DuoConnection::NotEnrolled);
         let mut u2 = u.clone();
         u2.id = 99;

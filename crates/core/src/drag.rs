@@ -97,9 +97,14 @@ pub enum DragOutput {
     ShowOverlay,
     HideOverlay,
     /// Move the window so its visible frame equals `target.rect`.
-    Place { window: WindowId, target: SnapTarget },
+    Place {
+        window: WindowId,
+        target: SnapTarget,
+    },
     /// A stuck session was reset (log it).
-    Recovered { reason: StuckReason },
+    Recovered {
+        reason: StuckReason,
+    },
 }
 
 /// Up to four outputs per input; no allocation on the hot path.
@@ -266,7 +271,9 @@ impl DragMachine {
                 State::DraggingWithModifier(s, _) => State::DraggingWithModifier(s, target),
                 s => s,
             },
-            DragInput::Pointer { now, left_down, modifier } => self.sample(now, left_down, modifier, false, out),
+            DragInput::Pointer { now, left_down, modifier } => {
+                self.sample(now, left_down, modifier, false, out)
+            }
             DragInput::Tick { now, left_down, modifier } => self.sample(now, left_down, modifier, true, out),
             DragInput::PlacementDone { window } => match self.state {
                 State::Placing { window: w, .. } if w == window => State::Idle,
@@ -275,7 +282,14 @@ impl DragMachine {
         }
     }
 
-    fn sample(&self, now: Millis, left_down: bool, modifier: bool, is_tick: bool, out: &mut Outputs) -> State {
+    fn sample(
+        &self,
+        now: Millis,
+        left_down: bool,
+        modifier: bool,
+        is_tick: bool,
+        out: &mut Outputs,
+    ) -> State {
         match self.state {
             State::Idle => State::Idle,
             State::Placing { window, target, since, awaiting_end } => {
@@ -309,7 +323,12 @@ impl DragMachine {
                     if modifier {
                         if let Some(target) = selection {
                             self.close_session(out);
-                            return State::Placing { window: s.window, target, since: now, awaiting_end: true };
+                            return State::Placing {
+                                window: s.window,
+                                target,
+                                since: now,
+                                awaiting_end: true,
+                            };
                         }
                     }
                     if now.saturating_sub(up_since) > Self::BUTTON_UP_GRACE_MS {

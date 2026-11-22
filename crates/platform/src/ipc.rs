@@ -18,7 +18,8 @@ pub const TRAY_IPC_CLASS: &str = "NewborgWinUtils.Tray";
 pub fn find_tray_ipc_window() -> Option<Hwnd> {
     let class = wide(TRAY_IPC_CLASS);
     // SAFETY: NUL-terminated UTF-16 class name; HWND_MESSAGE searches message-only windows.
-    let hwnd = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok()?;
+    let hwnd =
+        unsafe { FindWindowExW(Some(HWND_MESSAGE), None, PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok()?;
     let h = Hwnd::from_raw(hwnd);
     (!h.is_null()).then_some(h)
 }

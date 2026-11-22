@@ -28,7 +28,9 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
-use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::RoGetActivationFactory;
 
@@ -92,7 +94,8 @@ fn create_d3d_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDe
     // SAFETY: CreateDirect3D11DeviceFromDXGIDevice wraps a valid IDXGIDevice.
     let inspectable = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
         .map_err(|e| format!("CreateDirect3D11DeviceFromDXGIDevice failed: {e}"))?;
-    let d3d_dev: IDirect3DDevice = inspectable.cast().map_err(|e| format!("IDirect3DDevice cast failed: {e}"))?;
+    let d3d_dev: IDirect3DDevice =
+        inspectable.cast().map_err(|e| format!("IDirect3DDevice cast failed: {e}"))?;
     Ok((dev, ctx, d3d_dev))
 }
 
@@ -116,7 +119,8 @@ fn capture_wgc_item(item: &GraphicsCaptureItem) -> Result<CapturedImage, String>
     )
     .map_err(|e| format!("WGC CreateFreeThreaded failed: {e}"))?;
 
-    let session = pool.CreateCaptureSession(item).map_err(|e| format!("WGC CreateCaptureSession failed: {e}"))?;
+    let session =
+        pool.CreateCaptureSession(item).map_err(|e| format!("WGC CreateCaptureSession failed: {e}"))?;
     // Best-effort border suppression: succeeds without restricted capability on supported Windows 11
     // builds; otherwise silently accepted with the yellow border per spec.
     let _ = session.SetIsBorderRequired(false);
@@ -239,8 +243,8 @@ fn capture_window_wgc(hwnd: Hwnd) -> Result<CapturedImage, String> {
 fn capture_monitor_wgc(hmon: HMONITOR) -> Result<CapturedImage, String> {
     let interop = capture_item_interop()?;
     // SAFETY: calling CreateForMonitor with a valid HMONITOR.
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(hmon) }
-        .map_err(|e| format!("WGC CreateForMonitor failed: {e}"))?;
+    let item: GraphicsCaptureItem =
+        unsafe { interop.CreateForMonitor(hmon) }.map_err(|e| format!("WGC CreateForMonitor failed: {e}"))?;
     capture_wgc_item(&item)
 }
 
@@ -295,7 +299,8 @@ pub fn capture_screen_rect_gdi(rect: &PixelRect) -> Result<CapturedImage, String
             // SAFETY: selecting DIB, blitting from screen DC, and restoring previous bitmap.
             unsafe {
                 let old = SelectObject(mem_dc, HGDIOBJ(bmp.0));
-                let ok = BitBlt(mem_dc, 0, 0, w, h, Some(screen_dc), rect.x, rect.y, SRCCOPY | CAPTUREBLT).is_ok();
+                let ok =
+                    BitBlt(mem_dc, 0, 0, w, h, Some(screen_dc), rect.x, rect.y, SRCCOPY | CAPTUREBLT).is_ok();
                 let _ = SelectObject(mem_dc, old);
                 ok
             }
@@ -407,7 +412,10 @@ pub fn capture_window(hwnd: Hwnd, skip_overlays: &[Hwnd]) -> Result<CapturedImag
             return Ok(img);
         }
     }
-    capture_screen_rect_gdi(&vis)
+    capture_screen_rect_gdi(&vis).or_else(|gdi_err| {
+        log::debug!("GDI screen BitBlt failed ({gdi_err}); falling back to PrintWindow");
+        capture_window_printwindow(hwnd)
+    })
 }
 
 /// Captures a virtual-screen rectangle. When the region lies on a single monitor, tries

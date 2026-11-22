@@ -16,8 +16,8 @@ const LCS_SRGB: u32 = 0x7352_4742; // 'sRGB'
 fn set_hglobal(format: u32, bytes: &[u8]) -> Result<(), String> {
     // SAFETY: allocating movable global memory for SetClipboardData; on success the clipboard
     // takes ownership, on failure we free it below.
-    let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
-        .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+    let hmem =
+        unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }.map_err(|e| format!("GlobalAlloc failed: {e}"))?;
     // SAFETY: locking our newly allocated HGLOBAL.
     let ptr = unsafe { GlobalLock(hmem) };
     if ptr.is_null() {
@@ -64,7 +64,8 @@ fn build_dibv5(width: u32, height: u32, bgra_top_down: &[u8]) -> Result<Vec<u8>,
     };
     let mut out = Vec::with_capacity(hdr_size + pixel_bytes);
     // SAFETY: `hdr` is a plain-old-data Win32 header struct; reading its initialized bytes is valid.
-    let hdr_bytes = unsafe { std::slice::from_raw_parts(&hdr as *const BITMAPV5HEADER as *const u8, hdr_size) };
+    let hdr_bytes =
+        unsafe { std::slice::from_raw_parts(&hdr as *const BITMAPV5HEADER as *const u8, hdr_size) };
     out.extend_from_slice(hdr_bytes);
     for y in (0..height as usize).rev() {
         let start = y * row_bytes;
@@ -74,7 +75,13 @@ fn build_dibv5(width: u32, height: u32, bgra_top_down: &[u8]) -> Result<Vec<u8>,
 }
 
 /// Copies a captured image to the Windows clipboard in both `CF_DIBV5` and `"PNG"` formats.
-pub fn set_image(owner: Hwnd, width: u32, height: u32, bgra_top_down: &[u8], png_bytes: &[u8]) -> Result<(), String> {
+pub fn set_image(
+    owner: Hwnd,
+    width: u32,
+    height: u32,
+    bgra_top_down: &[u8],
+    png_bytes: &[u8],
+) -> Result<(), String> {
     let dib = build_dibv5(width, height, bgra_top_down)?;
     let mut opened = false;
     for _ in 0..8 {

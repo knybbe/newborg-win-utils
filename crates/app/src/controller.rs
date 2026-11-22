@@ -1,0 +1,586 @@
+//! Main application controller: hidden broadcast window, `NewborgWinUtils.Tray` message-only IPC
+//! window (`WM_COPYDATA`), tray icon & native popup menu, 5-second watchdog, resume/unlock/display
+//! self-healing, global hotkeys, and launching `newborg-settings.exe`.
+
+use crate::displays;
+use crate::editor;
+use crate::screenshot::{self, TIMER_TOAST_HIDE};
+use crate::snap::{self, TIMER_FALLBACK_POLL, TIMER_PLACEMENT_VERIFY, TIMER_SESSION};
+use crate::state::AppState;
+use crate::window_menu;
+use newborg_core::drag::ResetReason;
+use newborg_core::duo::Arrangement;
+use newborg_core::health::HealthAction;
+use newborg_core::hotkeys::HotkeyAction;
+use newborg_core::ipc::TrayCommand;
+use newborg_core::raster::{draw_app_glyph, Canvas, Color};
+use newborg_core::window_menu::MenuItem;
+use newborg_platform::gdi::{create_icon_from_canvas, small_icon_size, HiconGuard};
+use newborg_platform::hotkey::HotkeySet;
+use newborg_platform::input::InputThread;
+use newborg_platform::ipc::{decode_copydata, TRAY_IPC_CLASS};
+use newborg_platform::messages::{
+    WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_OPEN_SETTINGS, WM_NB_POINTER, WM_NB_PONG, WM_NB_TRAY,
+};
+use newborg_platform::process::{
+    launch_settings_exe, register_session_notification, unregister_session_notification, CONTROLLER_CLASS,
+};
+use newborg_platform::tray::{taskbar_created_message, TrayIcon};
+use newborg_platform::util::{loword, now_ms};
+use newborg_platform::window::wm::{
+    NIN_KEYSELECT, NIN_SELECT, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, WM_CLOSE, WM_CONTEXTMENU,
+    WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
+};
+use newborg_platform::window::{
+    create_window, destroy, kill_timer, quit, set_timer, WindowHandler, WindowSpec,
+};
+use newborg_platform::{dialogs, guard, input, menu, paths, theme, Hwnd};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const TIMER_WATCHDOG: usize = 1;
+const TIMER_TOPOLOGY_SETTLE: usize = 2;
+
+// Tray menu command IDs
+const CMD_TOGGLE_SNAP: u32 = 10;
+const CMD_REGION_SHOT: u32 = 11;
+const CMD_WINDOW_SHOT: u32 = 12;
+const CMD_WINDOW_MENU: u32 = 13;
+const CMD_OPEN_SETTINGS: u32 = 14;
+const CMD_QUIT: u32 = 15;
+const CMD_EDIT_DISPLAY_BASE: u32 = 100;
+const CMD_DUO_BASE: u32 = 200;
+
+fn build_tray_icon(system_light: bool, accent: Color) -> Option<HiconGuard> {
+    let size = small_icon_size();
+    let mut canvas = Canvas::new(size, size);
+    let secondary = if system_light { Color::rgba(32, 32, 36, 255) } else { Color::rgba(240, 244, 248, 255) };
+    draw_app_glyph(&mut canvas, size, accent, secondary);
+    create_icon_from_canvas(&canvas)
+}
+
+/// Spawns (or respawns) the dedicated input thread and installs hooks.
+pub fn spawn_input_thread(st: &mut AppState) {
+    if let Some(old) = st.input_thread.take() {
+        old.stop();
+    }
+    match InputThread::spawn(st.controller) {
+        Ok(it) => {
+            st.input_thread = Some(it);
+            log::info!("input thread started");
+        }
+        Err(e) => {
+            log::error!("failed to start input thread: {e}");
+        }
+    }
+}
+
+fn open_settings(st: &AppState) {
+    if let Err(e) = launch_settings_exe() {
+        log::warn!("could not launch settings: {e}");
+        dialogs::message_box_error(
+            st.controller,
+            "Newborg Win Utils",
+            &format!("Could not open Settings ({e})."),
+        );
+    }
+}
+
+fn build_tray_menu(st: &AppState) -> Vec<MenuItem> {
+    let mut items = Vec::new();
+    items.push(MenuItem::Command {
+        id: CMD_TOGGLE_SNAP,
+        label: "Snap enabled".into(),
+        checked: st.settings.value.snap.enabled,
+        enabled: true,
+    });
+
+    let edit_items: Vec<MenuItem> = st
+        .monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| MenuItem::Command {
+            id: CMD_EDIT_DISPLAY_BASE + i as u32,
+            label: format!("{} ({})", m.name, m.key.size_label()),
+            checked: false,
+            enabled: true,
+        })
+        .collect();
+    items.push(MenuItem::Submenu {
+        label: "Edit layout".into(),
+        items: edit_items,
+        enabled: !st.monitors.is_empty(),
+    });
+
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::Command {
+        id: CMD_REGION_SHOT,
+        label: "Region screenshot\tCtrl+Alt+Shift+R".into(),
+        checked: false,
+        enabled: st.settings.value.screenshot.enabled,
+    });
+    items.push(MenuItem::Command {
+        id: CMD_WINDOW_SHOT,
+        label: "Window screenshot\tCtrl+Alt+Shift+W".into(),
+        checked: false,
+        enabled: st.settings.value.screenshot.enabled,
+    });
+    items.push(MenuItem::Command {
+        id: CMD_WINDOW_MENU,
+        label: "Window menu\tCtrl+Alt+Shift+M".into(),
+        checked: false,
+        enabled: st.settings.value.window_menu.enabled,
+    });
+
+    items.push(MenuItem::Separator);
+    let (duo_ok, duo_reason) = displays::availability(st);
+    let duo_items: Vec<MenuItem> = if duo_ok {
+        Arrangement::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, a)| MenuItem::Command {
+                id: CMD_DUO_BASE + i as u32,
+                label: a.title().to_string(),
+                checked: false,
+                enabled: true,
+            })
+            .collect()
+    } else {
+        vec![MenuItem::Command {
+            id: 0,
+            label: duo_reason.unwrap_or_else(|| "Requires 2 extra displays".into()),
+            checked: false,
+            enabled: false,
+        }]
+    };
+    items.push(MenuItem::Submenu { label: "Displays".into(), items: duo_items, enabled: true });
+
+    items.push(MenuItem::Separator);
+    items.push(MenuItem::Command {
+        id: CMD_OPEN_SETTINGS,
+        label: "Settings…".into(),
+        checked: false,
+        enabled: true,
+    });
+    items.push(MenuItem::Command { id: CMD_QUIT, label: "Quit".into(), checked: false, enabled: true });
+    items
+}
+
+fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
+    let (owner, items) = {
+        let mut st = app.borrow_mut();
+        st.refresh_monitors();
+        (st.controller, build_tray_menu(&st))
+    };
+    let Some(pt) = input::cursor_pos() else { return };
+    let Some(chosen) = menu::show_popup(owner, pt, &items) else { return };
+
+    match chosen {
+        CMD_TOGGLE_SNAP => {
+            let mut st = app.borrow_mut();
+            let next = !st.settings.value.snap.enabled;
+            if let Err(e) = st.settings.update(|s| s.snap.enabled = next) {
+                log::warn!("failed to save snap toggle: {e}");
+            }
+            if !next {
+                snap::reset(&mut st, ResetReason::SettingsChanged);
+            }
+            let settings_copy = st.settings.value.clone();
+            if let Some(hk) = st.hotkeys.as_mut() {
+                hk.sync(&settings_copy);
+            }
+        }
+        CMD_REGION_SHOT => screenshot::open_region_capture(app),
+        CMD_WINDOW_SHOT => {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            screenshot::capture_foreground_window(&mut app.borrow_mut());
+        }
+        CMD_WINDOW_MENU => {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            window_menu::show_for_foreground(&mut app.borrow_mut());
+        }
+        CMD_OPEN_SETTINGS => open_settings(&app.borrow()),
+        CMD_QUIT => {
+            let hwnd = app.borrow().controller;
+            destroy(hwnd);
+        }
+        id if (CMD_EDIT_DISPLAY_BASE..CMD_DUO_BASE).contains(&id) => {
+            let idx = (id - CMD_EDIT_DISPLAY_BASE) as usize;
+            let mon = app.borrow().monitors.get(idx).cloned();
+            if let Some(m) = mon {
+                editor::open_for_monitor(app, m);
+            }
+        }
+        id if id >= CMD_DUO_BASE && (id - CMD_DUO_BASE) < Arrangement::ALL.len() as u32 => {
+            let arr = Arrangement::ALL[(id - CMD_DUO_BASE) as usize];
+            displays::apply_preset(&mut app.borrow_mut(), arr);
+        }
+        _ => {}
+    }
+}
+
+fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
+    log::info!("IPC command received: {cmd:?}");
+    match cmd {
+        TrayCommand::Reload => {
+            let mut st = app.borrow_mut();
+            snap::reset(&mut st, ResetReason::SettingsChanged);
+            st.reload_from_disk();
+        }
+        TrayCommand::OpenSettings => open_settings(&app.borrow()),
+        TrayCommand::EditLayout { device } => {
+            let mon = {
+                let mut st = app.borrow_mut();
+                st.refresh_monitors();
+                st.monitors
+                    .iter()
+                    .find(|m| m.device.eq_ignore_ascii_case(&device))
+                    .or_else(|| st.monitors.first())
+                    .cloned()
+            };
+            if let Some(m) = mon {
+                editor::open_for_monitor(app, m);
+            }
+        }
+        TrayCommand::ResetLayout { device } => {
+            let mut st = app.borrow_mut();
+            st.refresh_monitors();
+            if let Some(m) = st.monitors.iter().find(|m| m.device.eq_ignore_ascii_case(&device)).cloned() {
+                if let Some(active) = st.library.active_layout(&m.key).map(|l| l.id) {
+                    st.library.remove(active);
+                }
+                let _ = st.ensure_layout_for(&m);
+            }
+        }
+        TrayCommand::CopyLayout { from, to } => {
+            let mut st = app.borrow_mut();
+            st.refresh_monitors();
+            let src = st.monitors.iter().find(|m| m.device.eq_ignore_ascii_case(&from)).cloned();
+            let dst = st.monitors.iter().find(|m| m.device.eq_ignore_ascii_case(&to)).cloned();
+            if let (Some(src), Some(dst)) = (src, dst) {
+                if let Some(layout) = st.ensure_layout_for(&src) {
+                    match st.library.copy_and_activate(layout.id, &dst.key, Some(dst.usable_local())) {
+                        Ok(_) => st.save_library(),
+                        Err(e) => log::warn!("copy layout failed: {e}"),
+                    }
+                }
+            }
+        }
+        TrayCommand::ApplyDuoPreset { arrangement } => {
+            displays::apply_preset(&mut app.borrow_mut(), arrangement)
+        }
+        TrayCommand::SwapDuoScreens => displays::swap_duo_screens(&mut app.borrow_mut()),
+        TrayCommand::CaptureRegion => screenshot::open_region_capture(app),
+        TrayCommand::CaptureWindow => screenshot::capture_foreground_window(&mut app.borrow_mut()),
+        TrayCommand::ShowWindowMenu => window_menu::show_for_foreground(&mut app.borrow_mut()),
+        TrayCommand::OpenLogsFolder => {
+            let _ = paths::open_folder(&paths::logs_dir());
+        }
+        TrayCommand::OpenScreenshotsFolder => {
+            let _ = paths::open_folder(&paths::screenshots_dir());
+        }
+        TrayCommand::RepairStores => {
+            let mut st = app.borrow_mut();
+            let _ = st.settings.repair();
+            let _ = st.layouts.repair();
+            let _ = st.profiles.repair();
+        }
+    }
+}
+
+fn handle_watchdog(st: &mut AppState) {
+    let now = now_ms();
+    if let Some(HealthAction::RestartInputThread) = st.health.check_input_thread(now) {
+        log::warn!("recovery: input thread unresponsive to ping; restarting input thread");
+        snap::reset(st, ResetReason::Watchdog);
+        spawn_input_thread(st);
+    }
+    st.ping_seq = st.ping_seq.wrapping_add(1);
+    if let Some(it) = st.input_thread.as_ref() {
+        if it.ping(st.ping_seq) {
+            st.health.ping_sent(now);
+        } else {
+            log::warn!("recovery: PostThreadMessage ping failed; restarting input thread");
+            snap::reset(st, ResetReason::Watchdog);
+            spawn_input_thread(st);
+        }
+    } else {
+        log::warn!("recovery: input thread missing; starting input thread");
+        spawn_input_thread(st);
+    }
+    snap::handle_session_tick(st);
+    let panics = guard::caught_panics();
+    if panics > 0 {
+        log::warn!("watchdog: {panics} FFI panic(s) contained so far");
+    }
+}
+
+fn recover_system_event(st: &mut AppState, reason: ResetReason, label: &str) {
+    log::info!("recovery ({label}): resetting drag state and re-registering hooks");
+    snap::reset(st, reason);
+    if let Some(it) = st.input_thread.as_ref() {
+        if !it.rehook() {
+            log::warn!("recovery ({label}): rehook failed; restarting input thread");
+            spawn_input_thread(st);
+        }
+    } else {
+        spawn_input_thread(st);
+    }
+    st.refresh_monitors();
+}
+
+fn refresh_theme_and_tray(st: &mut AppState) {
+    let light = theme::is_system_light_theme();
+    let accent = theme::accent_color();
+    if light != st.system_light || accent != st.accent {
+        st.system_light = light;
+        st.accent = accent;
+        if let (Some(tray), Some(icon)) = (st.tray.as_mut(), build_tray_icon(light, accent)) {
+            tray.set_icon(icon);
+        }
+    }
+}
+
+struct IpcWindowHandler {
+    app: Rc<RefCell<AppState>>,
+}
+
+impl WindowHandler for IpcWindowHandler {
+    fn on_message(&self, _hwnd: Hwnd, msg: u32, _wparam: usize, lparam: isize) -> Option<isize> {
+        if msg == WM_COPYDATA {
+            if let Some(cmd) = decode_copydata(lparam) {
+                handle_tray_command(&self.app, cmd);
+                return Some(1);
+            }
+            return Some(0);
+        }
+        None
+    }
+}
+
+struct ControllerHandler {
+    app: Rc<RefCell<AppState>>,
+    taskbar_created: u32,
+}
+
+impl WindowHandler for ControllerHandler {
+    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
+        if msg == self.taskbar_created && self.taskbar_created != 0 {
+            log::info!("recovery: TaskbarCreated received; re-adding tray icon");
+            if let Some(tray) = self.app.borrow_mut().tray.as_mut() {
+                if let Err(e) = tray.readd() {
+                    log::error!("failed to re-add tray icon: {e}");
+                }
+            }
+            return Some(0);
+        }
+
+        match msg {
+            WM_NB_MOVESIZE => {
+                snap::handle_movesize(&mut self.app.borrow_mut(), wparam != 0, Hwnd(lparam));
+                Some(0)
+            }
+            WM_NB_POINTER => {
+                snap::handle_pointer_message(&mut self.app.borrow_mut());
+                Some(0)
+            }
+            WM_NB_LL_STATUS => {
+                snap::handle_ll_status(&mut self.app.borrow_mut(), wparam != 0);
+                Some(0)
+            }
+            WM_NB_PONG => {
+                self.app.borrow_mut().health.pong();
+                Some(0)
+            }
+            WM_NB_OPEN_SETTINGS => {
+                open_settings(&self.app.borrow());
+                Some(0)
+            }
+            WM_NB_TRAY => {
+                let event = u32::from(loword(lparam as usize));
+                match event {
+                    WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT => {
+                        show_tray_menu(&self.app);
+                    }
+                    WM_LBUTTONDBLCLK => {
+                        open_settings(&self.app.borrow());
+                    }
+                    _ => {}
+                }
+                Some(0)
+            }
+            WM_HOTKEY => {
+                if let Some(action) = HotkeyAction::from_id(wparam as i32) {
+                    match action {
+                        HotkeyAction::WindowCapture => {
+                            screenshot::capture_foreground_window(&mut self.app.borrow_mut())
+                        }
+                        HotkeyAction::RegionCapture => screenshot::open_region_capture(&self.app),
+                        HotkeyAction::WindowMenu => {
+                            window_menu::show_for_foreground(&mut self.app.borrow_mut())
+                        }
+                        HotkeyAction::LayoutEditor => {
+                            let mon = {
+                                let mut st = self.app.borrow_mut();
+                                st.refresh_monitors();
+                                let pt = input::cursor_pos();
+                                pt.and_then(|p| newborg_core::display::monitor_at(&st.monitors, p).cloned())
+                                    .or_else(|| st.monitors.first().cloned())
+                            };
+                            if let Some(m) = mon {
+                                editor::open_for_monitor(&self.app, m);
+                            }
+                        }
+                    }
+                }
+                Some(0)
+            }
+            WM_TIMER => {
+                match wparam {
+                    TIMER_WATCHDOG => handle_watchdog(&mut self.app.borrow_mut()),
+                    TIMER_SESSION => snap::handle_session_tick(&mut self.app.borrow_mut()),
+                    TIMER_FALLBACK_POLL => snap::handle_fallback_poll(&mut self.app.borrow_mut()),
+                    TIMER_PLACEMENT_VERIFY => snap::handle_placement_verify(&mut self.app.borrow_mut()),
+                    TIMER_TOAST_HIDE => {
+                        kill_timer(hwnd, TIMER_TOAST_HIDE);
+                        self.app.borrow_mut().toast.hide();
+                    }
+                    TIMER_TOPOLOGY_SETTLE => {
+                        let fire = {
+                            let mut st = self.app.borrow_mut();
+                            let now = now_ms();
+                            if st.topology_settler.fire_time().is_some_and(|t| now >= t) {
+                                st.topology_settler.reset();
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if fire {
+                            kill_timer(hwnd, TIMER_TOPOLOGY_SETTLE);
+                            recover_system_event(
+                                &mut self.app.borrow_mut(),
+                                ResetReason::DisplayChange,
+                                "display change",
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+                Some(0)
+            }
+            WM_POWERBROADCAST => {
+                if wparam as u32 == PBT_APMRESUMEAUTOMATIC || wparam as u32 == PBT_APMRESUMESUSPEND {
+                    recover_system_event(&mut self.app.borrow_mut(), ResetReason::Resume, "power resume");
+                }
+                Some(1)
+            }
+            WM_WTSSESSION_CHANGE => {
+                if wparam as u32 == WTS_SESSION_UNLOCK {
+                    recover_system_event(&mut self.app.borrow_mut(), ResetReason::Unlock, "session unlock");
+                }
+                Some(0)
+            }
+            WM_DISPLAYCHANGE => {
+                let mut st = self.app.borrow_mut();
+                st.topology_settler.note(now_ms());
+                set_timer(hwnd, TIMER_TOPOLOGY_SETTLE, 250);
+                Some(0)
+            }
+            WM_DPICHANGED => {
+                recover_system_event(&mut self.app.borrow_mut(), ResetReason::DisplayChange, "DPI change");
+                Some(0)
+            }
+            WM_SETTINGCHANGE => {
+                let mut st = self.app.borrow_mut();
+                refresh_theme_and_tray(&mut st);
+                st.refresh_monitors();
+                Some(0)
+            }
+            WM_CLOSE => {
+                destroy(hwnd);
+                Some(0)
+            }
+            WM_DESTROY => {
+                kill_timer(hwnd, TIMER_WATCHDOG);
+                kill_timer(hwnd, TIMER_SESSION);
+                kill_timer(hwnd, TIMER_FALLBACK_POLL);
+                kill_timer(hwnd, TIMER_PLACEMENT_VERIFY);
+                kill_timer(hwnd, TIMER_TOAST_HIDE);
+                kill_timer(hwnd, TIMER_TOPOLOGY_SETTLE);
+                unregister_session_notification(hwnd);
+                let mut st = self.app.borrow_mut();
+                snap::reset(&mut st, ResetReason::Shutdown);
+                st.overlays.destroy_all();
+                st.toast.destroy();
+                st.hotkeys = None;
+                st.tray = None;
+                if let Some(it) = st.input_thread.take() {
+                    it.stop();
+                }
+                if !st.ipc_hwnd.is_null() {
+                    destroy(st.ipc_hwnd);
+                    st.ipc_hwnd = Hwnd::NULL;
+                }
+                log::info!("shutting down cleanly (contained FFI panics: {})", guard::caught_panics());
+                quit(0);
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Initializes the controller window, `NewborgWinUtils.Tray` IPC window, tray icon, hotkeys,
+/// input thread, and watchdog timer, then runs the main Win32 message loop.
+pub fn run_tray_app() -> i32 {
+    let app = Rc::new(RefCell::new(AppState::load(true)));
+    let taskbar_created = taskbar_created_message();
+
+    let ctrl_spec =
+        WindowSpec { class_name: CONTROLLER_CLASS, title: "Newborg Win Utils", ..Default::default() };
+    let ctrl_hwnd =
+        match create_window(&ctrl_spec, Rc::new(ControllerHandler { app: Rc::clone(&app), taskbar_created }))
+        {
+            Ok(h) => h,
+            Err(e) => {
+                log::error!("failed to create controller window: {e}");
+                return 1;
+            }
+        };
+
+    let ipc_spec =
+        WindowSpec { class_name: TRAY_IPC_CLASS, title: "", message_only: true, ..Default::default() };
+    let ipc_hwnd = match create_window(&ipc_spec, Rc::new(IpcWindowHandler { app: Rc::clone(&app) })) {
+        Ok(h) => h,
+        Err(e) => {
+            log::error!("failed to create IPC message window: {e}");
+            Hwnd::NULL
+        }
+    };
+
+    {
+        let mut st = app.borrow_mut();
+        st.controller = ctrl_hwnd;
+        st.ipc_hwnd = ipc_hwnd;
+        let _ = register_session_notification(ctrl_hwnd);
+
+        if let Some(icon) = build_tray_icon(st.system_light, st.accent) {
+            match TrayIcon::add(ctrl_hwnd, WM_NB_TRAY, "Newborg Win Utils", icon) {
+                Ok(tray) => st.tray = Some(tray),
+                Err(e) => log::error!("failed to add tray icon: {e}"),
+            }
+        }
+
+        let mut hk = HotkeySet::new(ctrl_hwnd);
+        hk.sync(&st.settings.value);
+        st.hotkeys = Some(hk);
+
+        spawn_input_thread(&mut st);
+        set_timer(ctrl_hwnd, TIMER_WATCHDOG, 5_000);
+    }
+
+    log::info!("Newborg Win Utils v{} ready", newborg_core::VERSION);
+    newborg_platform::window::run_message_loop()
+}

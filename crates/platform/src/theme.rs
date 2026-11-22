@@ -3,8 +3,8 @@
 use crate::util::wide;
 use newborg_core::raster::Color;
 use windows::core::PCWSTR;
-use windows::UI::ViewManagement::{UIColorType, UISettings};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows::UI::ViewManagement::{UIColorType, UISettings};
 
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 

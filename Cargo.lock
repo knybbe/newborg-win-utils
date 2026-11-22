@@ -199,6 +199,7 @@ dependencies = [
 name = "newborg-settings"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "log",
  "newborg-core",
  "newborg-platform",

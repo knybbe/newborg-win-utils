@@ -162,7 +162,12 @@ impl LayoutEditor {
 
     /// Splits a zone in two; `vertically` = side by side (a vertical divider). The remainder
     /// pixel goes to the first half.
-    pub fn split(&self, id: &str, vertically: bool, layout: &ZoneLayout) -> Result<ZoneLayout, LayoutEditError> {
+    pub fn split(
+        &self,
+        id: &str,
+        vertically: bool,
+        layout: &ZoneLayout,
+    ) -> Result<ZoneLayout, LayoutEditError> {
         let i = layout.zone_index(id).ok_or(LayoutEditError::UnknownZone)?;
         let r = layout.zones[i].rect;
         let (a, b) = if vertically {
@@ -210,7 +215,12 @@ impl LayoutEditor {
         out
     }
 
-    pub fn set_rect(&self, rect: PixelRect, id: &str, layout: &ZoneLayout) -> Result<ZoneLayout, LayoutEditError> {
+    pub fn set_rect(
+        &self,
+        rect: PixelRect,
+        id: &str,
+        layout: &ZoneLayout,
+    ) -> Result<ZoneLayout, LayoutEditError> {
         let i = layout.zone_index(id).ok_or(LayoutEditError::UnknownZone)?;
         let mut out = layout.clone();
         out.zones[i].rect = rect;
@@ -228,7 +238,12 @@ impl LayoutEditor {
     /// Makes the selected zones' columns (horizontal) or rows (vertical) equal within the
     /// selection's outer span. Remainder pixels go to the first columns/rows. Unselected zones
     /// that share a moved divider with the selection move with it.
-    pub fn equalize(&self, ids: &[String], axis: Axis, layout: &ZoneLayout) -> Result<ZoneLayout, LayoutEditError> {
+    pub fn equalize(
+        &self,
+        ids: &[String],
+        axis: Axis,
+        layout: &ZoneLayout,
+    ) -> Result<ZoneLayout, LayoutEditError> {
         let selected: Vec<&Zone> = layout.zones.iter().filter(|z| ids.contains(&z.id)).collect();
         if selected.len() < 2 {
             return Err(LayoutEditError::NeedsTwoZones);
@@ -534,8 +549,14 @@ mod tests {
 
     #[test]
     fn default_template() {
-        assert_eq!(LayoutTemplate::default_for(&PixelRect::new(0, 0, 1920, 1032)), LayoutTemplate::TwoColumns);
-        assert_eq!(LayoutTemplate::default_for(&PixelRect::new(0, 0, 3440, 1392)), LayoutTemplate::ThreeColumns);
+        assert_eq!(
+            LayoutTemplate::default_for(&PixelRect::new(0, 0, 1920, 1032)),
+            LayoutTemplate::TwoColumns
+        );
+        assert_eq!(
+            LayoutTemplate::default_for(&PixelRect::new(0, 0, 3440, 1392)),
+            LayoutTemplate::ThreeColumns
+        );
         assert_eq!(LayoutTemplate::default_for(&PixelRect::new(0, 0, 1080, 1872)), LayoutTemplate::TwoRows);
     }
 }

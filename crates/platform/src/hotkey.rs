@@ -45,7 +45,11 @@ impl HotkeySet {
                 self.registered.push(action);
                 self.statuses.push((action, HotkeyStatus::Registered));
             } else {
-                log::warn!("hotkey {} ({}) is unavailable (owned by another app)", action.title(), combo.label());
+                log::warn!(
+                    "hotkey {} ({}) is unavailable (owned by another app)",
+                    action.title(),
+                    combo.label()
+                );
                 self.statuses.push((action, HotkeyStatus::Unavailable));
             }
         }

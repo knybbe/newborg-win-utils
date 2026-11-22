@@ -6,7 +6,9 @@
 //! re-applies the exact paths/modes captured before the change.
 
 use crate::util::from_wide;
-use newborg_core::duo::{DisplayBackendError, DisplayConfigBackend, DisplaySnapshot, Endpoint, EndpointIdentity};
+use newborg_core::duo::{
+    DisplayBackendError, DisplayConfigBackend, DisplaySnapshot, Endpoint, EndpointIdentity,
+};
 use newborg_core::geometry::{PixelPoint, PixelRect};
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig,
@@ -14,8 +16,8 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
     DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-    DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE,
-    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE, SET_DISPLAY_CONFIG_FLAGS,
+    DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE, SET_DISPLAY_CONFIG_FLAGS,
 };
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID};
 
@@ -64,7 +66,14 @@ impl DisplayConfig {
             let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
             // SAFETY: the buffers hold `np`/`nm` elements as reported; counts are updated in place.
             let e = unsafe {
-                QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None)
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    &mut np,
+                    paths.as_mut_ptr(),
+                    &mut nm,
+                    modes.as_mut_ptr(),
+                    None,
+                )
             };
             if e == ERROR_INSUFFICIENT_BUFFER {
                 continue; // topology changed between the two calls
@@ -159,7 +168,9 @@ impl DisplayConfig {
             .map(|t| {
                 let mirror_of = targets
                     .iter()
-                    .find(|o| o.path_index < t.path_index && o.source_id == t.source_id && o.adapter == t.adapter)
+                    .find(|o| {
+                        o.path_index < t.path_index && o.source_id == t.source_id && o.adapter == t.adapter
+                    })
                     .map(|o| o.path_index as u32);
                 Endpoint {
                     id: t.path_index as u32,
@@ -169,7 +180,11 @@ impl DisplayConfig {
                         product_id: u32::from(t.product_id),
                         serial: if t.edid_valid { t.connector_instance + 1 } else { 0 },
                     },
-                    name: if t.friendly_name.is_empty() { t.gdi_device.clone() } else { t.friendly_name.clone() },
+                    name: if t.friendly_name.is_empty() {
+                        t.gdi_device.clone()
+                    } else {
+                        t.friendly_name.clone()
+                    },
                     is_reference: t.bounds.x == 0 && t.bounds.y == 0,
                     bounds: t.bounds,
                     mirror_of,
@@ -200,7 +215,9 @@ impl DisplayConfig {
     /// "Keep": persists the current configuration to the display database.
     pub fn persist_current() -> Result<(), i32> {
         let c = DisplayConfig::query()?;
-        match c.set_display_config(SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_APPLY | SDC_SAVE_TO_DATABASE) {
+        match c.set_display_config(
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_APPLY | SDC_SAVE_TO_DATABASE,
+        ) {
             0 => Ok(()),
             e => Err(e),
         }
@@ -265,7 +282,9 @@ impl DisplayConfigBackend for Win32DisplayBackend {
         }
         let shares = |c: &DisplayConfig| {
             c.paths.iter().enumerate().any(|(i, p)| {
-                i != d && p.sourceInfo.id == c.paths[d].sourceInfo.id && same_luid(&p.sourceInfo.adapterId, &c.paths[d].sourceInfo.adapterId)
+                i != d
+                    && p.sourceInfo.id == c.paths[d].sourceInfo.id
+                    && same_luid(&p.sourceInfo.adapterId, &c.paths[d].sourceInfo.adapterId)
             })
         };
         match master {

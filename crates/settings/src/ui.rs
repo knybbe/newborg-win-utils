@@ -1,0 +1,717 @@
+//! Fluent WinUI 3 settings UI built with `windows-reactor` 0.100.
+//! Follows Windows 11 Settings guidelines: NavigationView left rail, 8 px spacing grid,
+//! rounded cards (`CardBackground` / `CardStroke`), compact buttons, readable at 100–175% DPI.
+
+use crate::data::SettingsModel;
+use newborg_core::duo::Arrangement;
+use newborg_core::hotkeys::HotkeyAction;
+use newborg_core::ipc::TrayCommand;
+use newborg_core::screenshot::{AspectRatio, WindowSizePreset};
+use newborg_core::settings::SnapModifier;
+use newborg_platform::paths;
+use newborg_platform::process::SETTINGS_WINDOW_TITLE;
+use windows_reactor::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    General,
+    Snap,
+    Screenshot,
+    WindowMenu,
+    Displays,
+    About,
+}
+
+impl Page {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Snap => "snap",
+            Self::Screenshot => "screenshot",
+            Self::WindowMenu => "window_menu",
+            Self::Displays => "displays",
+            Self::About => "about",
+        }
+    }
+
+    fn from_tag(tag: &str) -> Self {
+        match tag {
+            "snap" => Self::Snap,
+            "screenshot" => Self::Screenshot,
+            "window_menu" => Self::WindowMenu,
+            "displays" => Self::Displays,
+            "about" => Self::About,
+            _ => Self::General,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Msg {
+    SelectPage(Option<String>),
+    Refresh,
+    DismissNotice,
+    // General
+    ToggleStartup(bool),
+    OpenLogs,
+    RepairStores,
+    // Snap
+    ToggleSnap(bool),
+    SetModifier(Option<usize>),
+    ToggleOverlay(bool),
+    ToggleZoneNumbers(bool),
+    SetBand(f64),
+    EditLayout(String),
+    ResetLayout(String),
+    CopyLayout { from: String, to: String },
+    // Screenshot
+    ToggleScreenshot(bool),
+    ToggleSaveToPictures(bool),
+    ToggleCaptureAfterResize(bool),
+    ToggleToast(bool),
+    SetRegionAspect(Option<usize>),
+    OpenScreenshots,
+    ToggleHotkey(HotkeyAction, bool),
+    // Window menu
+    ToggleWindowMenu(bool),
+    // Displays
+    ToggleDisplays(bool),
+    ApplyDuo(Arrangement),
+    SwapDuo,
+}
+
+pub struct SettingsApp {
+    page: Page,
+    model: SettingsModel,
+}
+
+impl Component for SettingsApp {
+    type Input = ();
+    type Message = Msg;
+
+    fn create(_input: &(), _context: &ComponentContext<Self>) -> Self {
+        SettingsApp { page: Page::General, model: SettingsModel::load() }
+    }
+
+    fn update(&mut self, msg: Msg, _context: &ComponentContext<Self>) {
+        match msg {
+            Msg::SelectPage(Some(tag)) => {
+                self.page = Page::from_tag(&tag);
+                self.model.refresh_hardware();
+            }
+            Msg::SelectPage(None) => {}
+            Msg::Refresh => self.model.refresh_hardware(),
+            Msg::DismissNotice => self.model.notice = None,
+            Msg::ToggleStartup(on) => self.model.toggle_startup(on),
+            Msg::OpenLogs => self.model.open_logs(),
+            Msg::RepairStores => self.model.repair_stores(),
+            Msg::ToggleSnap(on) => self.model.save_and_notify(|s| s.snap.enabled = on),
+            Msg::SetModifier(Some(idx)) => {
+                if let Some(&m) = SnapModifier::ALL.get(idx) {
+                    self.model.save_and_notify(|s| s.snap.modifier = m);
+                }
+            }
+            Msg::SetModifier(None) => {}
+            Msg::ToggleOverlay(on) => self.model.save_and_notify(|s| s.snap.show_overlay = on),
+            Msg::ToggleZoneNumbers(on) => self.model.save_and_notify(|s| s.snap.show_zone_numbers = on),
+            Msg::SetBand(v) => self.model.save_and_notify(|s| s.snap.band = v.round() as i32),
+            Msg::EditLayout(device) => self.model.notify_tray(&TrayCommand::EditLayout { device }),
+            Msg::ResetLayout(device) => self.model.reset_layout(&device),
+            Msg::CopyLayout { from, to } => self.model.copy_layout(&from, &to),
+            Msg::ToggleScreenshot(on) => self.model.save_and_notify(|s| s.screenshot.enabled = on),
+            Msg::ToggleSaveToPictures(on) => {
+                self.model.save_and_notify(|s| s.screenshot.save_to_pictures = on)
+            }
+            Msg::ToggleCaptureAfterResize(on) => {
+                self.model.save_and_notify(|s| s.screenshot.capture_after_resize = on)
+            }
+            Msg::ToggleToast(on) => self.model.save_and_notify(|s| s.screenshot.show_confirmation = on),
+            Msg::SetRegionAspect(Some(idx)) => {
+                let aspect = if idx == 0 {
+                    None
+                } else {
+                    AspectRatio::standard_presets().get(idx - 1).map(|a| a.id.clone())
+                };
+                self.model.save_and_notify(|s| s.screenshot.region_aspect = aspect);
+            }
+            Msg::SetRegionAspect(None) => {}
+            Msg::OpenScreenshots => self.model.open_screenshots(),
+            Msg::ToggleHotkey(action, on) => self.model.set_hotkey_enabled(action, on),
+            Msg::ToggleWindowMenu(on) => self.model.save_and_notify(|s| s.window_menu.enabled = on),
+            Msg::ToggleDisplays(on) => {
+                self.model.save_and_notify(|s| s.displays.enabled = on);
+                self.model.refresh_hardware();
+            }
+            Msg::ApplyDuo(arr) => self.model.notify_tray(&TrayCommand::ApplyDuoPreset { arrangement: arr }),
+            Msg::SwapDuo => {
+                self.model.notify_tray(&TrayCommand::SwapDuoScreens);
+                self.model.refresh_hardware();
+            }
+        }
+    }
+
+    fn view(&self, _input: &(), cx: &mut ViewContext<Self>) -> View {
+        cx.window_title(SETTINGS_WINDOW_TITLE);
+        cx.window_visuals(
+            WindowVisuals::new()
+                .backdrop(WindowBackdrop::Mica)
+                .theme(WindowTheme::System)
+                .client_size(920.0, 660.0)
+                .constraints(WindowConstraints {
+                    min_width: Some(680.0),
+                    min_height: Some(500.0),
+                    max_width: None,
+                    max_height: None,
+                }),
+        );
+
+        let nav_items = [
+            nav_item(Page::General, "General", Symbol::Setting, self.page),
+            nav_item(Page::Snap, "Snap", Symbol::TwoPage, self.page),
+            nav_item(Page::Screenshot, "Screenshot", Symbol::Camera, self.page),
+            nav_item(Page::WindowMenu, "Window menu", Symbol::More, self.page),
+            nav_item(Page::Displays, "Displays", Symbol::Video, self.page),
+            nav_item(Page::About, "About", Symbol::Help, self.page),
+        ];
+
+        let page_content = match self.page {
+            Page::General => self.view_general(cx),
+            Page::Snap => self.view_snap(cx),
+            Page::Screenshot => self.view_screenshot(cx),
+            Page::WindowMenu => self.view_window_menu(cx),
+            Page::Displays => self.view_displays(cx),
+            Page::About => self.view_about(cx),
+        };
+
+        let mut body_items: Vec<KeyedView> = Vec::new();
+        if let Some((text, is_err)) = &self.model.notice {
+            body_items.push(KeyedView::new(
+                "notice",
+                InfoBar::new()
+                    .title(if *is_err { "Notice" } else { "Done" })
+                    .message(text.clone())
+                    .severity(if *is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
+                    .is_open(true)
+                    .is_closable(true)
+                    .on_closed(cx.message(Msg::DismissNotice)),
+            ));
+        }
+        if let Some(err) = self.model.store_error() {
+            body_items.push(KeyedView::new(
+                "store_err",
+                card(
+                    Grid::new()
+                        .columns([GridLength::Star(1.0), GridLength::Auto])
+                        .column_spacing(16.0)
+                        .children((
+                            StackPanel::new().spacing(4.0).grid_column(0).children((
+                                TextBlock::new()
+                                    .text("Configuration file could not be read")
+                                    .font_weight(FontWeight::SEMI_BOLD),
+                                TextBlock::new()
+                                    .text(format!("Running on backup/defaults ({err})."))
+                                    .text_wrapping(TextWrapping::Wrap),
+                            )),
+                            Button::new()
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .on_click(cx.message(Msg::RepairStores))
+                                .content("Repair files"),
+                        )),
+                ),
+            ));
+        }
+        body_items.push(KeyedView::new("page", page_content));
+
+        let scroller = ScrollViewer::new()
+            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+            .content(
+                StackPanel::new()
+                    .spacing(16.0)
+                    .margin(Thickness::uniform(24.0))
+                    .max_width(760.0)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .keyed_children(body_items),
+            );
+
+        NavigationView::new()
+            .pane_display_mode(NavigationViewPaneDisplayMode::Left)
+            .is_pane_toggle_button_visible(false)
+            .is_back_button_visible(NavigationViewBackButtonVisible::Collapsed)
+            .is_settings_visible(false)
+            .open_pane_length(210.0)
+            .pane_title("Newborg Win Utils")
+            .on_selected_tag_changed(cx.callback(Msg::SelectPage))
+            .slots([
+                SlotView::collection(NavigationViewSlot::MenuItems, nav_items),
+                SlotView::new(NavigationViewSlot::Content, scroller),
+            ])
+    }
+}
+
+impl SettingsApp {
+    fn view_general(&self, cx: &mut ViewContext<Self>) -> View {
+        let startup_desc = if !self.model.startup.supported {
+            "Available when installed from the Microsoft Store (MSIX package)."
+        } else if self.model.startup.locked {
+            "Managed by Windows Settings or Task Manager (Startup Apps)."
+        } else {
+            "Launch Newborg Win Utils automatically in the tray when you sign in."
+        };
+        let theme_label =
+            if self.model.system_light { "Light (follows Windows)" } else { "Dark (follows Windows)" };
+        let tray_label = if self.model.tray_running { "Running" } else { "Not detected" };
+
+        StackPanel::new().spacing(8.0).children((
+            page_header("General", "Startup, appearance, and local diagnostics."),
+            setting_row(
+                "Start at login",
+                startup_desc,
+                ToggleSwitch::new()
+                    .is_on(self.model.startup.enabled)
+                    .is_enabled(self.model.startup.supported && !self.model.startup.locked)
+                    .on_toggled(cx.callback(Msg::ToggleStartup)),
+            ),
+            setting_row(
+                "Theme",
+                "Appearance automatically follows your Windows light or dark mode.",
+                TextBlock::new()
+                    .text(theme_label)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .font_weight(FontWeight::SEMI_BOLD),
+            ),
+            setting_row(
+                "Background tray service",
+                "Snapping, hotkeys, and overlays run in a separate lightweight tray process.",
+                TextBlock::new()
+                    .text(tray_label)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .font_weight(FontWeight::SEMI_BOLD),
+            ),
+            setting_row(
+                "Diagnostic logs",
+                &format!("Stored locally in {}", paths::logs_dir().display()),
+                Button::new().on_click(cx.message(Msg::OpenLogs)).content("Open logs folder"),
+            ),
+            setting_row(
+                "Version",
+                if self.model.packaged { "Packaged (MSIX)" } else { "Unpackaged desktop build" },
+                TextBlock::new()
+                    .text(format!("v{}", newborg_core::VERSION))
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .font_weight(FontWeight::SEMI_BOLD),
+            ),
+        ))
+    }
+
+    fn view_snap(&self, cx: &mut ViewContext<Self>) -> View {
+        let snap = &self.model.settings.value.snap;
+        let mod_idx = SnapModifier::ALL.iter().position(|&m| m == snap.modifier).unwrap_or(0);
+        let mod_labels: Vec<String> = SnapModifier::ALL.iter().map(|m| m.label().to_string()).collect();
+
+        let mut display_cards: Vec<KeyedView> = Vec::new();
+        for row in &self.model.display_rows {
+            let mut action_btns: Vec<KeyedView> = vec![
+                KeyedView::new(
+                    "edit",
+                    Button::new()
+                        .style(ButtonStyle::Accent)
+                        .on_click(cx.message(Msg::EditLayout(row.device.clone())))
+                        .content("Edit layout"),
+                ),
+                KeyedView::new(
+                    "reset",
+                    Button::new().on_click(cx.message(Msg::ResetLayout(row.device.clone()))).content("Reset"),
+                ),
+            ];
+            for (target_dev, target_name) in &row.copy_targets {
+                action_btns.push(KeyedView::new(
+                    format!("copy-{target_dev}"),
+                    Button::new()
+                        .on_click(
+                            cx.message(Msg::CopyLayout { from: row.device.clone(), to: target_dev.clone() }),
+                        )
+                        .content(format!("Copy to {target_name}")),
+                ));
+            }
+            let badge = if row.is_primary { format!("{} (Primary)", row.name) } else { row.name.clone() };
+            display_cards.push(KeyedView::new(
+                row.device.clone(),
+                card(
+                    StackPanel::new().spacing(8.0).children((
+                        TextBlock::new().text(badge).font_weight(FontWeight::SEMI_BOLD),
+                        TextBlock::new()
+                            .text(format!("{} · {}", row.size_label, row.layout_summary))
+                            .font_size(12.0),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .keyed_children(action_btns),
+                    )),
+                ),
+            ));
+        }
+
+        StackPanel::new().spacing(8.0).children((
+            page_header("Snap", "Hold the activation modifier while dragging a window to snap into zones."),
+            setting_row(
+                "Enable Snap",
+                "Watch window drags and snap when released over a zone with the modifier held.",
+                ToggleSwitch::new().is_on(snap.enabled).on_toggled(cx.callback(Msg::ToggleSnap)),
+            ),
+            setting_row(
+                "Activation modifier",
+                "Hold this key while dragging a window to show snap zones.",
+                ComboBox::new()
+                    .width(140.0)
+                    .items_source(mod_labels)
+                    .selected_index(mod_idx)
+                    .on_selection_changed(cx.callback(Msg::SetModifier)),
+            ),
+            setting_row(
+                "Show zone overlay",
+                "Display translucent zone rectangles on the monitor under the pointer.",
+                ToggleSwitch::new().is_on(snap.show_overlay).on_toggled(cx.callback(Msg::ToggleOverlay)),
+            ),
+            setting_row(
+                "Show zone numbers",
+                "Render zone numbers and dimensions on the drag overlay.",
+                ToggleSwitch::new()
+                    .is_on(snap.show_zone_numbers)
+                    .on_toggled(cx.callback(Msg::ToggleZoneNumbers)),
+            ),
+            setting_row(
+                "Boundary combine band",
+                &format!(
+                    "Hover within {} effective px of a border to combine adjacent zones.",
+                    snap.clamped_band()
+                ),
+                Slider::new()
+                    .width(180.0)
+                    .minimum(4.0)
+                    .maximum(48.0)
+                    .step_frequency(2.0)
+                    .value(f64::from(snap.clamped_band()))
+                    .on_value_changed(cx.callback(Msg::SetBand)),
+            ),
+            section_heading("Display layouts"),
+            StackPanel::new().spacing(8.0).keyed_children(display_cards),
+        ))
+    }
+
+    fn view_screenshot(&self, cx: &mut ViewContext<Self>) -> View {
+        let shot = &self.model.settings.value.screenshot;
+        let aspects = AspectRatio::standard_presets();
+        let mut aspect_labels = vec!["Free (unlocked)".to_string()];
+        aspect_labels.extend(aspects.iter().map(|a| a.name.clone()));
+        let aspect_idx = shot
+            .region_aspect
+            .as_deref()
+            .and_then(|id| aspects.iter().position(|a| a.id == id))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+
+        let preset_views: Vec<KeyedView> = WindowSizePreset::standard_presets()
+            .into_iter()
+            .map(|p| {
+                KeyedView::new(
+                    p.id.clone(),
+                    TextBlock::new()
+                        .text(format!(
+                            "• {} — {} ({})",
+                            p.size_description(),
+                            p.name,
+                            p.aspect_ratio_description()
+                        ))
+                        .font_size(13.0),
+                )
+            })
+            .collect();
+
+        let hotkey_cards: Vec<KeyedView> = HotkeyAction::ALL
+            .into_iter()
+            .map(|action| {
+                let enabled = self.model.settings.value.hotkeys.get(&action).copied().unwrap_or(true);
+                let combo = action.combo().label();
+                KeyedView::new(
+                    format!("{action:?}"),
+                    setting_row(
+                        action.title(),
+                        &format!(
+                            "Shortcut: {combo} (if taken by another app, the conflict is logged safely)"
+                        ),
+                        ToggleSwitch::new()
+                            .is_on(enabled)
+                            .on_toggled(cx.callback(move |on| Msg::ToggleHotkey(action, on))),
+                    ),
+                )
+            })
+            .collect();
+
+        StackPanel::new().spacing(8.0).children((
+            page_header(
+                "Screenshot",
+                "Capture windows or regions directly to the clipboard and optional folder.",
+            ),
+            setting_row(
+                "Enable Screenshot",
+                "Allow window and region capture via tray menu and hotkeys.",
+                ToggleSwitch::new().is_on(shot.enabled).on_toggled(cx.callback(Msg::ToggleScreenshot)),
+            ),
+            setting_row(
+                "Save captures to folder",
+                &format!(
+                    "In addition to the clipboard, write PNG files to {}",
+                    paths::screenshots_dir().display()
+                ),
+                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                    Button::new().on_click(cx.message(Msg::OpenScreenshots)).content("Open folder"),
+                    ToggleSwitch::new()
+                        .is_on(shot.save_to_pictures)
+                        .on_toggled(cx.callback(Msg::ToggleSaveToPictures)),
+                )),
+            ),
+            setting_row(
+                "Capture after resizing",
+                "Automatically capture a window right after applying a resize preset.",
+                ToggleSwitch::new()
+                    .is_on(shot.capture_after_resize)
+                    .on_toggled(cx.callback(Msg::ToggleCaptureAfterResize)),
+            ),
+            setting_row(
+                "Show capture confirmation",
+                "Display a brief non-activating toast with the captured dimensions.",
+                ToggleSwitch::new().is_on(shot.show_confirmation).on_toggled(cx.callback(Msg::ToggleToast)),
+            ),
+            setting_row(
+                "Default region aspect lock",
+                "Press A or right-click during region capture to cycle aspect locks live.",
+                ComboBox::new()
+                    .width(220.0)
+                    .items_source(aspect_labels)
+                    .selected_index(aspect_idx)
+                    .on_selection_changed(cx.callback(Msg::SetRegionAspect)),
+            ),
+            section_heading("Window resize presets"),
+            card(StackPanel::new().spacing(4.0).keyed_children(preset_views)),
+            section_heading("Global hotkeys"),
+            StackPanel::new().spacing(8.0).keyed_children(hotkey_cards),
+        ))
+    }
+
+    fn view_window_menu(&self, cx: &mut ViewContext<Self>) -> View {
+        let enabled = self.model.settings.value.window_menu.enabled;
+        StackPanel::new().spacing(8.0).children((
+            page_header("Window menu", "Compact action menu anchored at the foreground window's title bar."),
+            setting_row(
+                "Enable Window menu",
+                "Open with Ctrl+Alt+Shift+M or from the system tray menu.",
+                ToggleSwitch::new().is_on(enabled).on_toggled(cx.callback(Msg::ToggleWindowMenu)),
+            ),
+            card(
+                StackPanel::new().spacing(6.0).children((
+                    TextBlock::new().text("Available actions").font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new().text("• Always on top (toggle with checkmark)"),
+                    TextBlock::new().text("• Move to display (scales proportionally to target work area)"),
+                    TextBlock::new().text("• Snap to zone (single zones and adjacent combined halves)"),
+                    TextBlock::new()
+                        .text("• Resize to standard presets (720p, 1080p, 1440p, 4K, 1:1, 4:3, 16:10)"),
+                    TextBlock::new().text("• Center on current display"),
+                    TextBlock::new().text("• Capture this window (tight visible frame, no shadow)"),
+                )),
+            ),
+        ))
+    }
+
+    fn view_displays(&self, cx: &mut ViewContext<Self>) -> View {
+        let enabled = self.model.settings.value.displays.enabled;
+        let screen_rows: Vec<KeyedView> = self
+            .model
+            .monitors
+            .iter()
+            .map(|m| {
+                let role = if m.is_primary { "Primary" } else { "Secondary" };
+                KeyedView::new(
+                    m.device.clone(),
+                    TextBlock::new().text(format!(
+                        "• {} [{}] — {} at ({}, {})",
+                        m.name,
+                        role,
+                        m.key.size_label(),
+                        m.bounds.x,
+                        m.bounds.y
+                    )),
+                )
+            })
+            .collect();
+
+        let preset_cards: Vec<KeyedView> = Arrangement::ALL
+            .into_iter()
+            .map(|arr| {
+                let remembered = self.model.duo.remembered == Some(arr);
+                let title =
+                    if remembered { format!("{} (Last kept)", arr.title()) } else { arr.title().to_string() };
+                KeyedView::new(
+                    format!("{arr:?}"),
+                    setting_row(
+                        &title,
+                        arr.subtitle(),
+                        Button::new()
+                            .is_enabled(self.model.duo.available)
+                            .on_click(cx.message(Msg::ApplyDuo(arr)))
+                            .content("Apply"),
+                    ),
+                )
+            })
+            .collect();
+
+        let mut items: Vec<KeyedView> = vec![
+            KeyedView::new(
+                "hdr",
+                page_header("Displays", "Zenbook Duo presets with 15-second automatic revert protection."),
+            ),
+            KeyedView::new(
+                "enable",
+                setting_row(
+                    "Enable Displays presets",
+                    "Apply multi-screen arrangements via SetDisplayConfig without saving until you click Keep.",
+                    ToggleSwitch::new().is_on(enabled).on_toggled(cx.callback(Msg::ToggleDisplays)),
+                ),
+            ),
+            KeyedView::new("screens_hdr", section_heading("Detected screens")),
+            KeyedView::new(
+                "screens_card",
+                card(
+                    StackPanel::new().spacing(8.0).children((
+                        StackPanel::new().spacing(4.0).keyed_children(screen_rows),
+                        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                            Button::new().on_click(cx.message(Msg::Refresh)).content("Refresh displays"),
+                            Button::new()
+                                .is_enabled(self.model.duo.available)
+                                .on_click(cx.message(Msg::SwapDuo))
+                                .content("Swap upper / lower"),
+                        )),
+                    )),
+                ),
+            ),
+            KeyedView::new("presets_hdr", section_heading("Duo presets")),
+        ];
+
+        if let Some(reason) = &self.model.duo.reason {
+            items.push(KeyedView::new(
+                "duo_reason",
+                InfoBar::new()
+                    .title("Duo presets unavailable")
+                    .message(reason.clone())
+                    .severity(InfoBarSeverity::Informational)
+                    .is_open(true)
+                    .is_closable(false),
+            ));
+        } else if let (Some(u), Some(l)) = (&self.model.duo.upper, &self.model.duo.lower) {
+            items.push(KeyedView::new(
+                "duo_pair",
+                InfoBar::new()
+                    .title("Duo pair ready")
+                    .message(format!("Upper: {u} · Lower: {l}"))
+                    .severity(InfoBarSeverity::Success)
+                    .is_open(true)
+                    .is_closable(false),
+            ));
+        }
+        items.extend(preset_cards);
+
+        StackPanel::new().spacing(8.0).keyed_children(items)
+    }
+
+    fn view_about(&self, cx: &mut ViewContext<Self>) -> View {
+        StackPanel::new().spacing(8.0).children((
+            page_header("About", "Newborg Win Utils — native Rust desktop utility for Windows."),
+            card(
+                StackPanel::new().spacing(8.0).children((
+                    TextBlock::new()
+                        .text(format!("Newborg Win Utils v{}", newborg_core::VERSION))
+                        .font_size(18.0)
+                        .font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new().text("Copyright (c) 2026 Kim Nyberg · MIT License"),
+                    TextBlock::new()
+                        .text("Built with pure safe Rust core, thin Win32/WinRT platform wrappers, and WinUI 3 via windows-reactor.")
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
+            ),
+            card(
+                StackPanel::new().spacing(6.0).children((
+                    TextBlock::new().text("Privacy").font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new()
+                        .text("Zero telemetry, zero analytics, zero network connections, and no account required. All settings, layouts, display profiles, screenshots, and diagnostic logs stay exclusively on this device.")
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
+            ),
+            card(
+                StackPanel::new().spacing(6.0).children((
+                    TextBlock::new().text("Third-party notices").font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new()
+                        .text("Screenshot aspect-ratio presets and frame math adapted from MacScreenshot (MIT). All dependencies use permissive open-source licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, BSL-1.0, CC0-1.0).")
+                        .text_wrapping(TextWrapping::Wrap),
+                    Button::new().on_click(cx.message(Msg::OpenLogs)).content("Open logs folder"),
+                )),
+            ),
+        ))
+    }
+}
+
+fn nav_item(page: Page, label: &'static str, symbol: Symbol, active: Page) -> KeyedView {
+    KeyedView::new(
+        page.tag(),
+        NavigationViewItem::new().tag(page.tag()).is_selected(page == active).slots([
+            SlotView::new(NavigationViewItemSlot::Icon, SymbolIcon::new().symbol(symbol)),
+            SlotView::new(NavigationViewItemSlot::Content, TextBlock::new().text(label)),
+        ]),
+    )
+}
+
+fn page_header(title: &str, subtitle: &str) -> View {
+    StackPanel::new().spacing(4.0).margin(Thickness::new(0.0, 0.0, 0.0, 8.0)).children((
+        TextBlock::new().text(title).font_size(24.0).font_weight(FontWeight::SEMI_BOLD),
+        TextBlock::new().text(subtitle).font_size(13.0).text_wrapping(TextWrapping::Wrap),
+    ))
+}
+
+fn section_heading(title: &str) -> View {
+    TextBlock::new()
+        .text(title)
+        .font_size(15.0)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .margin(Thickness::new(0.0, 12.0, 0.0, 4.0))
+        .into()
+}
+
+fn card(content: impl Into<View>) -> View {
+    Border::new()
+        .background(ThemeBrush::CardBackground)
+        .border_brush(ThemeBrush::CardStroke)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(8.0))
+        .padding(Thickness::uniform(16.0))
+        .content(content)
+}
+
+fn setting_row(title: &str, description: &str, control: impl Into<View>) -> View {
+    card(
+        Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(16.0).children((
+            StackPanel::new()
+                .spacing(2.0)
+                .grid_column(0)
+                .vertical_alignment(VerticalAlignment::Center)
+                .children((
+                    TextBlock::new().text(title).font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new().text(description).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+                )),
+            Border::new()
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Center)
+                .horizontal_alignment(HorizontalAlignment::Right)
+                .content(control),
+        )),
+    )
+}

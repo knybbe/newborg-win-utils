@@ -8,7 +8,9 @@ use newborg_core::display::{DisplayLayoutKey, MonitorInfo};
 use newborg_core::geometry::scale_percent_from_dpi;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{LPARAM, RECT};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
 const MONITORINFOF_PRIMARY: u32 = 1;
@@ -51,10 +53,13 @@ pub fn enumerate() -> Vec<MonitorInfo> {
         let bounds = rect_from(&mi.monitorInfo.rcMonitor);
         let work = rect_from(&mi.monitorInfo.rcWork);
         let t = targets.iter().find(|t| t.gdi_device.eq_ignore_ascii_case(&device));
-        let name = t
-            .map(|t| t.friendly_name.clone())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| if t.is_some_and(|t| t.internal) { "Built-in display".into() } else { device.clone() });
+        let name = t.map(|t| t.friendly_name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| {
+            if t.is_some_and(|t| t.internal) {
+                "Built-in display".into()
+            } else {
+                device.clone()
+            }
+        });
         let key = DisplayLayoutKey::for_monitor(
             t.map(|t| u32::from(t.vendor_id)).unwrap_or(0),
             t.map(|t| u32::from(t.product_id)).unwrap_or(0),

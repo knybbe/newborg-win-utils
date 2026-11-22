@@ -83,8 +83,15 @@ impl LayoutLibrary {
     }
 
     /// Connected display keys a layout may be copied to (same canvas, scaling, rotation; not itself).
-    pub fn copy_targets<'a>(&self, layout: &ZoneLayout, among: &'a [DisplayLayoutKey]) -> Vec<&'a DisplayLayoutKey> {
-        among.iter().filter(|k| **k != layout.display_key && k.is_copy_compatible(&layout.display_key)).collect()
+    pub fn copy_targets<'a>(
+        &self,
+        layout: &ZoneLayout,
+        among: &'a [DisplayLayoutKey],
+    ) -> Vec<&'a DisplayLayoutKey> {
+        among
+            .iter()
+            .filter(|k| **k != layout.display_key && k.is_copy_compatible(&layout.display_key))
+            .collect()
     }
 
     /// Clones exact integer rectangles to another compatible key. Never scales or clips.
@@ -160,7 +167,8 @@ impl LayoutLibrary {
 
     /// Export only the selected layouts (and their assignments); no machine-specific data.
     pub fn export_document(&self, ids: &[LayoutId]) -> LayoutDocument {
-        let layouts: Vec<ZoneLayout> = self.document.layouts.iter().filter(|l| ids.contains(&l.id)).cloned().collect();
+        let layouts: Vec<ZoneLayout> =
+            self.document.layouts.iter().filter(|l| ids.contains(&l.id)).cloned().collect();
         let assignments = self
             .document
             .assignments
@@ -173,7 +181,11 @@ impl LayoutLibrary {
 
     /// Merges an imported, already validated document. Conflicting ids are replaced or
     /// duplicated. Imported assignments are not applied.
-    pub fn import_document(&mut self, doc: &LayoutDocument, on_conflict: ImportConflict) -> Result<(), LayoutLibraryError> {
+    pub fn import_document(
+        &mut self,
+        doc: &LayoutDocument,
+        on_conflict: ImportConflict,
+    ) -> Result<(), LayoutLibraryError> {
         let mut next = self.clone();
         for l in &doc.layouts {
             let mut l = l.clone();

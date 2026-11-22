@@ -8,11 +8,11 @@ use std::ffi::c_void;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
-    DrawTextW, EndPaint, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS,
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HGDIOBJ,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC,
+    DeleteObject, DrawTextW, EndPaint, SelectObject, SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FF_SWISS,
+    FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, DestroyIcon, GetSystemMetrics, HICON, ICONINFO, SM_CXSMICON,
@@ -84,7 +84,8 @@ pub fn create_icon_from_canvas(canvas: &Canvas) -> Option<HiconGuard> {
     // Monochrome mask bitmap (all zero = use alpha channel from the 32-bit colour DIB).
     // SAFETY: CreateBitmap with None bits allocates a zeroed 1-bpp mask bitmap.
     let mask_bmp = unsafe { CreateBitmap(w, h, 1, 1, None) };
-    let info = ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask_bmp, hbmColor: color_bmp };
+    let info =
+        ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask_bmp, hbmColor: color_bmp };
     // SAFETY: CreateIconIndirect copies both bitmaps, so we delete them immediately after.
     let icon = unsafe { CreateIconIndirect(&info) }.ok();
     // SAFETY: deleting temporary GDI bitmaps created above.
@@ -282,7 +283,8 @@ pub fn paint_canvas_to_window(hwnd: Hwnd, canvas: &Canvas) {
         let mem_dc = unsafe { CreateCompatibleDC(Some(hdc)) };
         if !mem_dc.0.is_null() {
             // SAFETY: valid 32-bit DIB header.
-            if let Ok(bmp) = unsafe { CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) } {
+            let dib_res = unsafe { CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+            if let Ok(bmp) = dib_res {
                 if !bits.is_null() {
                     let count = (w as usize) * (h as usize);
                     // SAFETY: `bits` is valid for `count` u32 pixels.

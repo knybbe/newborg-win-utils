@@ -66,7 +66,10 @@ impl PixelRect {
 
     /// Strict interior overlap; rectangles that only touch along an edge do not intersect.
     pub fn intersects(&self, o: &PixelRect) -> bool {
-        self.min_x() < o.max_x() && o.min_x() < self.max_x() && self.min_y() < o.max_y() && o.min_y() < self.max_y()
+        self.min_x() < o.max_x()
+            && o.min_x() < self.max_x()
+            && self.min_y() < o.max_y()
+            && o.min_y() < self.max_y()
     }
 
     pub fn contains_point(&self, p: PixelPoint) -> bool {
@@ -74,7 +77,10 @@ impl PixelRect {
     }
 
     pub fn contains_rect(&self, r: &PixelRect) -> bool {
-        r.min_x() >= self.min_x() && r.max_x() <= self.max_x() && r.min_y() >= self.min_y() && r.max_y() <= self.max_y()
+        r.min_x() >= self.min_x()
+            && r.max_x() <= self.max_x()
+            && r.min_y() >= self.min_y()
+            && r.max_y() <= self.max_y()
     }
 
     pub fn union(&self, o: &PixelRect) -> PixelRect {

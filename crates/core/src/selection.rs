@@ -63,7 +63,8 @@ impl ZoneSelector {
 
     /// The zone containing the point, or the nearest one when the point is in a gap.
     pub fn hovered_zone(p: PixelPoint, zones: &[Zone]) -> Option<&Zone> {
-        if let Some(inside) = zones.iter().filter(|z| z.rect.contains_point(p)).min_by(|a, b| a.id.cmp(&b.id)) {
+        if let Some(inside) = zones.iter().filter(|z| z.rect.contains_point(p)).min_by(|a, b| a.id.cmp(&b.id))
+        {
             return Some(inside);
         }
         zones.iter().min_by(|a, b| {
@@ -124,7 +125,10 @@ mod tests {
         let mut s = ZoneSelector::new(12, 3);
         assert_eq!(
             s.select(PixelPoint::new(195, 50), &g),
-            Some(ZoneSelection { zone_ids: vec!["a".into(), "b".into()], rect: PixelRect::new(0, 0, 400, 100) })
+            Some(ZoneSelection {
+                zone_ids: vec!["a".into(), "b".into()],
+                rect: PixelRect::new(0, 0, 400, 100)
+            })
         );
         let mut s = ZoneSelector::new(12, 3);
         assert_eq!(ids(s.select(PixelPoint::new(201, 99), &g)), ["a", "b", "c", "d"]);

@@ -102,7 +102,9 @@ impl DisplayLayoutKey {
         match self.scale_percent {
             Some(s) if s != 100 => format!("{base} · {s} %"),
             Some(_) => base,
-            None if self.logical_width == self.pixel_width && self.logical_height == self.pixel_height => base,
+            None if self.logical_width == self.pixel_width && self.logical_height == self.pixel_height => {
+                base
+            }
             None => format!("{base} · looks like {} × {}", self.logical_width, self.logical_height),
         }
     }

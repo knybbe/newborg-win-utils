@@ -9,11 +9,11 @@ use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos, ShowWindow, GA_ROOT,
-    GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos,
+    ShowWindow, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WS_CHILD,
+    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 pub fn foreground_window() -> Hwnd {
@@ -86,7 +86,8 @@ fn ex_style(h: Hwnd) -> u32 {
 pub fn is_cloaked(h: Hwnd) -> bool {
     let mut v: u32 = 0;
     // SAFETY: DWMWA_CLOAKED writes one DWORD.
-    let ok = unsafe { DwmGetWindowAttribute(h.raw(), DWMWA_CLOAKED, &mut v as *mut u32 as *mut _, 4) }.is_ok();
+    let ok =
+        unsafe { DwmGetWindowAttribute(h.raw(), DWMWA_CLOAKED, &mut v as *mut u32 as *mut _, 4) }.is_ok();
     ok && v != 0
 }
 
@@ -105,8 +106,14 @@ pub fn is_maximized(h: Hwnd) -> bool {
     unsafe { IsZoomed(h.raw()).as_bool() }
 }
 
-const SHELL_CLASSES: [&str; 6] =
-    ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow"];
+const SHELL_CLASSES: [&str; 6] = [
+    "Progman",
+    "WorkerW",
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "Windows.UI.Core.CoreWindow",
+    "XamlExplorerHostIslandWindow",
+];
 
 /// Why a window must not be snapped/moved, or `None` when it may be.
 pub fn unsnappable_reason(h: Hwnd) -> Option<&'static str> {
@@ -175,7 +182,15 @@ pub fn reapply_visible(h: Hwnd, target: &PixelRect) -> windows::core::Result<()>
     let outer = measure_insets(h).outer_for_visible(target);
     // SAFETY: as in `place_visible`.
     unsafe {
-        SetWindowPos(h.raw(), None, outer.x, outer.y, outer.width, outer.height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER)
+        SetWindowPos(
+            h.raw(),
+            None,
+            outer.x,
+            outer.y,
+            outer.width,
+            outer.height,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        )
     }
 }
 
@@ -193,8 +208,18 @@ pub fn is_topmost(h: Hwnd) -> bool {
 pub fn set_topmost(h: Hwnd, on: bool) -> bool {
     let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
     // SAFETY: z-order change only.
-    unsafe { SetWindowPos(h.raw(), Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) }
-        .is_ok()
+    unsafe {
+        SetWindowPos(
+            h.raw(),
+            Some(after),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+    }
+    .is_ok()
 }
 
 struct EnumState {

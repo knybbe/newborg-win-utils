@@ -57,11 +57,8 @@ pub fn set_enabled(enable: bool) -> Result<StartupView, String> {
         .join()
         .map_err(|e| e.to_string())?;
     if enable {
-        let state = task
-            .RequestEnableAsync()
-            .map_err(|e| e.to_string())?
-            .join()
-            .map_err(|e| e.to_string())?;
+        let state =
+            task.RequestEnableAsync().map_err(|e| e.to_string())?.join().map_err(|e| e.to_string())?;
         Ok(map_state(state))
     } else {
         task.Disable().map_err(|e| e.to_string())?;

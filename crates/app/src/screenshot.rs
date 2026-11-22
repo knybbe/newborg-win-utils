@@ -13,7 +13,8 @@ use newborg_platform::gdi::{draw_text_on_canvas, TextAlign};
 use newborg_platform::layered::{create_interactive_layered, LayeredSurface};
 use newborg_platform::util::lparam_point;
 use newborg_platform::window::wm::{
-    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_SETCURSOR,
+    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+    WM_SETCURSOR,
 };
 use newborg_platform::window::{
     destroy, release_capture, set_capture, set_cursor, set_focus, show, vk, CursorKind, WindowHandler,
@@ -99,7 +100,8 @@ pub fn resize_window_to_preset(st: &mut AppState, target: Hwnd, preset_id: &str)
     }
 }
 
-const ASPECT_CYCLE: [Option<&str>; 6] = [None, Some("16:9"), Some("4:3"), Some("1:1"), Some("16:10"), Some("9:16")];
+const ASPECT_CYCLE: [Option<&str>; 6] =
+    [None, Some("16:9"), Some("4:3"), Some("1:1"), Some("16:10"), Some("9:16")];
 
 struct RegionState {
     virtual_rect: PixelRect,
@@ -155,7 +157,9 @@ impl RegionState {
             );
         } else {
             let aspect_lbl = self.aspect().map(|a| a.display_label()).unwrap_or_else(|| "Free".into());
-            let hint = format!("Drag to capture region · Aspect: {aspect_lbl} (press A or right-click) · Esc cancels");
+            let hint = format!(
+                "Drag to capture region · Aspect: {aspect_lbl} (press A or right-click) · Esc cancels"
+            );
             let pw = scale_px(560, self.scale_percent).min(w - 24);
             let ph = scale_px(38, self.scale_percent);
             let pill = PixelRect::new((w - pw) / 2, scale_px(36, self.scale_percent), pw, ph);

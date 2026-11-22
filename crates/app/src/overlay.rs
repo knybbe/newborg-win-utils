@@ -35,7 +35,9 @@ impl SnapOverlays {
     }
 
     fn get_or_create(&mut self, monitor: &MonitorInfo) -> Option<&mut MonitorOverlay> {
-        if let Some(pos) = self.items.iter().position(|o| o.device == monitor.device && window::is_window(o.hwnd)) {
+        if let Some(pos) =
+            self.items.iter().position(|o| o.device == monitor.device && window::is_window(o.hwnd))
+        {
             return self.items.get_mut(pos);
         }
         self.items.retain(|o| o.device != monitor.device);
@@ -106,7 +108,12 @@ impl SnapOverlays {
             }
             let is_part = sel_ids.contains(&z.id);
             ov.canvas.fill_rounded_rect(&inset, radius, if is_part { sel_fill } else { zone_fill });
-            ov.canvas.stroke_rounded_rect(&inset, radius, stroke, if is_part { accent.with_alpha(230) } else { zone_border });
+            ov.canvas.stroke_rounded_rect(
+                &inset,
+                radius,
+                stroke,
+                if is_part { accent.with_alpha(230) } else { zone_border },
+            );
             if show_numbers && !is_part {
                 let num = format!("{}", i + 1);
                 let pill_r = PixelRect::new(inset.center().x - 24, inset.center().y - 18, 48, 36);

@@ -15,12 +15,12 @@ use newborg_platform::gdi::{draw_text_on_canvas, paint_canvas_to_window, TextAli
 use newborg_platform::input::{modifier_down, ModifierKey};
 use newborg_platform::util::lparam_point;
 use newborg_platform::window::wm::{
-    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WS_POPUP, WS_VISIBLE,
+    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_SETCURSOR, WS_POPUP, WS_VISIBLE,
 };
 use newborg_platform::window::{
-    create_window, destroy, invalidate, release_capture, set_capture, set_cursor, set_focus, show, vk, CursorKind,
-    WindowHandler, WindowSpec,
+    create_window, destroy, invalidate, release_capture, set_capture, set_cursor, set_focus, show, vk,
+    CursorKind, WindowHandler, WindowSpec,
 };
 use newborg_platform::{dialogs, menu, window, winpos, Hwnd};
 use std::cell::{Cell, RefCell};
@@ -64,7 +64,8 @@ struct EditorInner {
 
 impl EditorInner {
     fn new(monitor: MonitorInfo, saved: Option<ZoneLayout>, accent: Color) -> Self {
-        let mut session = EditorSession::new(monitor.key.clone(), monitor.usable_local(), saved, monitor.scale_percent);
+        let mut session =
+            EditorSession::new(monitor.key.clone(), monitor.usable_local(), saved, monitor.scale_percent);
         // Populate existing visible windows' edges (monitor-local) as magnetic snap candidates.
         for (_, r) in winpos::visible_windows(&[]) {
             if monitor.bounds.intersects(&r) {
@@ -111,8 +112,8 @@ impl EditorInner {
         let gap = scale_px(6, s);
         let btn_h = scale_px(30, s);
         let header_h = scale_px(24, s);
-        let total_btn_w: i32 = items.iter().map(|(_, _, w, _)| scale_px(*w, s)).sum::<i32>()
-            + gap * (items.len() as i32 - 1);
+        let total_btn_w: i32 =
+            items.iter().map(|(_, _, w, _)| scale_px(*w, s)).sum::<i32>() + gap * (items.len() as i32 - 1);
         let tb_w = (total_btn_w + 2 * pad).min(self.monitor.bounds.width - 24);
         let tb_h = pad + header_h + scale_px(8, s) + btn_h + pad;
         let tb_x = (self.monitor.bounds.width - tb_w) / 2;
@@ -165,9 +166,18 @@ impl EditorInner {
             let title = format!("Zone {}", i + 1);
             let dims = format!("{} × {} px", z.rect.width, z.rect.height);
             let c = inset.center();
-            let title_r = PixelRect::new(inset.x + 8, c.y - scale_px(24, s), inset.width - 16, scale_px(24, s));
+            let title_r =
+                PixelRect::new(inset.x + 8, c.y - scale_px(24, s), inset.width - 16, scale_px(24, s));
             let dims_r = PixelRect::new(inset.x + 8, c.y + scale_px(2, s), inset.width - 16, scale_px(20, s));
-            draw_text_on_canvas(&mut self.canvas, &title, &title_r, scale_px(18, s), true, TextAlign::Center, Color::WHITE);
+            draw_text_on_canvas(
+                &mut self.canvas,
+                &title,
+                &title_r,
+                scale_px(18, s),
+                true,
+                TextAlign::Center,
+                Color::WHITE,
+            );
             draw_text_on_canvas(
                 &mut self.canvas,
                 &dims,
@@ -179,7 +189,8 @@ impl EditorInner {
             );
             if sel {
                 let pos = format!("x {}, y {}", z.rect.x, z.rect.y);
-                let pos_r = PixelRect::new(inset.x + 8, c.y + scale_px(24, s), inset.width - 16, scale_px(18, s));
+                let pos_r =
+                    PixelRect::new(inset.x + 8, c.y + scale_px(24, s), inset.width - 16, scale_px(18, s));
                 draw_text_on_canvas(
                     &mut self.canvas,
                     &pos,
@@ -197,10 +208,16 @@ impl EditorInner {
             for (lid, le) in self.session.engine.linked_edges(edge, &zid, &layout) {
                 if let Some(z) = layout.zone(&lid) {
                     let bar = match le {
-                        ZoneEdge::Left => PixelRect::new(z.rect.min_x() - 2, z.rect.min_y(), 4, z.rect.height),
-                        ZoneEdge::Right => PixelRect::new(z.rect.max_x() - 2, z.rect.min_y(), 4, z.rect.height),
+                        ZoneEdge::Left => {
+                            PixelRect::new(z.rect.min_x() - 2, z.rect.min_y(), 4, z.rect.height)
+                        }
+                        ZoneEdge::Right => {
+                            PixelRect::new(z.rect.max_x() - 2, z.rect.min_y(), 4, z.rect.height)
+                        }
                         ZoneEdge::Top => PixelRect::new(z.rect.min_x(), z.rect.min_y() - 2, z.rect.width, 4),
-                        ZoneEdge::Bottom => PixelRect::new(z.rect.min_x(), z.rect.max_y() - 2, z.rect.width, 4),
+                        ZoneEdge::Bottom => {
+                            PixelRect::new(z.rect.min_x(), z.rect.max_y() - 2, z.rect.width, 4)
+                        }
                     };
                     self.canvas.fill_rect(&bar, self.accent);
                 }
@@ -232,7 +249,11 @@ impl EditorInner {
         for b in &self.buttons {
             let hovered = self.hovered_btn == Some(b.action);
             let bg = if b.primary {
-                if hovered { self.accent } else { self.accent.with_alpha(220) }
+                if hovered {
+                    self.accent
+                } else {
+                    self.accent.with_alpha(220)
+                }
             } else if hovered {
                 Color::rgba(80, 86, 102, 240)
             } else {
@@ -258,7 +279,15 @@ impl EditorInner {
             let br = PixelRect::new((w - bw) / 2, tb.max_y() + scale_px(10, s), bw, bh);
             self.canvas.fill_rounded_rect(&br, 8.0, Color::rgba(140, 36, 36, 235));
             self.canvas.stroke_rounded_rect(&br, 8.0, 1.0, Color::rgba(255, 160, 160, 180));
-            draw_text_on_canvas(&mut self.canvas, msg, &br, scale_px(13, s), false, TextAlign::Center, Color::WHITE);
+            draw_text_on_canvas(
+                &mut self.canvas,
+                msg,
+                &br,
+                scale_px(13, s),
+                false,
+                TextAlign::Center,
+                Color::WHITE,
+            );
         }
     }
 }
@@ -288,7 +317,8 @@ impl EditorHandler {
                         self.inner.borrow_mut().session.set_rect(new_r);
                     }
                 } else {
-                    self.inner.borrow_mut().session.message = Some("Select one zone first to edit its exact size.".into());
+                    self.inner.borrow_mut().session.message =
+                        Some("Select one zone first to edit its exact size.".into());
                 }
             }
             ToolAction::Template => {
@@ -306,7 +336,10 @@ impl EditorHandler {
                     let g = self.inner.borrow();
                     let btn = g.buttons.iter().find(|b| b.action == ToolAction::Template);
                     match btn {
-                        Some(b) => PixelPoint::new(g.monitor.bounds.x + b.rect.x, g.monitor.bounds.y + b.rect.max_y()),
+                        Some(b) => PixelPoint::new(
+                            g.monitor.bounds.x + b.rect.x,
+                            g.monitor.bounds.y + b.rect.max_y(),
+                        ),
                         None => PixelPoint::new(g.monitor.bounds.x + 200, g.monitor.bounds.y + 80),
                     }
                 };
@@ -351,7 +384,13 @@ impl EditorHandler {
             return;
         }
         let dirty = self.inner.borrow().session.is_dirty();
-        if dirty && !dialogs::confirm_yes_no(hwnd, "Discard changes?", "You have unsaved layout edits. Discard them?") {
+        if dirty
+            && !dialogs::confirm_yes_no(
+                hwnd,
+                "Discard changes?",
+                "You have unsaved layout edits. Discard them?",
+            )
+        {
             set_focus(hwnd);
             return;
         }
@@ -518,11 +557,8 @@ pub fn open_for_monitor(app: &Rc<RefCell<AppState>>, monitor: MonitorInfo) {
 
     let mut inner = EditorInner::new(monitor.clone(), saved, accent);
     inner.render();
-    let handler = Rc::new(EditorHandler {
-        inner: RefCell::new(inner),
-        app: Rc::clone(app),
-        closing: Cell::new(false),
-    });
+    let handler =
+        Rc::new(EditorHandler { inner: RefCell::new(inner), app: Rc::clone(app), closing: Cell::new(false) });
 
     let spec = WindowSpec {
         class_name: "NewborgWinUtils.LayoutEditor",

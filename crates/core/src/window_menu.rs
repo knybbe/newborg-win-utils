@@ -29,10 +29,16 @@ impl MenuItem {
 pub enum WindowCommand {
     ToggleTopmost,
     /// Index into the monitor list passed to `build`.
-    MoveToMonitor { index: usize },
+    MoveToMonitor {
+        index: usize,
+    },
     /// Visible-frame target in virtual-screen pixels.
-    SnapTo { rect: PixelRect },
-    ResizePreset { id: String },
+    SnapTo {
+        rect: PixelRect,
+    },
+    ResizePreset {
+        id: String,
+    },
     Center,
     Capture,
 }
@@ -60,11 +66,21 @@ impl WindowMenu {
 
     /// Builds the menu for a window on `current` (index into `monitors`), whose layout zones
     /// (monitor-local) are `zones`.
-    pub fn build(topmost: bool, monitors: &[MonitorInfo], current: Option<usize>, zones: &[Zone]) -> WindowMenu {
+    pub fn build(
+        topmost: bool,
+        monitors: &[MonitorInfo],
+        current: Option<usize>,
+        zones: &[Zone],
+    ) -> WindowMenu {
         let mut items = Vec::new();
         let mut commands = Vec::new();
 
-        items.push(MenuItem::Command { id: BASE_TOPMOST, label: "Always on top".into(), checked: topmost, enabled: true });
+        items.push(MenuItem::Command {
+            id: BASE_TOPMOST,
+            label: "Always on top".into(),
+            checked: topmost,
+            enabled: true,
+        });
         commands.push((BASE_TOPMOST, WindowCommand::ToggleTopmost));
         items.push(MenuItem::Separator);
 
@@ -78,7 +94,11 @@ impl WindowMenu {
             moves.push(MenuItem::cmd(id, format!("{} ({} × {})", m.name, m.bounds.width, m.bounds.height)));
             commands.push((id, WindowCommand::MoveToMonitor { index: i }));
         }
-        items.push(MenuItem::Submenu { label: "Move to display".into(), enabled: !moves.is_empty(), items: moves });
+        items.push(MenuItem::Submenu {
+            label: "Move to display".into(),
+            enabled: !moves.is_empty(),
+            items: moves,
+        });
 
         // Snap to zone ▸
         let mut snaps = Vec::new();
@@ -87,7 +107,10 @@ impl WindowMenu {
             for (i, z) in zones.iter().enumerate() {
                 let id = BASE_SNAP + n;
                 n += 1;
-                snaps.push(MenuItem::cmd(id, format!("Zone {} ({} × {})", i + 1, z.rect.width, z.rect.height)));
+                snaps.push(MenuItem::cmd(
+                    id,
+                    format!("Zone {} ({} × {})", i + 1, z.rect.width, z.rect.height),
+                ));
                 commands.push((id, WindowCommand::SnapTo { rect: m.to_global(&z.rect) }));
             }
             let pairs = combined_pairs(zones);
@@ -97,11 +120,18 @@ impl WindowMenu {
             for (a, b, rect) in pairs {
                 let id = BASE_SNAP + n;
                 n += 1;
-                snaps.push(MenuItem::cmd(id, format!("Zones {} + {} ({} × {})", a + 1, b + 1, rect.width, rect.height)));
+                snaps.push(MenuItem::cmd(
+                    id,
+                    format!("Zones {} + {} ({} × {})", a + 1, b + 1, rect.width, rect.height),
+                ));
                 commands.push((id, WindowCommand::SnapTo { rect: m.to_global(&rect) }));
             }
         }
-        items.push(MenuItem::Submenu { label: "Snap to zone".into(), enabled: !snaps.is_empty(), items: snaps });
+        items.push(MenuItem::Submenu {
+            label: "Snap to zone".into(),
+            enabled: !snaps.is_empty(),
+            items: snaps,
+        });
 
         // Resize ▸
         let mut sizes = Vec::new();
@@ -129,8 +159,12 @@ pub fn combined_pairs(zones: &[Zone]) -> Vec<(usize, usize, PixelRect)> {
     for i in 0..zones.len() {
         for j in i + 1..zones.len() {
             let (a, b) = (&zones[i].rect, &zones[j].rect);
-            let touching = (a.max_x() == b.min_x() || b.max_x() == a.min_x()) && a.min_y() == b.min_y() && a.height == b.height
-                || (a.max_y() == b.min_y() || b.max_y() == a.min_y()) && a.min_x() == b.min_x() && a.width == b.width;
+            let touching = (a.max_x() == b.min_x() || b.max_x() == a.min_x())
+                && a.min_y() == b.min_y()
+                && a.height == b.height
+                || (a.max_y() == b.min_y() || b.max_y() == a.min_y())
+                    && a.min_x() == b.min_x()
+                    && a.width == b.width;
             if !touching {
                 continue;
             }
@@ -175,10 +209,19 @@ mod tests {
         assert_eq!(m.command(BASE_MOVE), Some(&WindowCommand::MoveToMonitor { index: 0 }));
         assert_eq!(m.command(BASE_MOVE + 1), None);
         // Zones are converted to the window's monitor (B at x=1920).
-        assert_eq!(m.command(BASE_SNAP), Some(&WindowCommand::SnapTo { rect: PixelRect::new(1920, 0, 640, 1032) }));
+        assert_eq!(
+            m.command(BASE_SNAP),
+            Some(&WindowCommand::SnapTo { rect: PixelRect::new(1920, 0, 640, 1032) })
+        );
         // a+b and b+c combine; a+c are not adjacent.
-        assert_eq!(m.command(BASE_SNAP + 3), Some(&WindowCommand::SnapTo { rect: PixelRect::new(1920, 0, 1280, 1032) }));
-        assert_eq!(m.command(BASE_SNAP + 4), Some(&WindowCommand::SnapTo { rect: PixelRect::new(2560, 0, 1280, 1032) }));
+        assert_eq!(
+            m.command(BASE_SNAP + 3),
+            Some(&WindowCommand::SnapTo { rect: PixelRect::new(1920, 0, 1280, 1032) })
+        );
+        assert_eq!(
+            m.command(BASE_SNAP + 4),
+            Some(&WindowCommand::SnapTo { rect: PixelRect::new(2560, 0, 1280, 1032) })
+        );
         assert_eq!(m.command(BASE_SNAP + 5), None);
         assert_eq!(m.command(BASE_CAPTURE), Some(&WindowCommand::Capture));
         assert_eq!(m.command(BASE_RESIZE), Some(&WindowCommand::ResizePreset { id: "1080p".into() }));

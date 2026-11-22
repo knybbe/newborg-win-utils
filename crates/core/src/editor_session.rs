@@ -45,7 +45,12 @@ pub struct EditorSession {
 impl EditorSession {
     /// `usable` is the current work area relative to the monitor; `scale_percent` sizes the
     /// minimum zone (32 effective px) and the snap threshold (8 effective px).
-    pub fn new(key: DisplayLayoutKey, usable: PixelRect, saved: Option<ZoneLayout>, scale_percent: u32) -> Self {
+    pub fn new(
+        key: DisplayLayoutKey,
+        usable: PixelRect,
+        saved: Option<ZoneLayout>,
+        scale_percent: u32,
+    ) -> Self {
         let engine = LayoutEditor::new(scale_px(32, scale_percent).max(1));
         let snapper = EdgeSnapper::new(scale_px(8, scale_percent).max(1));
         let mut message = None;
@@ -58,7 +63,8 @@ impl EditorSession {
                 start.usable_rect = usable;
             } else {
                 message = Some(
-                    "The taskbar has changed size; some zones now overlap it. Adjust them before saving.".into(),
+                    "The taskbar has changed size; some zones now overlap it. Adjust them before saving."
+                        .into(),
                 );
             }
         }
@@ -121,7 +127,10 @@ impl EditorSession {
 
     /// Applies an engine operation as one undoable step; on failure shows the reason and
     /// changes nothing. Returns true on success.
-    pub fn perform(&mut self, op: impl FnOnce(&LayoutEditor, &ZoneLayout) -> Result<ZoneLayout, LayoutEditError>) -> bool {
+    pub fn perform(
+        &mut self,
+        op: impl FnOnce(&LayoutEditor, &ZoneLayout) -> Result<ZoneLayout, LayoutEditError>,
+    ) -> bool {
         match op(&self.engine, &self.layout) {
             Ok(next) => {
                 if next != self.layout {
@@ -260,9 +269,7 @@ impl EditorSession {
                 let shared = self.engine.linked_edges(edge, &z.id, &self.layout).len() > 1;
                 let better = match &best {
                     None => true,
-                    Some((bd, bs, bid, _)) => {
-                        (d, !shared, z.id.as_str()) < (*bd, !*bs, bid.as_str())
-                    }
+                    Some((bd, bs, bid, _)) => (d, !shared, z.id.as_str()) < (*bd, !*bs, bid.as_str()),
                 };
                 if better {
                     best = Some((d, shared, z.id.clone(), edge));
@@ -444,7 +451,8 @@ mod tests {
     #[test]
     fn saved_layout_not_fitting_warns() {
         let key = DisplayLayoutKey::for_monitor(1, 2, 1920, 1080, 100, 0, "");
-        let saved = LayoutTemplate::TwoColumns.make_layout("A", key.clone(), PixelRect::new(0, 0, 1920, 1080));
+        let saved =
+            LayoutTemplate::TwoColumns.make_layout("A", key.clone(), PixelRect::new(0, 0, 1920, 1080));
         let s = EditorSession::new(key, PixelRect::new(0, 0, 1920, 1032), Some(saved), 100);
         assert!(s.message.is_some());
     }

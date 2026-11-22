@@ -17,14 +17,27 @@ pub enum IpcRequest {
     /// Page loaded: send the full state.
     Ready,
     /// Replace all settings (the page edits a copy and sends it back).
-    SaveSettings { settings: AppSettings },
-    EditLayout { device: String },
-    ResetLayout { device: String },
-    CopyLayout { from: String, to: String },
-    ApplyDuoPreset { arrangement: Arrangement },
+    SaveSettings {
+        settings: AppSettings,
+    },
+    EditLayout {
+        device: String,
+    },
+    ResetLayout {
+        device: String,
+    },
+    CopyLayout {
+        from: String,
+        to: String,
+    },
+    ApplyDuoPreset {
+        arrangement: Arrangement,
+    },
     /// Swap which Duo screen is upper/lower (re-enrol).
     SwapDuoScreens,
-    SetStartAtLogin { enabled: bool },
+    SetStartAtLogin {
+        enabled: bool,
+    },
     OpenLogsFolder,
     OpenScreenshotsFolder,
     RepairSettings,
@@ -191,7 +204,8 @@ mod tests {
         assert!(IpcRequest::parse(r#"{"type":"formatDisk"}"#).is_err());
         assert!(IpcRequest::parse("not json").is_err());
         assert!(IpcRequest::parse(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
-        let s = serde_json::to_string(&IpcRequest::SaveSettings { settings: AppSettings::default() }).unwrap();
+        let s =
+            serde_json::to_string(&IpcRequest::SaveSettings { settings: AppSettings::default() }).unwrap();
         assert!(matches!(IpcRequest::parse(&s), Ok(IpcRequest::SaveSettings { .. })));
     }
 

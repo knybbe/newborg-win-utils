@@ -129,7 +129,13 @@ fn update_selection_and_overlay(st: &mut AppState, pt: newborg_core::geometry::P
     st.drag.handle(DragInput::Selection { target });
 
     if st.settings.value.snap.show_overlay {
-        st.overlays.show_for(&mon, &layout.zones, sel.as_ref(), st.accent, st.settings.value.snap.show_zone_numbers);
+        st.overlays.show_for(
+            &mon,
+            &layout.zones,
+            sel.as_ref(),
+            st.accent,
+            st.settings.value.snap.show_zone_numbers,
+        );
     }
 }
 
@@ -221,12 +227,7 @@ pub fn handle_placement_verify(st: &mut AppState) {
             }
         }
         PlacementVerdict::Clamped => {
-            log::info!(
-                "window {:?} clamped to {} (target {})",
-                pending.hwnd,
-                actual,
-                pending.job.target
-            );
+            log::info!("window {:?} clamped to {} (target {})", pending.hwnd, actual, pending.job.target);
             st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
         }
     }

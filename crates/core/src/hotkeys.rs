@@ -12,8 +12,12 @@ pub enum HotkeyAction {
 }
 
 impl HotkeyAction {
-    pub const ALL: [HotkeyAction; 4] =
-        [HotkeyAction::WindowCapture, HotkeyAction::RegionCapture, HotkeyAction::WindowMenu, HotkeyAction::LayoutEditor];
+    pub const ALL: [HotkeyAction; 4] = [
+        HotkeyAction::WindowCapture,
+        HotkeyAction::RegionCapture,
+        HotkeyAction::WindowMenu,
+        HotkeyAction::LayoutEditor,
+    ];
 
     /// Id passed to `RegisterHotKey` (0x0000–0xBFFF for applications).
     pub fn id(self) -> i32 {
