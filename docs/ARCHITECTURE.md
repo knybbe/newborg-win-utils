@@ -89,7 +89,7 @@ timeout (`LowLevelHooksTimeout`).
 | **Idle tray working set** | **Unaffected** — tray never loads WinUI. Measured: **15.1 MB working set, 2.0 MB private, 0 ms CPU over 30 s idle, 2 threads** (also after the settings process closed) | Would add the settings UI code to the tray process (not built) | Unaffected while closed; +80–150 MB across browser processes while open (estimate, not built) |
 | **Settings process memory (open)** | Measured: **132–141 MB working set, 86–87 MB private, 0 ms CPU over 30 s idle, 16 threads** — the whole process exits on close (verified) | ~10–20 MB (estimate, not built) | ~80–150 MB (estimate, not built) |
 | **Startup** | Tray IPC window ready: **348 ms cold (first run after build), 45–46 ms warm**. Settings window visible: **380 ms cold, 110 ms warm** | Instant (estimate) | ~300–700 ms cold WebView2 spin-up (estimate) |
-| **Windows 11 visual polish** | Native WinUI 3 controls, system light/dark theme brushes & Fluent cards (no Mica backdrop yet) | High maintenance; custom-drawn controls drift from OS styling | HTML/CSS approximation; non-native scrollbars, focus rings, and fonts |
+| **Windows 11 visual polish** | Native WinUI 3 controls, Mica backdrop (`WindowBackdrop::Mica`; wallpaper-tinted while the window is active, neutral fallback when inactive — verified 2026-11-22), system light/dark theme brushes & Fluent cards | High maintenance; custom-drawn controls drift from OS styling | HTML/CSS approximation; non-native scrollbars, focus rings, and fonts |
 | **Accessibility (UIA / Narrator / High Contrast)** | Built-in WinUI 3 UI Automation, keyboard navigation, and theme brushes | Must hand-implement UIA providers and high-contrast themes | Good ARIA support via Chromium, but inconsistent with native Win32 dialogs |
 | **Dependency weight & licensing** | Pure Rust (`windows-reactor` + `windows-*` 0.100, MIT/Apache-2.0) + MSIX `Microsoft.WindowsAppRuntime.2` framework dependency (Store-installed automatically) | Zero extra runtime dependencies | Requires Edge WebView2 Runtime + `wry` / `tao` / COM loader crates |
 | **Failure isolation** | Missing runtime shows a plain MessageBox and exits 0; tray keeps running | In-process unless split | In-process host + external WebView2 child processes |
@@ -99,3 +99,23 @@ Measurement setup (2026-11-22, Helsinki): build-pc, Windows 11 x64, one 2560×16
 startup = `Start-Process` until the tray's message-only IPC window exists / the settings main window has a title.
 Decision: keep windows-reactor in a separate process. The tray stays well under the 30 MB idle target; the 130–140 MB
 settings cost is paid only while the window is open and is fully returned on close.
+
+### Popup menus and dark mode
+
+The tray menu, window menu and editor template menu are classic Win32 popup menus. At startup and on
+every `WM_SETTINGCHANGE` the tray calls `platform::theme::apply_menu_theme`, which sets uxtheme's
+preferred app mode (ordinal 135 `SetPreferredAppMode`, ForceDark/ForceLight from `AppsUseLightTheme`)
+and flushes menu themes (ordinal 136). These entry points are undocumented but used by Explorer-style
+desktop apps; they are looked up with `GetProcAddress` and every step is optional, so on failure the
+menus simply stay light. Verified light + dark on build-pc 2026-11-22.
+
+### Testing other display scales without changing Windows settings
+
+`NEWBORG_RENDER_SCALE=100|125|…` (test-only environment variable, 100–300) makes the tray's native
+UI (snap overlay, zone editor, region capture) render as if the monitor used that scale; display
+identity keys keep the real scale. Verified 100 % and 125 % on build-pc's 150 % panel: editor toolbar,
+zone labels, size pill and capture hint scale correctly with no clipping.
+The settings window (WinUI 3) has no supported per-window DPI override: XAML lays out in effective
+pixels and only the rasterization scale changes with the monitor, so layout at 100/125 % equals the
+150 % layout at the same effective-pixel window size (covered by the normal and narrow reviews).
+A real 100 %/125 % run needs another monitor or a scale change.
