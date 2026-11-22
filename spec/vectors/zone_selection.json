@@ -1,0 +1,345 @@
+{
+  "description": "ZoneSelector.select: zones and pointer (monitor-local physical px) -> selected zone ids (sorted) and the snap rectangle, or null. Steps of one case share selector state (hysteresis). Ported from Mac ZoneSelectionTests.",
+  "cases": [
+    {
+      "name": "interior picks one zone",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        },
+        {
+          "id": "d",
+          "rect": {"x": 200, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 50, "y": 50},
+          "expect": {
+            "zoneIds": ["a"],
+            "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "boundary picks both",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        },
+        {
+          "id": "d",
+          "rect": {"x": 200, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 195, "y": 50},
+          "expect": {
+            "zoneIds": ["a", "b"],
+            "rect": {"x": 0, "y": 0, "width": 400, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "junction picks all four",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        },
+        {
+          "id": "d",
+          "rect": {"x": 200, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 201, "y": 99},
+          "expect": {
+            "zoneIds": ["a", "b", "c", "d"],
+            "rect": {"x": 0, "y": 0, "width": 400, "height": 200}
+          }
+        }
+      ]
+    },
+    {
+      "name": "L-shape reduces to hovered zone",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 205, "y": 95},
+          "expect": {
+            "zoneIds": ["b"],
+            "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "gap picks nearest zone",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "left",
+          "rect": {"x": 0, "y": 0, "width": 100, "height": 100}
+        },
+        {
+          "id": "right",
+          "rect": {"x": 300, "y": 0, "width": 100, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 250, "y": 50},
+          "expect": {
+            "zoneIds": ["right"],
+            "rect": {"x": 300, "y": 0, "width": 100, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "disconnected candidates do not bridge gaps",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "left",
+          "rect": {"x": 0, "y": 0, "width": 100, "height": 100}
+        },
+        {
+          "id": "right",
+          "rect": {"x": 110, "y": 0, "width": 100, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 104, "y": 50},
+          "expect": {
+            "zoneIds": ["left"],
+            "rect": {"x": 0, "y": 0, "width": 100, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "hysteresis keeps selection near band",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        },
+        {
+          "id": "d",
+          "rect": {"x": 200, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 195, "y": 50},
+          "expect": {
+            "zoneIds": ["a", "b"],
+            "rect": {"x": 0, "y": 0, "width": 400, "height": 100}
+          }
+        },
+        {
+          "point": {"x": 186, "y": 50},
+          "expect": {
+            "zoneIds": ["a", "b"],
+            "rect": {"x": 0, "y": 0, "width": 400, "height": 100}
+          }
+        },
+        {
+          "point": {"x": 184, "y": 50},
+          "expect": {
+            "zoneIds": ["a"],
+            "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "without history the same point picks one zone",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        },
+        {
+          "id": "d",
+          "rect": {"x": 200, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 186, "y": 50},
+          "expect": {
+            "zoneIds": ["a"],
+            "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "band scaled for 150 % (18 px)",
+      "band": 18,
+      "hysteresis": 5,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        },
+        {
+          "id": "d",
+          "rect": {"x": 200, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 183, "y": 50},
+          "expect": {
+            "zoneIds": ["a", "b"],
+            "rect": {"x": 0, "y": 0, "width": 400, "height": 100}
+          }
+        },
+        {
+          "point": {"x": 178, "y": 50},
+          "expect": {
+            "zoneIds": ["a", "b"],
+            "rect": {"x": 0, "y": 0, "width": 400, "height": 100}
+          }
+        },
+        {
+          "point": {"x": 176, "y": 50},
+          "expect": {
+            "zoneIds": ["a"],
+            "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "band scaled for 150 %, fresh selector just outside",
+      "band": 18,
+      "hysteresis": 5,
+      "zones": [
+        {
+          "id": "a",
+          "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "b",
+          "rect": {"x": 200, "y": 0, "width": 200, "height": 100}
+        },
+        {
+          "id": "c",
+          "rect": {"x": 0, "y": 100, "width": 200, "height": 100}
+        },
+        {
+          "id": "d",
+          "rect": {"x": 200, "y": 100, "width": 200, "height": 100}
+        }
+      ],
+      "steps": [
+        {
+          "point": {"x": 181, "y": 50},
+          "expect": {
+            "zoneIds": ["a"],
+            "rect": {"x": 0, "y": 0, "width": 200, "height": 100}
+          }
+        }
+      ]
+    },
+    {
+      "name": "empty layout selects nothing",
+      "band": 12,
+      "hysteresis": 3,
+      "zones": [],
+      "steps": [
+        {
+          "point": {"x": 1, "y": 1},
+          "expect": null
+        }
+      ]
+    }
+  ]
+}

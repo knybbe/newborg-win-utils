@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/platform", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Kim Nyberg"]
+rust-version = "1.85"
+repository = "https://example.invalid/newborg-win-utils"
+publish = false
+
+[workspace.dependencies]
+newborg-core = { path = "crates/core" }
+newborg-platform = { path = "crates/platform" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+uuid = { version = "1.23", default-features = false, features = ["std", "v4", "serde"] }
+log = "0.4.29"
+windows = "0.62.2"
+windows-core = "0.62.2"
+wry = { version = "0.57.3", default-features = false }
+raw-window-handle = "0.6.2"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+
+[profile.release]
+# catch_unwind at every FFI boundary only works with unwinding panics.
+panic = "unwind"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+debug = false
+
+[profile.dev]
+panic = "unwind"

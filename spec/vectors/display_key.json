@@ -1,0 +1,54 @@
+{
+  "description": "Display identity. 'monitor' facts -> DisplayLayoutKey (logical size = pixels / scale, rounded); copy compatibility between keys; EDID manufacturer decoding (raw DISPLAYCONFIG edidManufactureId -> PnP code).",
+  "keys": [
+    {
+      "monitor": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 150, "rotationDegrees": 0, "friendlyName": "DELL U2720Q"},
+      "expect": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 2560, "logicalHeight": 1440, "rotationDegrees": 0, "scalePercent": 150}
+    },
+    {
+      "monitor": {"vendorId": 1, "productId": 2, "pixelWidth": 2880, "pixelHeight": 1800, "scalePercent": 175, "rotationDegrees": 0, "friendlyName": "Built-in"},
+      "expect": {"vendorId": 1, "productId": 2, "pixelWidth": 2880, "pixelHeight": 1800, "logicalWidth": 1646, "logicalHeight": 1029, "rotationDegrees": 0, "scalePercent": 175}
+    },
+    {
+      "monitor": {"vendorId": 0, "productId": 0, "pixelWidth": 1920, "pixelHeight": 1080, "scalePercent": 100, "rotationDegrees": 0, "friendlyName": "Generic PnP Monitor"},
+      "expect": {"vendorId": 0, "productId": 0, "pixelWidth": 1920, "pixelHeight": 1080, "logicalWidth": 1920, "logicalHeight": 1080, "rotationDegrees": 0, "scalePercent": 100, "nameHint": "Generic PnP Monitor"}
+    }
+  ],
+  "copyCompatibility": [
+    {
+      "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 150, "rotationDegrees": 0},
+      "b": {"vendorId": 7, "productId": 8, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 150, "rotationDegrees": 0},
+      "compatible": true
+    },
+    {
+      "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 150, "rotationDegrees": 0},
+      "b": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
+      "compatible": false,
+      "reasonStartsWith": "Different scaling"
+    },
+    {
+      "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
+      "b": {"vendorId": 1, "productId": 2, "pixelWidth": 2560, "pixelHeight": 1440, "scalePercent": 100, "rotationDegrees": 0},
+      "compatible": false,
+      "reasonStartsWith": "Different size"
+    },
+    {
+      "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
+      "b": {"vendorId": 1, "productId": 2, "pixelWidth": 2160, "pixelHeight": 3840, "scalePercent": 100, "rotationDegrees": 90},
+      "compatible": false,
+      "reasonStartsWith": "Different size"
+    },
+    {
+      "a": {"vendorId": 1, "productId": 2, "pixelWidth": 2160, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
+      "b": {"vendorId": 1, "productId": 2, "pixelWidth": 2160, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 90},
+      "compatible": false,
+      "reasonStartsWith": "Different rotation"
+    }
+  ],
+  "edidManufacturer": [
+    {"raw": 45830, "expect": "AUS"},
+    {"raw": 44048, "expect": "DEL"},
+    {"raw": 11596, "expect": "SAM"},
+    {"raw": 0, "expect": null}
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://newborg.invalid/spec/layout.schema.json",
+  "title": "Newborg layout document (layouts.json), schema version 1",
+  "description": "Snap layouts as absolute integer pixel rectangles per display identity. Wire-compatible with Newborg Mac Utils (Sources/SnapModule/Model/ZoneLayout.swift, NewborgCore/Displays/DisplayIdentity.swift). Fields marked 'Windows-only' are optional; the Mac app ignores them (Swift JSONDecoder skips unknown keys) and files written by the Mac app load unchanged on Windows.",
+  "type": "object",
+  "required": ["schemaVersion", "coordinateSpace", "layouts", "assignments"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "coordinateSpace": {
+      "const": "display-mode-pixels-top-left",
+      "description": "Integer physical pixels of the display's active mode, origin at the display's top-left corner, y grows downward. On Windows: relative to the monitor rectangle (MONITORINFO.rcMonitor) of a per-monitor-v2 DPI-aware process; usableRect is the work area (rcWork) in the same space."
+    },
+    "layouts": {
+      "type": "array",
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/layout" }
+    },
+    "assignments": {
+      "type": "array",
+      "description": "Active layout per display key. Every layoutId must refer to a layout in this file.",
+      "items": {
+        "type": "object",
+        "required": ["displayKey", "layoutId"],
+        "properties": {
+          "displayKey": { "$ref": "#/$defs/displayKey" },
+          "layoutId": { "$ref": "#/$defs/uuid" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "description": "RFC 4122 UUID, hyphenated; any case accepted, written upper-case (as Swift's UUID).",
+      "pattern": "^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
+    },
+    "int": { "type": "integer", "minimum": -2147483648, "maximum": 2147483647 },
+    "rect": {
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "$ref": "#/$defs/int" },
+        "y": { "$ref": "#/$defs/int" },
+        "width": { "$ref": "#/$defs/int" },
+        "height": { "$ref": "#/$defs/int" }
+      }
+    },
+    "displayKey": {
+      "type": "object",
+      "description": "Which layouts apply to a monitor. Identical monitor models in the same mode share layouts; serial numbers, ports and adapter ids are deliberately excluded.",
+      "required": ["vendorId", "productId", "pixelWidth", "pixelHeight", "logicalWidth", "logicalHeight", "rotationDegrees"],
+      "properties": {
+        "vendorId": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Mac: CGDisplayVendorNumber. Windows: DISPLAYCONFIG_TARGET_DEVICE_NAME.edidManufactureId (raw u16, EDID byte order), 0 if not valid." },
+        "productId": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Mac: CGDisplayModelNumber. Windows: edidProductCodeId, 0 if not valid." },
+        "pixelWidth": { "type": "integer", "minimum": 1, "description": "Oriented physical width of the active mode." },
+        "pixelHeight": { "type": "integer", "minimum": 1 },
+        "logicalWidth": { "type": "integer", "minimum": 1, "description": "Mac: mode width in points. Windows: round(pixelWidth / (scalePercent / 100))." },
+        "logicalHeight": { "type": "integer", "minimum": 1 },
+        "rotationDegrees": { "enum": [0, 90, 180, 270] },
+        "scalePercent": { "type": "integer", "minimum": 1, "description": "Windows-only, optional: effective DPI scale (GetDpiForMonitor MDT_EFFECTIVE_DPI * 100 / 96)." },
+        "nameHint": { "type": "string", "description": "Windows-only, optional: monitor friendly name, present only when vendorId and productId are both 0 (no EDID ids), so unknown monitors do not silently share layouts." }
+      }
+    },
+    "zone": {
+      "type": "object",
+      "required": ["id", "rect"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "Unique within the layout. New zones are named zone-N." },
+        "rect": { "$ref": "#/$defs/rect" }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "required": ["id", "name", "displayKey", "usableRect", "zones"],
+      "description": "Validation beyond this schema (enforced by both apps): name not blank; 1..256 zones; every zone has positive size, lies inside usableRect and does not overlap another zone (touching edges is fine, gaps are allowed).",
+      "properties": {
+        "id": { "$ref": "#/$defs/uuid" },
+        "name": { "type": "string", "minLength": 1 },
+        "displayKey": { "$ref": "#/$defs/displayKey" },
+        "usableRect": { "$ref": "#/$defs/rect", "description": "Usable desktop when the layout was saved (Mac: menu bar and Dock excluded; Windows: taskbar excluded = monitor work area)." },
+        "zones": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/$defs/zone" } }
+      }
+    }
+  }
+}

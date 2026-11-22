@@ -1,0 +1,257 @@
+//! Window creation with a safe Rust handler and a panic-proof window procedure.
+//!
+//! Handlers take `&self` (interior mutability in the app) because window procedures are
+//! re-entrant: a handler that calls e.g. `SetWindowPos`, `TrackPopupMenuEx` or `MessageBoxW`
+//! receives nested messages while it is still running.
+
+use crate::guard::ffi_guard;
+use crate::util::{wide, Hwnd};
+use std::rc::Rc;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetStockObject, HBRUSH, BLACK_BRUSH};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowLongPtrW, IsWindow,
+    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HICON, HWND_MESSAGE, IDC_ARROW, MSG, SHOW_WINDOW_CMD,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+};
+
+/// Receives the messages of one window. Return `Some(result)` when handled, `None` to fall
+/// through to `DefWindowProcW`.
+pub trait WindowHandler {
+    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Option<isize>;
+}
+
+/// Parameters for [`create_window`].
+pub struct WindowSpec<'a> {
+    pub class_name: &'a str,
+    pub title: &'a str,
+    pub style: u32,
+    pub ex_style: u32,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub parent: Hwnd,
+    /// Message-only window (HWND_MESSAGE parent; receives no broadcasts).
+    pub message_only: bool,
+    /// Class background: black brush (layered windows paint everything themselves).
+    pub black_background: bool,
+    pub icon: Option<isize>,
+}
+
+impl Default for WindowSpec<'_> {
+    fn default() -> Self {
+        WindowSpec {
+            class_name: "NewborgWindow",
+            title: "",
+            style: 0,
+            ex_style: 0,
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            parent: Hwnd::NULL,
+            message_only: false,
+            black_background: false,
+            icon: None,
+        }
+    }
+}
+
+fn instance() -> HINSTANCE {
+    // SAFETY: GetModuleHandleW(None) returns the handle of the current executable; no preconditions.
+    unsafe { GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default() }
+}
+
+/// Registers a window class once (re-registration of an existing class fails harmlessly).
+fn register_class(name: &[u16], black: bool, icon: Option<isize>) {
+    // SAFETY: the WNDCLASSEXW is fully initialised (cbSize set); `name` outlives the call (the
+    // system copies the class name). The wndproc is an `extern "system"` fn with the right ABI.
+    unsafe {
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: if black { HBRUSH(GetStockObject(BLACK_BRUSH).0) } else { HBRUSH::default() },
+            hIcon: icon.map(|i| HICON(i as *mut _)).unwrap_or_default(),
+            lpszClassName: PCWSTR(name.as_ptr()),
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+    }
+}
+
+/// Creates a window whose messages go to `handler`. The handler lives until `WM_NCDESTROY`.
+pub fn create_window(spec: &WindowSpec<'_>, handler: Rc<dyn WindowHandler>) -> windows::core::Result<Hwnd> {
+    let class = wide(spec.class_name);
+    let title = wide(spec.title);
+    register_class(&class, spec.black_background, spec.icon);
+    // Ownership of this Box passes to the window (GWLP_USERDATA) in WM_NCCREATE and is
+    // reclaimed in WM_NCDESTROY. If creation fails before WM_NCCREATE we reclaim it below.
+    let boxed: Box<Rc<dyn WindowHandler>> = Box::new(handler);
+    let raw = Box::into_raw(boxed);
+    let parent = if spec.message_only { Some(HWND_MESSAGE) } else { spec.parent.opt() };
+    // SAFETY: class/title buffers are NUL-terminated and live across the call; `raw` is a valid
+    // pointer passed as lpCreateParams and consumed by `wndproc` on WM_NCCREATE.
+    let result = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(spec.ex_style),
+            PCWSTR(class.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WINDOW_STYLE(spec.style),
+            spec.x,
+            spec.y,
+            spec.width,
+            spec.height,
+            parent,
+            None,
+            Some(instance()),
+            Some(raw as *const _),
+        )
+    };
+    let claimed = CLAIMED.with(|c| {
+        let mut v = c.borrow_mut();
+        match v.iter().position(|&p| p == raw as usize) {
+            Some(i) => {
+                v.swap_remove(i);
+                true
+            }
+            None => false,
+        }
+    });
+    match result {
+        Ok(h) => Ok(Hwnd::from_raw(h)),
+        Err(e) => {
+            // If WM_NCCREATE ran, the window owns the box (WM_NCDESTROY frees it). It only
+            // remains ours when the window was never created far enough to store it.
+            if !claimed {
+                // SAFETY: `raw` came from Box::into_raw above and was not claimed by a window.
+                drop(unsafe { Box::from_raw(raw) });
+            }
+            Err(e)
+        }
+    }
+}
+
+thread_local! {
+    /// Handler boxes taken over by WM_NCCREATE of windows still being created on this thread.
+    static CLAIMED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn handler_of(hwnd: HWND) -> Option<Rc<dyn WindowHandler>> {
+    // SAFETY: GWLP_USERDATA of our windows is either 0 or a pointer produced by Box::into_raw in
+    // `create_window`; it is cleared before the box is freed in WM_NCDESTROY.
+    unsafe {
+        let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Rc<dyn WindowHandler>;
+        p.as_ref().cloned()
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let fallback = || {
+        // SAFETY: forwarding the unmodified message to the default procedure.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    };
+    ffi_guard(LRESULT(0), || {
+        if msg == WM_NCCREATE {
+            // SAFETY: for WM_NCCREATE lParam points to the CREATESTRUCTW of this window; its
+            // lpCreateParams is the Box pointer passed by `create_window`.
+            unsafe {
+                let cs = lparam.0 as *const CREATESTRUCTW;
+                if let Some(cs) = cs.as_ref() {
+                    if !cs.lpCreateParams.is_null() {
+                        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+                        CLAIMED.with(|c| c.borrow_mut().push(cs.lpCreateParams as usize));
+                    }
+                }
+            }
+            return fallback();
+        }
+        if msg == WM_NCDESTROY {
+            let h = handler_of(hwnd);
+            if let Some(h) = &h {
+                let _ = h.on_message(Hwnd::from_raw(hwnd), msg, wparam.0, lparam.0);
+            }
+            // SAFETY: take the pointer out of the window first, then free the box exactly once.
+            unsafe {
+                let p = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut Rc<dyn WindowHandler>;
+                if !p.is_null() {
+                    drop(Box::from_raw(p));
+                }
+            }
+            return fallback();
+        }
+        match handler_of(hwnd) {
+            Some(h) => match h.on_message(Hwnd::from_raw(hwnd), msg, wparam.0, lparam.0) {
+                Some(r) => LRESULT(r),
+                None => fallback(),
+            },
+            None => fallback(),
+        }
+    })
+}
+
+pub fn destroy(h: Hwnd) {
+    if is_window(h) {
+        // SAFETY: DestroyWindow on a (possibly stale) handle fails gracefully.
+        let _ = unsafe { DestroyWindow(h.raw()) };
+    }
+}
+
+pub fn is_window(h: Hwnd) -> bool {
+    // SAFETY: IsWindow accepts any value.
+    !h.is_null() && unsafe { IsWindow(Some(h.raw())).as_bool() }
+}
+
+pub fn show(h: Hwnd, cmd: i32) {
+    // SAFETY: ShowWindow with a possibly stale handle fails gracefully.
+    let _ = unsafe { ShowWindow(h.raw(), SHOW_WINDOW_CMD(cmd)) };
+}
+
+pub fn post(h: Hwnd, msg: u32, wparam: usize, lparam: isize) -> bool {
+    // SAFETY: PostMessageW copies the integers; a stale handle fails gracefully.
+    unsafe { PostMessageW(h.opt(), msg, WPARAM(wparam), LPARAM(lparam)).is_ok() }
+}
+
+pub fn set_timer(h: Hwnd, id: usize, ms: u32) -> bool {
+    // SAFETY: timer on our own window, no callback (WM_TIMER is delivered to the wndproc).
+    unsafe { SetTimer(h.opt(), id, ms, None) != 0 }
+}
+
+pub fn kill_timer(h: Hwnd, id: usize) {
+    // SAFETY: killing a timer that does not exist fails gracefully.
+    let _ = unsafe { KillTimer(h.opt(), id) };
+}
+
+pub fn quit(code: i32) {
+    // SAFETY: posts WM_QUIT to the calling thread's queue.
+    unsafe { PostQuitMessage(code) };
+}
+
+/// Runs the message loop of the calling thread until WM_QUIT; returns its exit code.
+pub fn run_message_loop() -> i32 {
+    let mut msg = MSG::default();
+    loop {
+        // SAFETY: `msg` is a valid out-pointer; GetMessageW returns -1 on error, 0 on WM_QUIT.
+        let r = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
+        if r == 0 {
+            return msg.wParam.0 as i32;
+        }
+        if r == -1 {
+            return 1;
+        }
+        if crate::dialogs::pre_translate(&msg) {
+            continue;
+        }
+        // SAFETY: standard translate/dispatch of a message we just retrieved.
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}

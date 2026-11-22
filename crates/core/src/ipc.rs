@@ -1,0 +1,157 @@
+//! The tiny JSON IPC between the WebView2 settings page and the app.
+//!
+//! Page → app: `window.ipc.postMessage(JSON.stringify(request))` with one [`IpcRequest`].
+//! App → page: `window.newborg.receive(<IpcEvent JSON>)` via `evaluate_script`.
+//! Parsing never panics; oversized or unknown messages are rejected with an error string.
+
+use crate::duo::Arrangement;
+use crate::hotkeys::{HotkeyAction, HotkeyStatus};
+use crate::settings::AppSettings;
+use serde::{Deserialize, Serialize};
+
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum IpcRequest {
+    /// Page loaded: send the full state.
+    Ready,
+    /// Replace all settings (the page edits a copy and sends it back).
+    SaveSettings { settings: AppSettings },
+    EditLayout { device: String },
+    ResetLayout { device: String },
+    CopyLayout { from: String, to: String },
+    ApplyDuoPreset { arrangement: Arrangement },
+    /// Swap which Duo screen is upper/lower (re-enrol).
+    SwapDuoScreens,
+    SetStartAtLogin { enabled: bool },
+    OpenLogsFolder,
+    OpenScreenshotsFolder,
+    RepairSettings,
+}
+
+impl IpcRequest {
+    pub fn parse(body: &str) -> Result<IpcRequest, String> {
+        if body.len() > MAX_MESSAGE_BYTES {
+            return Err("message too large".into());
+        }
+        serde_json::from_str(body).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayView {
+    pub device: String,
+    pub name: String,
+    pub size_label: String,
+    pub scale_percent: u32,
+    pub is_primary: bool,
+    /// Monitor bounds in virtual-screen pixels (for the arrangement preview).
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub zone_count: usize,
+    pub layout_name: Option<String>,
+    /// Devices this display's layout may be copied to.
+    pub copy_targets: Vec<String>,
+    /// Displays with the same identity (they already share the layout).
+    pub shares_with: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyView {
+    pub action: HotkeyAction,
+    pub title: String,
+    pub label: String,
+    pub status: HotkeyStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DuoView {
+    pub available: bool,
+    /// Why presets are disabled, in plain words.
+    pub reason: Option<String>,
+    pub upper: Option<String>,
+    pub lower: Option<String>,
+    pub remembered: Option<Arrangement>,
+    pub pending_confirmation: bool,
+    pub tent_supported: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupView {
+    /// False when running unpackaged (StartupTask needs the MSIX identity).
+    pub supported: bool,
+    pub enabled: bool,
+    /// Disabled by the user in Task Manager / Settings or by policy: cannot be enabled here.
+    pub locked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateView {
+    pub version: String,
+    pub settings: AppSettings,
+    pub settings_error: Option<String>,
+    pub layouts_error: Option<String>,
+    pub displays: Vec<DisplayView>,
+    pub hotkeys: Vec<HotkeyView>,
+    pub duo: DuoView,
+    pub startup: StartupView,
+    pub logs_path: String,
+    pub screenshots_path: String,
+    pub packaged: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum IpcEvent {
+    State { state: Box<StateView> },
+    Notice { text: String, is_error: bool },
+}
+
+impl IpcEvent {
+    /// The JavaScript to evaluate in the page. JSON is valid JS; U+2028/2029 are escaped.
+    pub fn to_script(&self) -> String {
+        let json = serde_json::to_string(self).unwrap_or_else(|_| "null".into());
+        let json = json.replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+        format!("window.newborg && window.newborg.receive({json});")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_requests() {
+        assert_eq!(IpcRequest::parse(r#"{"type":"ready"}"#), Ok(IpcRequest::Ready));
+        assert_eq!(
+            IpcRequest::parse(r#"{"type":"copyLayout","from":"\\\\.\\DISPLAY1","to":"\\\\.\\DISPLAY2"}"#),
+            Ok(IpcRequest::CopyLayout { from: r"\\.\DISPLAY1".into(), to: r"\\.\DISPLAY2".into() })
+        );
+        assert_eq!(
+            IpcRequest::parse(r#"{"type":"applyDuoPreset","arrangement":"topStrip"}"#),
+            Ok(IpcRequest::ApplyDuoPreset { arrangement: Arrangement::TopStrip })
+        );
+        assert!(IpcRequest::parse(r#"{"type":"formatDisk"}"#).is_err());
+        assert!(IpcRequest::parse("not json").is_err());
+        assert!(IpcRequest::parse(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
+        let s = serde_json::to_string(&IpcRequest::SaveSettings { settings: AppSettings::default() }).unwrap();
+        assert!(matches!(IpcRequest::parse(&s), Ok(IpcRequest::SaveSettings { .. })));
+    }
+
+    #[test]
+    fn script_escapes_line_separators() {
+        let e = IpcEvent::Notice { text: "a\u{2028}b</script>".into(), is_error: false };
+        let js = e.to_script();
+        assert!(js.contains("\\u2028"));
+        assert!(js.starts_with("window.newborg"));
+        assert!(js.contains("\"isError\":false"));
+    }
+}

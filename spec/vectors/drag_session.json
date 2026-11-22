@@ -1,0 +1,427 @@
+{
+  "description": "Drag state machine: each step feeds one DragInput and expects exactly these DragOutputs (in order) and the resulting phase. Times are monotonic ms. Listen-only: the machine only starts/stops tracking, never blocks input.",
+  "cases": [
+    {
+      "name": "Shift-drag over a zone places the window after MOVESIZEEND",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "pointer", "now": 10, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "showOverlay"}
+          ],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {
+            "type": "selection",
+            "target": {
+              "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+            }
+          },
+          "expect": [],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "pointer", "now": 30, "leftDown": false, "modifier": true},
+          "expect": [
+            {"type": "hideOverlay"},
+            {"type": "endTracking"}
+          ],
+          "phase": "placing"
+        },
+        {
+          "input": {"type": "moveSizeEnd", "window": 42, "now": 35},
+          "expect": [
+            {
+              "type": "place",
+              "window": 42,
+              "target": {
+                "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+              }
+            }
+          ],
+          "phase": "placing"
+        },
+        {
+          "input": {"type": "placementDone", "window": 42},
+          "expect": [],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "MOVESIZEEND while the modifier is held places at once",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "tick", "now": 10, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "showOverlay"}
+          ],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {
+            "type": "selection",
+            "target": {
+              "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+            }
+          },
+          "expect": [],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "moveSizeEnd", "window": 42, "now": 20},
+          "expect": [
+            {"type": "hideOverlay"},
+            {"type": "endTracking"},
+            {
+              "type": "place",
+              "window": 42,
+              "target": {
+                "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+              }
+            }
+          ],
+          "phase": "placing"
+        },
+        {
+          "input": {"type": "placementDone", "window": 42},
+          "expect": [],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "plain drag never places",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "pointer", "now": 10, "leftDown": true, "modifier": false},
+          "expect": [],
+          "phase": "dragging"
+        },
+        {
+          "input": {
+            "type": "selection",
+            "target": {
+              "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+            }
+          },
+          "expect": [],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "moveSizeEnd", "window": 42, "now": 20},
+          "expect": [
+            {"type": "endTracking"}
+          ],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "releasing the modifier before the button cancels the snap",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "pointer", "now": 10, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "showOverlay"}
+          ],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {
+            "type": "selection",
+            "target": {
+              "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+            }
+          },
+          "expect": [],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "tick", "now": 20, "leftDown": true, "modifier": false},
+          "expect": [
+            {"type": "hideOverlay"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "moveSizeEnd", "window": 42, "now": 30},
+          "expect": [
+            {"type": "endTracking"}
+          ],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "modifier without a zone under the pointer does not place",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "pointer", "now": 10, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "showOverlay"}
+          ],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "selection", "target": null},
+          "expect": [],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "moveSizeEnd", "window": 42, "now": 30},
+          "expect": [
+            {"type": "hideOverlay"},
+            {"type": "endTracking"}
+          ],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "missing MOVESIZEEND: place after 250 ms, recover after 3 s",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "pointer", "now": 10, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "showOverlay"}
+          ],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {
+            "type": "selection",
+            "target": {
+              "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+            }
+          },
+          "expect": [],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "pointer", "now": 100, "leftDown": false, "modifier": true},
+          "expect": [
+            {"type": "hideOverlay"},
+            {"type": "endTracking"}
+          ],
+          "phase": "placing"
+        },
+        {
+          "input": {"type": "tick", "now": 200, "leftDown": false, "modifier": true},
+          "expect": [],
+          "phase": "placing"
+        },
+        {
+          "input": {"type": "tick", "now": 350, "leftDown": false, "modifier": true},
+          "expect": [
+            {
+              "type": "place",
+              "window": 42,
+              "target": {
+                "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+              }
+            }
+          ],
+          "phase": "placing"
+        },
+        {
+          "input": {"type": "moveSizeEnd", "window": 42, "now": 400},
+          "expect": [],
+          "phase": "placing"
+        },
+        {
+          "input": {"type": "tick", "now": 3101, "leftDown": false, "modifier": false},
+          "expect": [
+            {"type": "recovered", "reason": "placementTimeout"}
+          ],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "stuck session: button up for more than 400 ms",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "tick", "now": 100, "leftDown": false, "modifier": false},
+          "expect": [],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "tick", "now": 500, "leftDown": false, "modifier": false},
+          "expect": [],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "tick", "now": 501, "leftDown": false, "modifier": false},
+          "expect": [
+            {"type": "endTracking"},
+            {"type": "recovered", "reason": "buttonUp"}
+          ],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "stuck session: no MOVESIZEEND within 30 s",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "tick", "now": 10, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "showOverlay"}
+          ],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "tick", "now": 30001, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "hideOverlay"},
+            {"type": "endTracking"},
+            {"type": "recovered", "reason": "timeout"}
+          ],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "reset from any state (resume, unlock, display change)",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "pointer", "now": 10, "leftDown": true, "modifier": true},
+          "expect": [
+            {"type": "showOverlay"}
+          ],
+          "phase": "draggingWithModifier"
+        },
+        {
+          "input": {"type": "reset", "reason": "resume"},
+          "expect": [
+            {"type": "hideOverlay"},
+            {"type": "endTracking"}
+          ],
+          "phase": "idle"
+        },
+        {
+          "input": {"type": "reset", "reason": "unlock"},
+          "expect": [],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "a new move supersedes an open session (balanced tracking)",
+      "steps": [
+        {
+          "input": {"type": "moveSizeStart", "window": 42, "now": 0, "snappable": true},
+          "expect": [
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "moveSizeStart", "window": 7, "now": 50, "snappable": true},
+          "expect": [
+            {"type": "endTracking"},
+            {"type": "beginTracking"}
+          ],
+          "phase": "dragging"
+        },
+        {
+          "input": {"type": "moveSizeStart", "window": 8, "now": 60, "snappable": false},
+          "expect": [
+            {"type": "endTracking"}
+          ],
+          "phase": "idle"
+        }
+      ]
+    },
+    {
+      "name": "events while idle are ignored",
+      "steps": [
+        {
+          "input": {"type": "pointer", "now": 1, "leftDown": false, "modifier": true},
+          "expect": [],
+          "phase": "idle"
+        },
+        {
+          "input": {"type": "moveSizeEnd", "window": 42, "now": 2},
+          "expect": [],
+          "phase": "idle"
+        },
+        {
+          "input": {"type": "placementDone", "window": 42},
+          "expect": [],
+          "phase": "idle"
+        },
+        {
+          "input": {"type": "tick", "now": 99999, "leftDown": false, "modifier": false},
+          "expect": [],
+          "phase": "idle"
+        }
+      ]
+    }
+  ]
+}

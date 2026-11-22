@@ -1,0 +1,122 @@
+//! Process-level helpers: DPI awareness, elevation checks, single instance, packaging identity.
+
+use crate::util::{wide, Hwnd};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+
+/// Per-monitor-v2 DPI awareness. The embedded manifest normally sets it already (then this call
+/// fails harmlessly); it is the fallback when the build could not embed the manifest.
+pub fn ensure_per_monitor_v2() {
+    // SAFETY: process-wide setting with no memory arguments.
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+fn token_elevated(process: HANDLE) -> Option<bool> {
+    let mut token = HANDLE::default();
+    // SAFETY: valid out-pointer; the token handle is closed below.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    let mut el = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    // SAFETY: buffer size matches TOKEN_ELEVATION.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut el as *mut TOKEN_ELEVATION as *mut _),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+    }
+    .is_ok();
+    // SAFETY: closing the handle we opened.
+    let _ = unsafe { CloseHandle(token) };
+    ok.then_some(el.TokenIsElevated != 0)
+}
+
+pub fn self_is_elevated() -> bool {
+    // SAFETY: the pseudo handle of the current process needs no closing.
+    token_elevated(unsafe { GetCurrentProcess() }).unwrap_or(false)
+}
+
+/// True when the window belongs to an elevated process and we are not elevated: UIPI would
+/// block moving it, so we skip it (and log) instead of failing mid-placement.
+pub fn window_is_elevated_above_us(h: Hwnd) -> bool {
+    if self_is_elevated() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: valid out-pointer.
+    unsafe { GetWindowThreadProcessId(h.raw(), Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: limited query right; the handle is closed below. Opening an elevated process with
+    // PROCESS_QUERY_LIMITED_INFORMATION is allowed, its token query may be denied.
+    let Ok(p) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        // Access denied to even limited info: protected/elevated — treat as not movable.
+        return true;
+    };
+    let r = token_elevated(p);
+    // SAFETY: closing the handle we opened.
+    let _ = unsafe { CloseHandle(p) };
+    r.unwrap_or(true)
+}
+
+pub const MUTEX_NAME: &str = "Local\\KimNyberg.NewborgWinUtils.SingleInstance";
+pub const CONTROLLER_CLASS: &str = "NewborgWinUtils.Controller";
+
+/// Holds the single-instance mutex for the lifetime of the process.
+pub struct SingleInstance {
+    handle: HANDLE,
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        // SAFETY: closing our own mutex handle once.
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
+
+pub enum InstanceCheck {
+    First(SingleInstance),
+    /// Another instance runs; its controller window (if found) was asked to open Settings.
+    AlreadyRunning { notified: bool },
+}
+
+pub fn single_instance(open_settings_msg: u32) -> InstanceCheck {
+    let name = wide(MUTEX_NAME);
+    // SAFETY: NUL-terminated name; the handle is owned by SingleInstance.
+    let h = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) };
+    // SAFETY: no preconditions; read immediately after CreateMutexW.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    match h {
+        Ok(handle) if !existed => InstanceCheck::First(SingleInstance { handle }),
+        other => {
+            if let Ok(handle) = other {
+                // SAFETY: closing the handle to the existing mutex we just opened.
+                let _ = unsafe { CloseHandle(handle) };
+            }
+            let class = wide(CONTROLLER_CLASS);
+            // SAFETY: NUL-terminated class name.
+            let w = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok();
+            let notified = w.is_some_and(|w| crate::window::post(Hwnd::from_raw(w), open_settings_msg, 0, 0));
+            InstanceCheck::AlreadyRunning { notified }
+        }
+    }
+}
+
+/// True when running with MSIX package identity.
+pub fn is_packaged() -> bool {
+    let mut len = 0u32;
+    // SAFETY: querying the required length with a null buffer is the documented pattern;
+    // APPMODEL_ERROR_NO_PACKAGE (15700) means no identity.
+    let r = unsafe { GetCurrentPackageFullName(&mut len, None) };
+    r.0 != 15700
+}

@@ -1,0 +1,343 @@
+{
+  "description": "LayoutDocument.decode: document -> ok or error kind. 'document' is a JSON value; 'raw' is literal file text. The first case is the Mac app's spec example (layouts.json written on macOS loads unchanged).",
+  "cases": [
+    {
+      "name": "Mac spec example",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "Windows key with optional scalePercent",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 2560, "logicalHeight": 1440, "rotationDegrees": 0, "scalePercent": 150},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 2560, "logicalHeight": 1440, "rotationDegrees": 0, "scalePercent": 150},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "Unknown model with nameHint",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 0, "productId": 0, "pixelWidth": 1920, "pixelHeight": 1080, "logicalWidth": 1920, "logicalHeight": 1080, "rotationDegrees": 0, "scalePercent": 100, "nameHint": "Generic PnP Monitor"},
+            "usableRect": {"x": 0, "y": 0, "width": 1920, "height": 1032},
+            "zones": [
+              {
+                "id": "zone-1",
+                "rect": {"x": 0, "y": 0, "width": 960, "height": 1032}
+              },
+              {
+                "id": "zone-2",
+                "rect": {"x": 960, "y": 0, "width": 960, "height": 1032}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 0, "productId": 0, "pixelWidth": 1920, "pixelHeight": 1080, "logicalWidth": 1920, "logicalHeight": 1080, "rotationDegrees": 0, "scalePercent": 100, "nameHint": "Generic PnP Monitor"},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "upper-case UUIDs (as written by Swift)",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "CEBA00D0-6F24-4DE6-B1FC-69C7CEAE3CAB",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "CEBA00D0-6F24-4DE6-B1FC-69C7CEAE3CAB"
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "non-integral coordinates",
+      "raw": "{\"schemaVersion\": 1, \"coordinateSpace\": \"display-mode-pixels-top-left\", \"layouts\": [{\"id\": \"ceba00d0-6f24-4de6-b1fc-69c7ceae3cab\", \"name\": \"Two equal columns\", \"displayKey\": {\"vendorId\": 1234, \"productId\": 5678, \"pixelWidth\": 3840, \"pixelHeight\": 2160, \"logicalWidth\": 3840, \"logicalHeight\": 2160, \"rotationDegrees\": 0}, \"usableRect\": {\"x\": 0, \"y\": 24, \"width\": 3840, \"height\": 2136}, \"zones\": [{\"id\": \"left\", \"rect\": {\"x\": 0, \"y\": 24, \"width\": 1920.5, \"height\": 2136}}, {\"id\": \"right\", \"rect\": {\"x\": 1920, \"y\": 24, \"width\": 1920, \"height\": 2136}}]}], \"assignments\": [{\"displayKey\": {\"vendorId\": 1234, \"productId\": 5678, \"pixelWidth\": 3840, \"pixelHeight\": 2160, \"logicalWidth\": 3840, \"logicalHeight\": 2160, \"rotationDegrees\": 0}, \"layoutId\": \"ceba00d0-6f24-4de6-b1fc-69c7ceae3cab\"}]}",
+      "expect": "malformed"
+    },
+    {
+      "name": "unknown schema",
+      "document": {
+        "schemaVersion": 2,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "unsupportedSchema"
+    },
+    {
+      "name": "missing schemaVersion",
+      "raw": "{\"layouts\": []}",
+      "expect": "malformed"
+    },
+    {"name": "not JSON", "raw": "{oops", "expect": "malformed"},
+    {
+      "name": "unknown coordinate space",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "points-bottom-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "unsupportedCoordinateSpace"
+    },
+    {
+      "name": "overlapping zones",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "a",
+                "rect": {"x": 0, "y": 24, "width": 2000, "height": 2136}
+              },
+              {
+                "id": "b",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "invalidLayout"
+    },
+    {
+      "name": "layout without zones",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": []
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "invalidLayout"
+    },
+    {
+      "name": "duplicate layout id",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          },
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab"
+          }
+        ]
+      },
+      "expect": "duplicateLayoutId"
+    },
+    {
+      "name": "assignment to a missing layout",
+      "document": {
+        "schemaVersion": 1,
+        "coordinateSpace": "display-mode-pixels-top-left",
+        "layouts": [
+          {
+            "id": "ceba00d0-6f24-4de6-b1fc-69c7ceae3cab",
+            "name": "Two equal columns",
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "usableRect": {"x": 0, "y": 24, "width": 3840, "height": 2136},
+            "zones": [
+              {
+                "id": "left",
+                "rect": {"x": 0, "y": 24, "width": 1920, "height": 2136}
+              },
+              {
+                "id": "right",
+                "rect": {"x": 1920, "y": 24, "width": 1920, "height": 2136}
+              }
+            ]
+          }
+        ],
+        "assignments": [
+          {
+            "displayKey": {"vendorId": 1234, "productId": 5678, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 3840, "logicalHeight": 2160, "rotationDegrees": 0},
+            "layoutId": "00000000-0000-0000-0000-000000000000"
+          }
+        ]
+      },
+      "expect": "danglingAssignment"
+    }
+  ]
+}

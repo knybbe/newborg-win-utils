@@ -1,0 +1,127 @@
+{
+  "description": "LayoutTemplate.zones(usable) in exact integer pixels, and the default template chosen for a monitor without a layout.",
+  "cases": [
+    {
+      "template": "twoColumns",
+      "usable": {"x": 0, "y": 50, "width": 3024, "height": 1914},
+      "zones": [
+        {
+          "id": "zone-1",
+          "rect": {"x": 0, "y": 50, "width": 1512, "height": 1914}
+        },
+        {
+          "id": "zone-2",
+          "rect": {"x": 1512, "y": 50, "width": 1512, "height": 1914}
+        }
+      ]
+    },
+    {
+      "template": "threeColumns",
+      "usable": {"x": 0, "y": 50, "width": 3024, "height": 1914},
+      "zones": [
+        {
+          "id": "zone-1",
+          "rect": {"x": 0, "y": 50, "width": 1008, "height": 1914}
+        },
+        {
+          "id": "zone-2",
+          "rect": {"x": 1008, "y": 50, "width": 1008, "height": 1914}
+        },
+        {
+          "id": "zone-3",
+          "rect": {"x": 2016, "y": 50, "width": 1008, "height": 1914}
+        }
+      ]
+    },
+    {
+      "template": "mainAndSide",
+      "usable": {"x": 0, "y": 50, "width": 3024, "height": 1914},
+      "zones": [
+        {
+          "id": "zone-1",
+          "rect": {"x": 0, "y": 50, "width": 2016, "height": 1914}
+        },
+        {
+          "id": "zone-2",
+          "rect": {"x": 2016, "y": 50, "width": 1008, "height": 1914}
+        }
+      ]
+    },
+    {
+      "template": "grid2x2",
+      "usable": {"x": 0, "y": 50, "width": 3024, "height": 1914},
+      "zones": [
+        {
+          "id": "zone-1",
+          "rect": {"x": 0, "y": 50, "width": 1512, "height": 957}
+        },
+        {
+          "id": "zone-2",
+          "rect": {"x": 1512, "y": 50, "width": 1512, "height": 957}
+        },
+        {
+          "id": "zone-3",
+          "rect": {"x": 0, "y": 1007, "width": 1512, "height": 957}
+        },
+        {
+          "id": "zone-4",
+          "rect": {"x": 1512, "y": 1007, "width": 1512, "height": 957}
+        }
+      ]
+    },
+    {
+      "template": "fourColumns",
+      "usable": {"x": 0, "y": 0, "width": 1001, "height": 500},
+      "zones": [
+        {
+          "id": "zone-1",
+          "rect": {"x": 0, "y": 0, "width": 251, "height": 500}
+        },
+        {
+          "id": "zone-2",
+          "rect": {"x": 251, "y": 0, "width": 250, "height": 500}
+        },
+        {
+          "id": "zone-3",
+          "rect": {"x": 501, "y": 0, "width": 250, "height": 500}
+        },
+        {
+          "id": "zone-4",
+          "rect": {"x": 751, "y": 0, "width": 250, "height": 500}
+        }
+      ]
+    },
+    {
+      "template": "full",
+      "usable": {"x": 0, "y": 0, "width": 1920, "height": 1032},
+      "zones": [
+        {
+          "id": "zone-1",
+          "rect": {"x": 0, "y": 0, "width": 1920, "height": 1032}
+        }
+      ]
+    }
+  ],
+  "defaults": [
+    {
+      "usable": {"x": 0, "y": 0, "width": 1920, "height": 1032},
+      "expect": "twoColumns"
+    },
+    {
+      "usable": {"x": 0, "y": 0, "width": 2560, "height": 1392},
+      "expect": "twoColumns"
+    },
+    {
+      "usable": {"x": 0, "y": 0, "width": 3440, "height": 1392},
+      "expect": "threeColumns"
+    },
+    {
+      "usable": {"x": 0, "y": 0, "width": 5120, "height": 1392},
+      "expect": "threeColumns"
+    },
+    {
+      "usable": {"x": 0, "y": 0, "width": 1080, "height": 1872},
+      "expect": "twoRows"
+    }
+  ]
+}

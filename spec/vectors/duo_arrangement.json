@@ -1,0 +1,129 @@
+{
+  "description": "Duo arrangement planner: reference (primary) display, connection and preset -> desktop origins (physical px, keyed by display id) and mirrors (display -> master id or null), or an error kind. Left/Right/Tent ported from Mac DisplaysEngineTests; Top Strip follows the Windows spec (pair stacked above the primary).",
+  "endpoints": {
+    "reference": {
+      "id": 1,
+      "identity": {"uuid": "B", "vendorId": 1715, "productId": 4660, "serial": 0},
+      "name": "D1",
+      "isReference": true,
+      "bounds": {"x": 0, "y": 0, "width": 1512, "height": 982}
+    },
+    "upper": {
+      "id": 7,
+      "identity": {"uuid": "U", "vendorId": 1715, "productId": 4660, "serial": 11},
+      "name": "D7",
+      "isReference": false,
+      "bounds": {"x": 1512, "y": 0, "width": 1920, "height": 1200}
+    },
+    "lower": {
+      "id": 8,
+      "identity": {"uuid": "L", "vendorId": 1715, "productId": 4660, "serial": 22},
+      "name": "D8",
+      "isReference": false,
+      "bounds": {"x": 3432, "y": 0, "width": 1920, "height": 1200}
+    }
+  },
+  "cases": [
+    {
+      "arrangement": "left",
+      "connection": "both",
+      "offset": 0,
+      "expect": {
+        "origins": {
+          "7": {"x": -1920, "y": -1418},
+          "8": {"x": -1920, "y": -218}
+        },
+        "mirrors": {"7": null, "8": null}
+      }
+    },
+    {
+      "arrangement": "right",
+      "connection": "both",
+      "offset": 0,
+      "expect": {
+        "origins": {
+          "7": {"x": 1512, "y": -1418},
+          "8": {"x": 1512, "y": -218}
+        },
+        "mirrors": {"7": null, "8": null}
+      }
+    },
+    {
+      "arrangement": "tent",
+      "connection": "both",
+      "offset": 0,
+      "expect": {
+        "origins": {
+          "7": {"x": 1512, "y": 0}
+        },
+        "mirrors": {"7": null, "8": 7}
+      }
+    },
+    {
+      "arrangement": "topStrip",
+      "connection": "both",
+      "offset": 10,
+      "expect": {
+        "origins": {
+          "7": {"x": -194, "y": -2400},
+          "8": {"x": -194, "y": -1200}
+        },
+        "mirrors": {"7": null, "8": null}
+      }
+    },
+    {
+      "arrangement": "topStrip",
+      "connection": "both",
+      "offset": 0,
+      "expect": {
+        "origins": {
+          "7": {"x": -204, "y": -2400},
+          "8": {"x": -204, "y": -1200}
+        },
+        "mirrors": {"7": null, "8": null}
+      }
+    },
+    {
+      "arrangement": "left",
+      "connection": "upperOnly",
+      "offset": 0,
+      "expect": {
+        "origins": {
+          "7": {"x": -1920, "y": -218}
+        },
+        "mirrors": {"7": null}
+      }
+    },
+    {
+      "arrangement": "tent",
+      "connection": "upperOnly",
+      "offset": 0,
+      "expect": {"error": "needsBothScreens"}
+    },
+    {
+      "arrangement": "topStrip",
+      "connection": "lowerOnly",
+      "offset": 0,
+      "expect": {"error": "needsBothScreens"}
+    },
+    {
+      "arrangement": "left",
+      "connection": "ambiguous",
+      "offset": 0,
+      "expect": {"error": "ambiguous"}
+    },
+    {
+      "arrangement": "left",
+      "connection": "absent",
+      "offset": 0,
+      "expect": {"error": "needsBothScreens"}
+    },
+    {
+      "arrangement": "left",
+      "connection": "both",
+      "noReference": true,
+      "offset": 0,
+      "expect": {"error": "noReference"}
+    }
+  ]
+}

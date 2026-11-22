@@ -1,0 +1,61 @@
+{
+  "description": "Region capture rectangle from drag anchor and current pointer (inclusive pixels), optional aspect lock (larger extent wins), clamped to the virtual screen.",
+  "cases": [
+    {
+      "anchor": {"x": 10, "y": 10},
+      "current": {"x": 109, "y": 59},
+      "aspect": null,
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 10, "y": 10, "width": 100, "height": 50}
+    },
+    {
+      "anchor": {"x": 109, "y": 59},
+      "current": {"x": 10, "y": 10},
+      "aspect": null,
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 10, "y": 10, "width": 100, "height": 50}
+    },
+    {
+      "anchor": {"x": 5, "y": 5},
+      "current": {"x": 5, "y": 5},
+      "aspect": null,
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 5, "y": 5, "width": 1, "height": 1}
+    },
+    {
+      "anchor": {"x": 0, "y": 0},
+      "current": {"x": 1599, "y": 10},
+      "aspect": "16:9",
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 0, "y": 0, "width": 1600, "height": 900}
+    },
+    {
+      "anchor": {"x": 0, "y": 0},
+      "current": {"x": 10, "y": 899},
+      "aspect": "16:9",
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 0, "y": 0, "width": 1600, "height": 900}
+    },
+    {
+      "anchor": {"x": 0, "y": 500},
+      "current": {"x": 1599, "y": 510},
+      "aspect": "16:9",
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 0, "y": 500, "width": 1031, "height": 580}
+    },
+    {
+      "anchor": {"x": 1000, "y": 1000},
+      "current": {"x": 900, "y": 900},
+      "aspect": "1:1",
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 900, "y": 900, "width": 101, "height": 101}
+    },
+    {
+      "anchor": {"x": 100, "y": 100},
+      "current": {"x": 5000, "y": 5000},
+      "aspect": null,
+      "bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080},
+      "expect": {"x": 100, "y": 100, "width": 1820, "height": 980}
+    }
+  ]
+}

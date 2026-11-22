@@ -1,0 +1,51 @@
+{
+  "description": "DWM compensation: GetWindowRect vs DWMWA_EXTENDED_FRAME_BOUNDS -> insets; the window rect to request so the VISIBLE frame equals the target. Implausible insets (> 64 px or negative) count as zero.",
+  "cases": [
+    {
+      "name": "Windows 11 at 100 % (7 px invisible borders)",
+      "windowRect": {"x": 93, "y": 100, "width": 814, "height": 607},
+      "visibleFrame": {"x": 100, "y": 100, "width": 800, "height": 600},
+      "target": {"x": 0, "y": 0, "width": 960, "height": 1032},
+      "expectInsets": {"left": 7, "top": 0, "right": 7, "bottom": 7},
+      "expectOuter": {"x": -7, "y": 0, "width": 974, "height": 1039}
+    },
+    {
+      "name": "Windows 11 at 150 % (11 px)",
+      "windowRect": {"x": 1909, "y": 0, "width": 1942, "height": 1051},
+      "visibleFrame": {"x": 1920, "y": 0, "width": 1920, "height": 1040},
+      "target": {"x": 1920, "y": 0, "width": 1920, "height": 2088},
+      "expectInsets": {"left": 11, "top": 0, "right": 11, "bottom": 11},
+      "expectOuter": {"x": 1909, "y": 0, "width": 1942, "height": 2099}
+    },
+    {
+      "name": "borderless window",
+      "windowRect": {"x": 10, "y": 10, "width": 500, "height": 400},
+      "visibleFrame": {"x": 10, "y": 10, "width": 500, "height": 400},
+      "target": {"x": 0, "y": 0, "width": 640, "height": 480},
+      "expectInsets": {"left": 0, "top": 0, "right": 0, "bottom": 0},
+      "expectOuter": {"x": 0, "y": 0, "width": 640, "height": 480}
+    },
+    {
+      "name": "bogus extended frame (minimised)",
+      "windowRect": {"x": -32000, "y": -32000, "width": 160, "height": 28},
+      "visibleFrame": {"x": 0, "y": 0, "width": 10, "height": 10},
+      "target": {"x": 0, "y": 0, "width": 640, "height": 480},
+      "expectInsets": {"left": 0, "top": 0, "right": 0, "bottom": 0},
+      "expectOuter": {"x": 0, "y": 0, "width": 640, "height": 480}
+    }
+  ],
+  "moveToWorkArea": [
+    {
+      "frame": {"x": 100, "y": 100, "width": 800, "height": 600},
+      "from": {"x": 0, "y": 0, "width": 1920, "height": 1040},
+      "to": {"x": 1920, "y": 0, "width": 3840, "height": 2080},
+      "expect": {"x": 2120, "y": 200, "width": 1600, "height": 1200}
+    },
+    {
+      "frame": {"x": 1500, "y": 500, "width": 800, "height": 600},
+      "from": {"x": 0, "y": 0, "width": 1920, "height": 1040},
+      "to": {"x": -1280, "y": 0, "width": 1280, "height": 984},
+      "expect": {"x": -533, "y": 416, "width": 533, "height": 568}
+    }
+  ]
+}

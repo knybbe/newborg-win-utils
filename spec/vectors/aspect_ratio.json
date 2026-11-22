@@ -1,0 +1,62 @@
+{
+  "description": "Aspect ratio presets and target sizes keeping one dimension (rounded half away from zero). Ported from MacScreenshot AspectRatioTests.",
+  "presets": ["4:9", "8:9", "12:9", "16:9", "24:9", "32:9", "40:9", "21:9", "16:10", "4:3", "1:1", "9:16", "3:2"],
+  "targetSizes": [
+    {
+      "aspect": "16:9",
+      "keep": "preserveWidth",
+      "width": 1920,
+      "height": 500,
+      "expect": {"width": 1920, "height": 1080}
+    },
+    {
+      "aspect": "4:3",
+      "keep": "preserveWidth",
+      "width": 1920,
+      "height": 500,
+      "expect": {"width": 1920, "height": 1440}
+    },
+    {
+      "aspect": "16:9",
+      "keep": "preserveHeight",
+      "width": 10,
+      "height": 1080,
+      "expect": {"width": 1920, "height": 1080}
+    },
+    {
+      "aspect": "1:1",
+      "keep": "preserveHeight",
+      "width": 10,
+      "height": 1080,
+      "expect": {"width": 1080, "height": 1080}
+    },
+    {
+      "aspect": "4:9",
+      "keep": "preserveHeight",
+      "width": 10,
+      "height": 900,
+      "expect": {"width": 400, "height": 900}
+    },
+    {
+      "aspect": "40:9",
+      "keep": "preserveHeight",
+      "width": 10,
+      "height": 900,
+      "expect": {"width": 4000, "height": 900}
+    },
+    {
+      "aspect": "21:9",
+      "keep": "preserveWidth",
+      "width": 2560,
+      "height": 10,
+      "expect": {"width": 2560, "height": 1097}
+    }
+  ],
+  "windowPresets": [
+    {"id": "1080p", "width": 1920, "height": 1080, "aspect": "16:9"},
+    {"id": "720p", "width": 1280, "height": 720, "aspect": "16:9"},
+    {"id": "1440p", "width": 2560, "height": 1440, "aspect": "16:9"},
+    {"id": "1024x768", "width": 1024, "height": 768, "aspect": "4:3"},
+    {"id": "1440x900", "width": 1440, "height": 900, "aspect": "8:5"}
+  ]
+}

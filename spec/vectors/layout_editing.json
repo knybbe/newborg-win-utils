@@ -1,0 +1,588 @@
+{
+  "description": "LayoutEditor operations: layout + op -> resulting zones (in order) or an error kind. minSize in px. Ported from Mac LayoutEditingTests.",
+  "cases": [
+    {
+      "name": "moving a shared divider moves both sides",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      },
+      "op": {"op": "moveEdge", "zone": "c0", "edge": "right", "value": 1500},
+      "expect": {
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1500, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1500, "y": 0, "width": 2340, "height": 2160}
+          }
+        ]
+      }
+    },
+    {
+      "name": "moving an outer edge outside the usable area fails",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      },
+      "op": {"op": "moveEdge", "zone": "c1", "edge": "right", "value": 3900},
+      "expect": {"error": "outOfBounds"}
+    },
+    {
+      "name": "moving a divider below the minimum fails",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      },
+      "op": {"op": "moveEdge", "zone": "c0", "edge": "right", "value": 3800},
+      "expect": {"error": "tooSmall"}
+    },
+    {
+      "name": "equalize three columns",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1000, "y": 0, "width": 1500, "height": 2160}
+          },
+          {
+            "id": "c2",
+            "rect": {"x": 2500, "y": 0, "width": 1340, "height": 2160}
+          }
+        ]
+      },
+      "op": {
+        "op": "equalize",
+        "zones": ["c0", "c1", "c2"],
+        "axis": "horizontal"
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1280, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1280, "y": 0, "width": 1280, "height": 2160}
+          },
+          {
+            "id": "c2",
+            "rect": {"x": 2560, "y": 0, "width": 1280, "height": 2160}
+          }
+        ]
+      }
+    },
+    {
+      "name": "equalize distributes the remainder left to right",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 1001, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 300, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 300, "y": 0, "width": 400, "height": 2160}
+          },
+          {
+            "id": "c2",
+            "rect": {"x": 700, "y": 0, "width": 301, "height": 2160}
+          }
+        ]
+      },
+      "op": {
+        "op": "equalize",
+        "zones": ["c0", "c1", "c2"],
+        "axis": "horizontal"
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 334, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 334, "y": 0, "width": 334, "height": 2160}
+          },
+          {
+            "id": "c2",
+            "rect": {"x": 668, "y": 0, "width": 333, "height": 2160}
+          }
+        ]
+      }
+    },
+    {
+      "name": "equalize heights",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "top",
+            "rect": {"x": 0, "y": 0, "width": 3840, "height": 500}
+          },
+          {
+            "id": "bottom",
+            "rect": {"x": 0, "y": 500, "width": 3840, "height": 1660}
+          }
+        ]
+      },
+      "op": {
+        "op": "equalize",
+        "zones": ["top", "bottom"],
+        "axis": "vertical"
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "top",
+            "rect": {"x": 0, "y": 0, "width": 3840, "height": 1080}
+          },
+          {
+            "id": "bottom",
+            "rect": {"x": 0, "y": 1080, "width": 3840, "height": 1080}
+          }
+        ]
+      }
+    },
+    {
+      "name": "equalize propagates a linked neighbour",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "a",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 2160}
+          },
+          {
+            "id": "b1",
+            "rect": {"x": 1000, "y": 0, "width": 2840, "height": 1080}
+          },
+          {
+            "id": "b2",
+            "rect": {"x": 1000, "y": 1080, "width": 2840, "height": 1080}
+          }
+        ]
+      },
+      "op": {
+        "op": "equalize",
+        "zones": ["a", "b1"],
+        "axis": "horizontal"
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "a",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 2160}
+          },
+          {
+            "id": "b1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 1080}
+          },
+          {
+            "id": "b2",
+            "rect": {"x": 1920, "y": 1080, "width": 1920, "height": 1080}
+          }
+        ]
+      }
+    },
+    {
+      "name": "equalize rejects a linked conflict",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "a",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 2160}
+          },
+          {
+            "id": "b1",
+            "rect": {"x": 1000, "y": 0, "width": 2840, "height": 1080}
+          },
+          {
+            "id": "b2",
+            "rect": {"x": 1000, "y": 1080, "width": 900, "height": 1080}
+          },
+          {
+            "id": "c",
+            "rect": {"x": 1900, "y": 1080, "width": 1940, "height": 1080}
+          }
+        ]
+      },
+      "op": {
+        "op": "equalize",
+        "zones": ["a", "b1"],
+        "axis": "horizontal"
+      },
+      "expect": {"error": "linkedNeighborConflict"}
+    },
+    {
+      "name": "equalize requires a grid-aligned selection",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "wide",
+            "rect": {"x": 0, "y": 0, "width": 3840, "height": 1080}
+          },
+          {
+            "id": "l",
+            "rect": {"x": 0, "y": 1080, "width": 1000, "height": 1080}
+          },
+          {
+            "id": "r",
+            "rect": {"x": 1000, "y": 1080, "width": 2840, "height": 1080}
+          }
+        ]
+      },
+      "op": {
+        "op": "equalize",
+        "zones": ["wide", "l", "r"],
+        "axis": "horizontal"
+      },
+      "expect": {"error": "notAGrid"}
+    },
+    {
+      "name": "equalize a 2x2 grid",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "a",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 1080}
+          },
+          {
+            "id": "b",
+            "rect": {"x": 1000, "y": 0, "width": 2840, "height": 1080}
+          },
+          {
+            "id": "c",
+            "rect": {"x": 0, "y": 1080, "width": 1000, "height": 1080}
+          },
+          {
+            "id": "d",
+            "rect": {"x": 1000, "y": 1080, "width": 2840, "height": 1080}
+          }
+        ]
+      },
+      "op": {
+        "op": "equalize",
+        "zones": ["a", "b", "c", "d"],
+        "axis": "horizontal"
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "a",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 1080}
+          },
+          {
+            "id": "b",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 1080}
+          },
+          {
+            "id": "c",
+            "rect": {"x": 0, "y": 1080, "width": 1920, "height": 1080}
+          },
+          {
+            "id": "d",
+            "rect": {"x": 1920, "y": 1080, "width": 1920, "height": 1080}
+          }
+        ]
+      }
+    },
+    {
+      "name": "split vertically gives the remainder to the first half",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 1001, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1001, "height": 2160}
+          }
+        ]
+      },
+      "op": {"op": "split", "zone": "c0", "vertically": true},
+      "expect": {
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 501, "height": 2160}
+          },
+          {
+            "id": "zone-2",
+            "rect": {"x": 501, "y": 0, "width": 500, "height": 2160}
+          }
+        ]
+      }
+    },
+    {
+      "name": "split horizontally gives the remainder to the first half",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 1001, "height": 1001},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1001, "height": 1001}
+          }
+        ]
+      },
+      "op": {"op": "split", "zone": "c0", "vertically": false},
+      "expect": {
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1001, "height": 501}
+          },
+          {
+            "id": "zone-2",
+            "rect": {"x": 0, "y": 501, "width": 1001, "height": 500}
+          }
+        ]
+      }
+    },
+    {
+      "name": "merge a rectangular selection keeps the smallest id",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1000, "y": 0, "width": 1000, "height": 2160}
+          },
+          {
+            "id": "c2",
+            "rect": {"x": 2000, "y": 0, "width": 1840, "height": 2160}
+          }
+        ]
+      },
+      "op": {
+        "op": "merge",
+        "zones": ["c1", "c0"]
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 2000, "height": 2160}
+          },
+          {
+            "id": "c2",
+            "rect": {"x": 2000, "y": 0, "width": 1840, "height": 2160}
+          }
+        ]
+      }
+    },
+    {
+      "name": "merge an L-shape fails",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "a",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 2160}
+          },
+          {
+            "id": "b1",
+            "rect": {"x": 1000, "y": 0, "width": 2840, "height": 1080}
+          },
+          {
+            "id": "b2",
+            "rect": {"x": 1000, "y": 1080, "width": 2840, "height": 1080}
+          }
+        ]
+      },
+      "op": {
+        "op": "merge",
+        "zones": ["a", "b2"]
+      },
+      "expect": {"error": "notRectangular"}
+    },
+    {
+      "name": "merge needs two zones",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "a",
+            "rect": {"x": 0, "y": 0, "width": 1000, "height": 2160}
+          },
+          {
+            "id": "b1",
+            "rect": {"x": 1000, "y": 0, "width": 2840, "height": 1080}
+          },
+          {
+            "id": "b2",
+            "rect": {"x": 1000, "y": 1080, "width": 2840, "height": 1080}
+          }
+        ]
+      },
+      "op": {
+        "op": "merge",
+        "zones": ["a"]
+      },
+      "expect": {"error": "needsTwoZones"}
+    },
+    {
+      "name": "setRect rejects overlap",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      },
+      "op": {
+        "op": "setRect",
+        "zone": "c0",
+        "rect": {"x": 0, "y": 0, "width": 2000, "height": 2160}
+      },
+      "expect": {"error": "overlap"}
+    },
+    {
+      "name": "setRect numeric entry",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      },
+      "op": {
+        "op": "setRect",
+        "zone": "c0",
+        "rect": {"x": 100, "y": 100, "width": 1000, "height": 1000}
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 100, "y": 100, "width": 1000, "height": 1000}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      }
+    },
+    {
+      "name": "delete",
+      "minSize": 64,
+      "layout": {
+        "usableRect": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+        "zones": [
+          {
+            "id": "c0",
+            "rect": {"x": 0, "y": 0, "width": 1920, "height": 2160}
+          },
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      },
+      "op": {
+        "op": "delete",
+        "zones": ["c0"]
+      },
+      "expect": {
+        "zones": [
+          {
+            "id": "c1",
+            "rect": {"x": 1920, "y": 0, "width": 1920, "height": 2160}
+          }
+        ]
+      }
+    }
+  ],
+  "edgeSnapping": [
+    {
+      "threshold": 16,
+      "value": 1910,
+      "candidates": [1920, 1000],
+      "expect": 1920
+    },
+    {
+      "threshold": 16,
+      "value": 1900,
+      "candidates": [1920],
+      "expect": 1900
+    },
+    {
+      "threshold": 16,
+      "value": 1915,
+      "candidates": [1905, 1925],
+      "expect": 1905
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "description": "calculate_adjusted_frame(current, target size, aspect ratio id or null, screen visible rect) -> frame. Ported from MacScreenshot WindowFrameCalculatorTests (top-left anchored; shifts left/up on overflow; scales proportionally when an aspect ratio is given).",
+  "cases": [
+    {
+      "name": "fits without moving",
+      "current": {"x": 100, "y": 100, "width": 600, "height": 400},
+      "target": {"width": 800, "height": 600},
+      "aspect": "4:3",
+      "screen": {"x": 0, "y": 25, "width": 1920, "height": 1030},
+      "expect": {"x": 100, "y": 100, "width": 800, "height": 600}
+    },
+    {
+      "name": "overflows right, moves left",
+      "current": {"x": 1500, "y": 100, "width": 400, "height": 300},
+      "target": {"width": 700, "height": 500},
+      "aspect": null,
+      "screen": {"x": 0, "y": 25, "width": 1920, "height": 1030},
+      "expect": {"x": 1220, "y": 100, "width": 700, "height": 500}
+    },
+    {
+      "name": "overflows bottom, moves up",
+      "current": {"x": 200, "y": 800, "width": 500, "height": 200},
+      "target": {"width": 500, "height": 600},
+      "aspect": null,
+      "screen": {"x": 0, "y": 25, "width": 1920, "height": 1030},
+      "expect": {"x": 200, "y": 455, "width": 500, "height": 600}
+    },
+    {
+      "name": "overflows both",
+      "current": {"x": 1600, "y": 800, "width": 300, "height": 200},
+      "target": {"width": 800, "height": 500},
+      "aspect": null,
+      "screen": {"x": 0, "y": 25, "width": 1920, "height": 1030},
+      "expect": {"x": 1120, "y": 555, "width": 800, "height": 500}
+    },
+    {
+      "name": "32:9 wider than the screen scales down",
+      "current": {"x": 500, "y": 200, "width": 800, "height": 800},
+      "target": {"width": 2844, "height": 800},
+      "aspect": "32:9",
+      "screen": {"x": 0, "y": 25, "width": 1920, "height": 1030},
+      "expect": {"x": 0, "y": 200, "width": 1920, "height": 540}
+    },
+    {
+      "name": "4:9 taller than the screen scales down",
+      "current": {"x": 500, "y": 500, "width": 1000, "height": 400},
+      "target": {"width": 1000, "height": 2250},
+      "aspect": "4:9",
+      "screen": {"x": 0, "y": 25, "width": 1920, "height": 1030},
+      "expect": {"x": 500, "y": 25, "width": 458, "height": 1030}
+    },
+    {
+      "name": "exact preset 1920x1080 on a 1920x1032 work area is clamped",
+      "current": {"x": 0, "y": 0, "width": 800, "height": 600},
+      "target": {"width": 1920, "height": 1080},
+      "aspect": null,
+      "screen": {"x": 0, "y": 0, "width": 1920, "height": 1032},
+      "expect": {"x": 0, "y": 0, "width": 1920, "height": 1032}
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+target/
+artifacts/
+*.pfx
+*.cer
+*.msix
+*.msixbundle
+__pycache__/
