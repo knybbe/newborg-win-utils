@@ -76,6 +76,9 @@ pub fn set_cursor(kind: CursorKind) {
 }
 
 pub fn set_capture(h: Hwnd) {
+    if h.is_null() {
+        return;
+    }
     // SAFETY: captures mouse input to our own window.
     let _ = unsafe { SetCapture(h.raw()) };
 }
@@ -86,11 +89,19 @@ pub fn release_capture() {
 }
 
 pub fn set_focus(h: Hwnd) {
+    if h.is_null() {
+        return;
+    }
     // SAFETY: focuses our own window.
     let _ = unsafe { SetFocus(Some(h.raw())) };
 }
 
+/// Requests a repaint of `h`. A NULL handle is ignored (`InvalidateRect(NULL, ..)` would
+/// repaint every window on the desktop).
 pub fn invalidate(h: Hwnd) {
+    if h.is_null() {
+        return;
+    }
     // SAFETY: requests a WM_PAINT for our own window.
     let _ = unsafe { InvalidateRect(Some(h.raw()), None, false) };
 }

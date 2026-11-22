@@ -76,14 +76,14 @@ pub fn spawn_input_thread(st: &mut AppState) {
     }
 }
 
-fn open_settings(st: &AppState) {
+/// Launches the settings window. Takes the `Rc`, not a borrowed `AppState`: the error message
+/// box runs a modal loop that dispatches messages to the layout editor / region overlay, whose
+/// handlers borrow AppState mutably, so no guard may be alive while it is shown.
+fn open_settings(app: &Rc<RefCell<AppState>>) {
     if let Err(e) = launch_settings_exe() {
         log::warn!("could not launch settings: {e}");
-        dialogs::message_box_error(
-            st.controller,
-            "Newborg Win Utils",
-            &format!("Could not open Settings ({e})."),
-        );
+        let owner = app.borrow().controller;
+        dialogs::message_box_error(owner, "Newborg Win Utils", &format!("Could not open Settings ({e})."));
     }
 }
 
@@ -200,7 +200,7 @@ fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
             std::thread::sleep(std::time::Duration::from_millis(60));
             window_menu::show_for_foreground(app);
         }
-        CMD_OPEN_SETTINGS => open_settings(&app.borrow()),
+        CMD_OPEN_SETTINGS => open_settings(app),
         CMD_QUIT => {
             let hwnd = app.borrow().controller;
             destroy(hwnd);
@@ -228,7 +228,7 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
             snap::reset(&mut st, ResetReason::SettingsChanged);
             st.reload_from_disk();
         }
-        TrayCommand::OpenSettings => open_settings(&app.borrow()),
+        TrayCommand::OpenSettings => open_settings(app),
         TrayCommand::EditLayout { device } => {
             let mon = {
                 let mut st = app.borrow_mut();
@@ -430,10 +430,15 @@ impl WindowHandler for ControllerHandler {
         }
         if msg == self.taskbar_created && self.taskbar_created != 0 {
             log::info!("recovery: TaskbarCreated received; re-adding tray icon");
-            if let Some(tray) = self.app.borrow_mut().tray.as_mut() {
+            // Take the icon out instead of `if let ... = self.app.borrow_mut().tray.as_mut()`,
+            // which would hold the borrow across Shell_NotifyIconW (a cross-process send that
+            // lets inbound sent messages run on this thread).
+            let tray = self.app.borrow_mut().tray.take();
+            if let Some(mut tray) = tray {
                 if let Err(e) = tray.readd() {
                     log::error!("failed to re-add tray icon: {e}");
                 }
+                self.app.borrow_mut().tray = Some(tray);
             }
             return Some(0);
         }
@@ -456,7 +461,7 @@ impl WindowHandler for ControllerHandler {
                 Some(0)
             }
             WM_NB_OPEN_SETTINGS => {
-                open_settings(&self.app.borrow());
+                open_settings(&self.app);
                 Some(0)
             }
             WM_NB_TRAY => {
@@ -466,7 +471,7 @@ impl WindowHandler for ControllerHandler {
                         show_tray_menu(&self.app);
                     }
                     WM_LBUTTONDBLCLK => {
-                        open_settings(&self.app.borrow());
+                        open_settings(&self.app);
                     }
                     _ => {}
                 }

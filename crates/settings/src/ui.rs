@@ -3,6 +3,7 @@
 //! rounded cards (`CardBackground` / `CardStroke`), compact buttons, readable at 100–175% DPI.
 
 use crate::data::SettingsModel;
+use newborg_core::conflicts::FancyZonesConflict;
 use newborg_core::duo::Arrangement;
 use newborg_core::hotkeys::HotkeyAction;
 use newborg_core::ipc::TrayCommand;
@@ -58,12 +59,17 @@ pub enum Msg {
     // Snap
     ToggleSnap(bool),
     SetModifier(Option<usize>),
+    /// The FancyZones warning's button.
+    UseModifier(SnapModifier),
     ToggleOverlay(bool),
     ToggleZoneNumbers(bool),
     SetBand(f64),
     EditLayout(String),
     ResetLayout(String),
-    CopyLayout { from: String, to: String },
+    CopyLayout {
+        from: String,
+        to: String,
+    },
     // Screenshot
     ToggleScreenshot(bool),
     ToggleSaveToPictures(bool),
@@ -98,6 +104,9 @@ impl Component for SettingsApp {
             Msg::SelectPage(Some(tag)) => {
                 self.page = Page::from_tag(&tag);
                 self.model.refresh_hardware();
+                if self.page == Page::Snap {
+                    self.model.refresh_conflicts();
+                }
             }
             Msg::SelectPage(None) => {}
             Msg::Refresh => self.model.refresh_hardware(),
@@ -112,6 +121,7 @@ impl Component for SettingsApp {
                 }
             }
             Msg::SetModifier(None) => {}
+            Msg::UseModifier(m) => self.model.save_and_notify(|s| s.snap.modifier = m),
             Msg::ToggleOverlay(on) => self.model.save_and_notify(|s| s.snap.show_overlay = on),
             Msg::ToggleZoneNumbers(on) => self.model.save_and_notify(|s| s.snap.show_zone_numbers = on),
             Msg::SetBand(v) => self.model.save_and_notify(|s| s.snap.band = v.round() as i32),
@@ -354,21 +364,42 @@ impl SettingsApp {
             ));
         }
 
+        let mut items: Vec<KeyedView> = vec![KeyedView::new(
+            "hdr",
+            page_header("Snap", "Hold a key while you drag a window to snap it into a zone."),
+        )];
+        if let Some(conflict) = self.model.fancyzones_conflict() {
+            items.push(KeyedView::new("fancyzones", fancyzones_warning(conflict, cx)));
+        }
+        items.push(KeyedView::new(
+            "settings",
+            self.view_snap_settings(cx, mod_idx, mod_labels, display_cards),
+        ));
+        StackPanel::new().spacing(8.0).keyed_children(items)
+    }
+
+    fn view_snap_settings(
+        &self,
+        cx: &mut ViewContext<Self>,
+        mod_idx: usize,
+        mod_labels: Vec<String>,
+        display_cards: Vec<KeyedView>,
+    ) -> View {
+        let snap = &self.model.settings.value.snap;
         StackPanel::new().spacing(8.0).children((
-            page_header("Snap", "Hold the activation modifier while dragging a window to snap into zones."),
             setting_row(
                 "Enable Snap",
-                "Watch window drags and snap when released over a zone with the modifier held.",
+                "Snap windows into zones when you release them while holding the snap key.",
                 ToggleSwitch::new()
                     .automation_name("Enable Snap")
                     .is_on(snap.enabled)
                     .on_toggled(cx.callback(Msg::ToggleSnap)),
             ),
             setting_row(
-                "Activation modifier",
-                "Hold this key while dragging a window to show snap zones.",
+                "Snap key",
+                "Hold this key while dragging a window to show the zones.",
                 ComboBox::new()
-                    .automation_name("Activation modifier")
+                    .automation_name("Snap key")
                     .width(140.0)
                     .items_source(mod_labels)
                     .selected_index(mod_idx)
@@ -391,9 +422,9 @@ impl SettingsApp {
                     .on_toggled(cx.callback(Msg::ToggleZoneNumbers)),
             ),
             setting_row(
-                "Boundary combine band",
+                "Combine zones near a border",
                 &format!(
-                    "Hover within {} effective px of a border to combine adjacent zones.",
+                    "Release within {} px of the line between two zones to fill both.",
                     snap.clamped_band()
                 ),
                 Slider::new()
@@ -705,6 +736,40 @@ fn nav_item(page: Page, label: &'static str, symbol: Symbol, active: Page) -> Ke
             SlotView::new(NavigationViewItemSlot::Content, TextBlock::new().text(label)),
         ]),
     )
+}
+
+/// Warning shown at the top of the Snap page when PowerToys FancyZones would react to the same
+/// drags. windows-reactor 0.100's `InfoBar` exposes neither `ActionButton` nor `Content`, so the
+/// fix-it button sits directly under the bar in the same group.
+fn fancyzones_warning(conflict: FancyZonesConflict, cx: &mut ViewContext<SettingsApp>) -> View {
+    let (title, message, button, fix) = match conflict {
+        FancyZonesConflict::BothUseShift => (
+            "FancyZones also uses Shift",
+            "PowerToys FancyZones is running and snaps windows when you hold Shift while dragging, so both apps would move the same window. Use a different key for Newborg.",
+            "Use Ctrl instead",
+            SnapModifier::Ctrl,
+        ),
+        FancyZonesConflict::SnapsEveryDrag => (
+            "FancyZones is snapping windows too",
+            "PowerToys FancyZones snaps every window you drag unless you hold Shift, so both apps would move the same window. Use Shift for Newborg to keep them apart.",
+            "Use Shift",
+            SnapModifier::Shift,
+        ),
+    };
+    StackPanel::new().spacing(8.0).children((
+        InfoBar::new()
+            .automation_name(title)
+            .title(title)
+            .message(message)
+            .severity(InfoBarSeverity::Warning)
+            .is_open(true)
+            .is_closable(false),
+        Button::new()
+            .automation_name(button)
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .on_click(cx.message(Msg::UseModifier(fix)))
+            .content(button),
+    ))
 }
 
 fn page_header(title: &str, subtitle: &str) -> View {

@@ -7,6 +7,7 @@
 //! All geometry is in **physical pixels** (Windows per-monitor-v2 DPI awareness), top-left
 //! origin, y grows downward.
 
+pub mod conflicts;
 pub mod display;
 pub mod drag;
 pub mod duo;

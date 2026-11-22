@@ -63,12 +63,18 @@ struct EditorInner {
 }
 
 impl EditorInner {
-    fn new(monitor: MonitorInfo, saved: Option<ZoneLayout>, accent: Color) -> Self {
+    /// `window_rects` are the virtual-screen frames of existing windows; their edges on this
+    /// monitor become magnetic snap candidates.
+    fn new(
+        monitor: MonitorInfo,
+        saved: Option<ZoneLayout>,
+        accent: Color,
+        window_rects: &[PixelRect],
+    ) -> Self {
         let mut session =
             EditorSession::new(monitor.key.clone(), monitor.usable_local(), saved, monitor.scale_percent);
-        // Populate existing visible windows' edges (monitor-local) as magnetic snap candidates.
-        for (_, r) in winpos::visible_windows(&[]) {
-            if monitor.bounds.intersects(&r) {
+        for r in window_rects {
+            if monitor.bounds.intersects(r) {
                 let local = r.translated(-monitor.bounds.x, -monitor.bounds.y);
                 session.window_edges_x.push(local.min_x());
                 session.window_edges_x.push(local.max_x());
@@ -292,13 +298,80 @@ impl EditorInner {
     }
 }
 
+/// The modal UI the editor opens (each call runs a nested message loop that dispatches messages
+/// back into [`EditorHandler::on_message`]). Behind a trait so tests can simulate that
+/// re-entrancy without real dialogs.
+trait EditorModals {
+    /// Exact size dialog; `None` when cancelled.
+    fn edit_zone_rect(&self, owner: Hwnd, current: PixelRect) -> Option<PixelRect>;
+    /// Template popup menu anchored at virtual-screen `anchor`; `None` when dismissed.
+    fn pick_template(&self, owner: Hwnd, anchor: PixelPoint) -> Option<LayoutTemplate>;
+    /// "Discard changes?" confirmation; true = discard.
+    fn confirm_discard(&self, owner: Hwnd) -> bool;
+}
+
+/// The real dialogs and menus.
+struct NativeModals;
+
+impl EditorModals for NativeModals {
+    fn edit_zone_rect(&self, owner: Hwnd, current: PixelRect) -> Option<PixelRect> {
+        dialogs::edit_zone_rect_dialog(owner, current)
+    }
+
+    fn pick_template(&self, owner: Hwnd, anchor: PixelPoint) -> Option<LayoutTemplate> {
+        let items: Vec<MenuItem> = LayoutTemplate::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, t)| MenuItem::Command {
+                id: (i + 1) as u32,
+                label: t.title().to_string(),
+                checked: false,
+                enabled: true,
+            })
+            .collect();
+        let id = menu::show_popup(owner, anchor, &items)?;
+        LayoutTemplate::ALL.get((id as usize).checked_sub(1)?).copied()
+    }
+
+    fn confirm_discard(&self, owner: Hwnd) -> bool {
+        dialogs::confirm_yes_no(owner, "Discard changes?", "You have unsaved layout edits. Discard them?")
+    }
+}
+
+/// Borrow discipline (the editor is re-entrant: modal dialogs, popup menus, `DestroyWindow`,
+/// `SetCapture`/`SetFocus` all dispatch messages back into `on_message` synchronously):
+/// a `RefCell` guard on `inner` or `app` is only ever held across pure computation and
+/// painting, never across a call that can dispatch window messages. Take what is needed, drop
+/// the guard, then call. In particular never write `if let ... = self.inner.borrow()...` around
+/// such a call: in edition 2021 the scrutinee's guard lives until the end of the whole block.
 struct EditorHandler {
     inner: RefCell<EditorInner>,
     app: Rc<RefCell<AppState>>,
     closing: Cell<bool>,
+    modals: Box<dyn EditorModals>,
 }
 
 impl EditorHandler {
+    fn new(inner: EditorInner, app: Rc<RefCell<AppState>>, modals: Box<dyn EditorModals>) -> Self {
+        EditorHandler { inner: RefCell::new(inner), app, closing: Cell::new(false), modals }
+    }
+
+    /// Debug-only tripwire before a modal call: no editor guard may be alive here. Release
+    /// builds rely on the structure above; the window procedure's `catch_unwind` stays as the
+    /// last line of defence only.
+    fn debug_assert_unborrowed(&self) {
+        debug_assert!(
+            self.inner.try_borrow_mut().is_ok(),
+            "layout editor state is borrowed across a call that dispatches window messages"
+        );
+    }
+
+    /// Re-renders the canvas and requests a repaint.
+    fn redraw(&self, hwnd: Hwnd) {
+        self.inner.borrow_mut().render();
+        invalidate(hwnd);
+    }
+
     fn run_action(&self, hwnd: Hwnd, action: ToolAction) {
         match action {
             ToolAction::SplitV => self.inner.borrow_mut().session.split(true),
@@ -311,31 +384,25 @@ impl EditorHandler {
             ToolAction::Redo => self.inner.borrow_mut().session.redo(),
             ToolAction::Reset => self.inner.borrow_mut().session.reset_to_default(),
             ToolAction::Size => {
-                let cur = self.inner.borrow().session.single_selected().map(|z| z.rect);
-                if let Some(rect) = cur {
-                    if let Some(new_r) = dialogs::edit_zone_rect_dialog(hwnd, rect) {
-                        self.inner.borrow_mut().session.set_rect(new_r);
+                let current = self.inner.borrow().session.single_selected().map(|z| z.rect);
+                match current {
+                    Some(rect) => {
+                        self.debug_assert_unborrowed();
+                        let chosen = self.modals.edit_zone_rect(hwnd, rect);
+                        if let Some(new_r) = chosen {
+                            self.inner.borrow_mut().session.set_rect(new_r);
+                        }
                     }
-                } else {
-                    self.inner.borrow_mut().session.message =
-                        Some("Select one zone first to edit its exact size.".into());
+                    None => {
+                        self.inner.borrow_mut().session.message =
+                            Some("Select one zone first to edit its exact size.".into());
+                    }
                 }
             }
             ToolAction::Template => {
-                let items: Vec<MenuItem> = LayoutTemplate::ALL
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| MenuItem::Command {
-                        id: (i + 1) as u32,
-                        label: t.title().to_string(),
-                        checked: false,
-                        enabled: true,
-                    })
-                    .collect();
                 let anchor = {
                     let g = self.inner.borrow();
-                    let btn = g.buttons.iter().find(|b| b.action == ToolAction::Template);
-                    match btn {
+                    match g.buttons.iter().find(|b| b.action == ToolAction::Template) {
                         Some(b) => PixelPoint::new(
                             g.monitor.bounds.x + b.rect.x,
                             g.monitor.bounds.y + b.rect.max_y(),
@@ -343,27 +410,35 @@ impl EditorHandler {
                         None => PixelPoint::new(g.monitor.bounds.x + 200, g.monitor.bounds.y + 80),
                     }
                 };
-                if let Some(id) = menu::show_popup(hwnd, anchor, &items) {
-                    if let Some(&tpl) = LayoutTemplate::ALL.get((id as usize).saturating_sub(1)) {
-                        self.inner.borrow_mut().session.apply_template(tpl);
-                    }
+                self.debug_assert_unborrowed();
+                let chosen = self.modals.pick_template(hwnd, anchor);
+                if let Some(tpl) = chosen {
+                    self.inner.borrow_mut().session.apply_template(tpl);
                 }
             }
             ToolAction::Save => {
                 let res = self.inner.borrow().session.final_layout();
                 match res {
                     Ok(layout) => {
-                        {
-                            let mut st = self.app.borrow_mut();
-                            if let Err(e) = st.library.save_and_activate(layout) {
-                                log::error!("failed to activate edited layout: {e}");
-                            } else {
-                                st.save_library();
+                        let saved = match self.app.try_borrow_mut() {
+                            Ok(mut st) => {
+                                match st.library.save_and_activate(layout) {
+                                    Ok(_) => st.save_library(),
+                                    Err(e) => log::error!("failed to activate edited layout: {e}"),
+                                }
+                                true
                             }
+                            Err(_) => false,
+                        };
+                        if saved {
+                            self.closing.set(true);
+                            // WM_DESTROY is dispatched synchronously: no guard is alive here.
+                            destroy(hwnd);
+                            return;
                         }
-                        self.closing.set(true);
-                        destroy(hwnd);
-                        return;
+                        log::warn!("layout editor: app state busy; save deferred to the user");
+                        self.inner.borrow_mut().session.message =
+                            Some("Newborg is busy right now. Click Save again.".into());
                     }
                     Err(e) => {
                         self.inner.borrow_mut().session.message = Some(e.to_string());
@@ -375,8 +450,7 @@ impl EditorHandler {
                 return;
             }
         }
-        self.inner.borrow_mut().render();
-        invalidate(hwnd);
+        self.redraw(hwnd);
     }
 
     fn try_close(&self, hwnd: Hwnd) {
@@ -384,15 +458,12 @@ impl EditorHandler {
             return;
         }
         let dirty = self.inner.borrow().session.is_dirty();
-        if dirty
-            && !dialogs::confirm_yes_no(
-                hwnd,
-                "Discard changes?",
-                "You have unsaved layout edits. Discard them?",
-            )
-        {
-            set_focus(hwnd);
-            return;
+        if dirty {
+            self.debug_assert_unborrowed();
+            if !self.modals.confirm_discard(hwnd) {
+                set_focus(hwnd);
+                return;
+            }
         }
         self.closing.set(true);
         destroy(hwnd);
@@ -404,12 +475,17 @@ impl WindowHandler for EditorHandler {
         match msg {
             WM_ERASEBKGND => Some(1),
             WM_PAINT => {
-                let g = self.inner.borrow();
+                // The one guard held across a message-sending call: BeginPaint may send
+                // WM_ERASEBKGND / WM_NCPAINT, which never touch `inner` (handled above / by
+                // DefWindowProc), and a shared borrow cannot conflict with another shared one.
+                // `try_borrow` keeps painting panic-free even if that ever changes.
+                let Ok(g) = self.inner.try_borrow() else { return None };
                 paint_canvas_to_window(hwnd, &g.canvas);
                 Some(0)
             }
             WM_SETCURSOR => {
-                set_cursor(self.inner.borrow().cursor);
+                let cursor = self.inner.borrow().cursor;
+                set_cursor(cursor);
                 Some(1)
             }
             WM_MOUSEMOVE => {
@@ -449,7 +525,12 @@ impl WindowHandler for EditorHandler {
             }
             WM_LBUTTONDOWN => {
                 let p = lparam_point(lparam);
-                if let Some(action) = self.inner.borrow().hit_button(p) {
+                // Bind first: an `if let` on `self.inner.borrow()...` would keep the shared
+                // borrow alive for the whole `run_action` (edition 2021 scrutinee temporaries),
+                // so every action's `borrow_mut` - and every WM_MOUSEMOVE dispatched by the
+                // Size dialog / Template menu modal loop - would panic.
+                let hit = self.inner.borrow().hit_button(p);
+                if let Some(action) = hit {
                     self.run_action(hwnd, action);
                     return Some(0);
                 }
@@ -534,7 +615,10 @@ impl WindowHandler for EditorHandler {
                 Some(0)
             }
             WM_DESTROY => {
-                self.app.borrow_mut().editor_open = false;
+                match self.app.try_borrow_mut() {
+                    Ok(mut st) => st.editor_open = false,
+                    Err(_) => log::error!("layout editor closed while app state was borrowed"),
+                }
                 Some(0)
             }
             _ => None,
@@ -555,10 +639,10 @@ pub fn open_for_monitor(app: &Rc<RefCell<AppState>>, monitor: MonitorInfo) {
         (saved, st.accent)
     };
 
-    let mut inner = EditorInner::new(monitor.clone(), saved, accent);
+    let window_rects: Vec<PixelRect> = winpos::visible_windows(&[]).into_iter().map(|(_, r)| r).collect();
+    let mut inner = EditorInner::new(monitor.clone(), saved, accent, &window_rects);
     inner.render();
-    let handler =
-        Rc::new(EditorHandler { inner: RefCell::new(inner), app: Rc::clone(app), closing: Cell::new(false) });
+    let handler = Rc::new(EditorHandler::new(inner, Rc::clone(app), Box::new(NativeModals)));
 
     let spec = WindowSpec {
         class_name: "NewborgWinUtils.LayoutEditor",
@@ -586,5 +670,294 @@ pub fn open_for_monitor(app: &Rc<RefCell<AppState>>, monitor: MonitorInfo) {
             log::error!("failed to open layout editor: {e}");
             app.borrow_mut().editor_open = false;
         }
+    }
+}
+
+/// Regression tests for the "RefCell already borrowed" re-entrancy bug. They drive
+/// `EditorHandler::on_message` directly (no window: `Hwnd::NULL`, which the paint/invalidate/
+/// capture/focus helpers ignore), so a nested borrow panics the test instead of being swallowed
+/// by the window procedure's `catch_unwind`.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use newborg_core::display::DisplayLayoutKey;
+    use std::rc::Weak;
+
+    const W: i32 = 2560;
+    const H: i32 = 1600;
+    const WORK_H: i32 = 1520;
+
+    fn monitor() -> MonitorInfo {
+        MonitorInfo {
+            device: r"\\.\DISPLAY_TEST".into(),
+            name: "Test display".into(),
+            key: DisplayLayoutKey::for_monitor(1, 2, W, H, 150, 0, "Test display"),
+            bounds: PixelRect::new(0, 0, W, H),
+            work: PixelRect::new(0, 0, W, WORK_H),
+            scale_percent: 150,
+            is_primary: true,
+        }
+    }
+
+    fn lp(p: PixelPoint) -> isize {
+        (((p.y as u16 as u32) << 16) | (p.x as u16 as u32)) as isize
+    }
+
+    /// Fake modal UI. With `reenter`, each call simulates a modal message loop by dispatching
+    /// mouse-move, set-cursor and paint messages back into the editor before returning.
+    struct FakeModals {
+        handler: Weak<EditorHandler>,
+        reenter: bool,
+        rect: Option<PixelRect>,
+        template: Option<LayoutTemplate>,
+        discard: bool,
+        calls: Rc<Cell<u32>>,
+    }
+
+    impl FakeModals {
+        fn modal_loop(&self) {
+            self.calls.set(self.calls.get() + 1);
+            if !self.reenter {
+                return;
+            }
+            let h = self.handler.upgrade().expect("editor handler alive during modal");
+            for i in 0..8 {
+                // Alternate between the toolbar (hover changes) and the zones / divider.
+                let p = if i % 2 == 0 {
+                    PixelPoint::new(200 + i * 120, 90)
+                } else {
+                    PixelPoint::new(W / 2 + (i - 4), 900)
+                };
+                h.on_message(Hwnd::NULL, WM_MOUSEMOVE, 0, lp(p));
+                h.on_message(Hwnd::NULL, WM_SETCURSOR, 0, 0);
+                h.on_message(Hwnd::NULL, WM_PAINT, 0, 0);
+            }
+        }
+    }
+
+    impl EditorModals for FakeModals {
+        fn edit_zone_rect(&self, _owner: Hwnd, _current: PixelRect) -> Option<PixelRect> {
+            self.modal_loop();
+            self.rect
+        }
+        fn pick_template(&self, _owner: Hwnd, _anchor: PixelPoint) -> Option<LayoutTemplate> {
+            self.modal_loop();
+            self.template
+        }
+        fn confirm_discard(&self, _owner: Hwnd) -> bool {
+            self.modal_loop();
+            self.discard
+        }
+    }
+
+    struct Fixture {
+        handler: Rc<EditorHandler>,
+        modal_calls: Rc<Cell<u32>>,
+    }
+
+    fn fixture(reenter: bool, rect: Option<PixelRect>, template: Option<LayoutTemplate>) -> Fixture {
+        let app = Rc::new(RefCell::new(AppState::load(false)));
+        let mut inner = EditorInner::new(monitor(), None, Color::rgba(0, 120, 215, 255), &[]);
+        inner.render();
+        let calls = Rc::new(Cell::new(0));
+        let modal_calls = Rc::clone(&calls);
+        let handler = Rc::new_cyclic(|weak: &Weak<EditorHandler>| {
+            let modals = FakeModals { handler: weak.clone(), reenter, rect, template, discard: false, calls };
+            EditorHandler::new(inner, app, Box::new(modals))
+        });
+        Fixture { handler, modal_calls }
+    }
+
+    impl Fixture {
+        fn send(&self, msg: u32, wparam: usize, p: PixelPoint) {
+            self.handler.on_message(Hwnd::NULL, msg, wparam, lp(p));
+        }
+        fn click(&self, p: PixelPoint) {
+            self.send(WM_LBUTTONDOWN, 0, p);
+            self.send(WM_LBUTTONUP, 0, p);
+        }
+        fn button_centre(&self, action: ToolAction) -> PixelPoint {
+            let g = self.handler.inner.borrow();
+            let b = g.buttons.iter().find(|b| b.action == action).expect("toolbar button");
+            b.rect.center()
+        }
+        fn click_button(&self, action: ToolAction) {
+            let c = self.button_centre(action);
+            assert_eq!(self.handler.inner.borrow().hit_button(c), Some(action), "hit test of {action:?}");
+            self.click(c);
+        }
+        fn zones(&self) -> Vec<PixelRect> {
+            self.handler.inner.borrow().session.layout().zones.iter().map(|z| z.rect).collect()
+        }
+        fn message(&self) -> Option<String> {
+            self.handler.inner.borrow().session.message.clone()
+        }
+        fn select_all(&self) {
+            let mut g = self.handler.inner.borrow_mut();
+            let ids: Vec<String> = g.session.layout().zones.iter().map(|z| z.id.clone()).collect();
+            g.session.selection = ids;
+        }
+        fn with_session(&self, f: impl FnOnce(&mut EditorSession)) {
+            f(&mut self.handler.inner.borrow_mut().session);
+        }
+    }
+
+    /// Centre of the left column of the default 2-column layout (below the toolbar).
+    const LEFT_ZONE: PixelPoint = PixelPoint { x: W / 4, y: 900 };
+
+    #[test]
+    fn default_layout_is_two_columns_below_toolbar() {
+        let f = fixture(false, None, None);
+        assert_eq!(
+            f.zones(),
+            vec![PixelRect::new(0, 0, W / 2, WORK_H), PixelRect::new(W / 2, 0, W / 2, WORK_H)]
+        );
+        let tb = f.handler.inner.borrow().toolbar_rect;
+        assert!(!tb.contains_point(LEFT_ZONE));
+        assert!(tb.max_x() <= W);
+    }
+
+    #[test]
+    fn clicking_every_toolbar_button_works() {
+        let actions: Vec<ToolAction> = fixture(false, None, None)
+            .handler
+            .inner
+            .borrow()
+            .buttons
+            .iter()
+            .map(|b| b.action)
+            .filter(|a| !matches!(a, ToolAction::Save | ToolAction::Cancel))
+            .collect();
+        assert_eq!(actions.len(), 11);
+
+        let new_rect = PixelRect::new(0, 0, 1000, WORK_H);
+        for action in actions {
+            let f = fixture(false, Some(new_rect), Some(LayoutTemplate::Grid2x2));
+            // Plain click selects the left zone.
+            f.click(LEFT_ZONE);
+            assert_eq!(f.handler.inner.borrow().session.selection, vec!["zone-1".to_string()]);
+
+            match action {
+                ToolAction::SplitV | ToolAction::SplitH => {
+                    f.click_button(action);
+                    assert_eq!(f.zones().len(), 3, "{action:?}");
+                }
+                ToolAction::Merge => {
+                    f.select_all();
+                    f.click_button(action);
+                    assert_eq!(f.zones(), vec![PixelRect::new(0, 0, W, WORK_H)]);
+                }
+                ToolAction::EqW => {
+                    f.with_session(|s| {
+                        assert!(s.begin_edge_drag("zone-1", ZoneEdge::Right, PixelPoint::new(W / 2, 900)));
+                        s.drag_edge_to(PixelPoint::new(900, 900), false);
+                        s.end_edge_drag();
+                    });
+                    assert_eq!(f.zones()[0].width, 900);
+                    f.select_all();
+                    f.click_button(action);
+                    let z = f.zones();
+                    assert_eq!((z[0].width, z[1].width), (W / 2, W / 2));
+                }
+                ToolAction::EqH => {
+                    f.with_session(|s| {
+                        s.apply_template(LayoutTemplate::TwoRows);
+                        assert!(s.begin_edge_drag(
+                            "zone-1",
+                            ZoneEdge::Bottom,
+                            PixelPoint::new(900, WORK_H / 2)
+                        ));
+                        s.drag_edge_to(PixelPoint::new(900, 500), false);
+                        s.end_edge_drag();
+                    });
+                    assert_eq!(f.zones()[0].height, 500);
+                    f.select_all();
+                    f.click_button(action);
+                    let z = f.zones();
+                    assert_eq!((z[0].height, z[1].height), (WORK_H / 2, WORK_H / 2));
+                }
+                ToolAction::Size => {
+                    f.click_button(action);
+                    assert_eq!(f.modal_calls.get(), 1);
+                    assert_eq!(f.zones()[0], new_rect);
+                }
+                ToolAction::Delete => {
+                    f.click_button(action);
+                    assert_eq!(f.zones(), vec![PixelRect::new(W / 2, 0, W / 2, WORK_H)]);
+                }
+                ToolAction::Undo => {
+                    f.with_session(|s| s.split(true));
+                    assert_eq!(f.zones().len(), 3);
+                    f.click_button(action);
+                    assert_eq!(f.zones().len(), 2);
+                }
+                ToolAction::Redo => {
+                    f.with_session(|s| {
+                        s.split(true);
+                        s.undo();
+                    });
+                    f.click_button(action);
+                    assert_eq!(f.zones().len(), 3);
+                }
+                ToolAction::Template => {
+                    f.click_button(action);
+                    assert_eq!(f.modal_calls.get(), 1);
+                    assert_eq!(f.zones().len(), 4);
+                }
+                ToolAction::Reset => {
+                    f.with_session(|s| s.split(true));
+                    f.click_button(action);
+                    assert_eq!(f.zones().len(), 2);
+                }
+                ToolAction::Save | ToolAction::Cancel => unreachable!(),
+            }
+            assert_eq!(f.message(), None, "{action:?} reported an error");
+            // The editor stays usable afterwards (no guard leaked).
+            f.send(WM_MOUSEMOVE, 0, LEFT_ZONE);
+            assert!(f.handler.inner.try_borrow_mut().is_ok());
+        }
+    }
+
+    #[test]
+    fn size_dialog_modal_loop_reentry_applies_rect() {
+        let new_rect = PixelRect::new(0, 0, 1000, WORK_H);
+        let f = fixture(true, Some(new_rect), None);
+        f.click(LEFT_ZONE);
+        f.click_button(ToolAction::Size);
+        assert_eq!(f.modal_calls.get(), 1);
+        assert_eq!(f.zones()[0], new_rect);
+        assert_eq!(f.message(), None);
+        assert!(f.handler.inner.try_borrow_mut().is_ok());
+    }
+
+    #[test]
+    fn size_without_selection_explains_and_opens_nothing() {
+        let f = fixture(true, Some(PixelRect::new(0, 0, 1000, WORK_H)), None);
+        f.click_button(ToolAction::Size);
+        assert_eq!(f.modal_calls.get(), 0);
+        assert!(f.message().is_some());
+    }
+
+    #[test]
+    fn template_menu_modal_loop_reentry_applies_template() {
+        let f = fixture(true, None, Some(LayoutTemplate::ThreeColumns));
+        f.click_button(ToolAction::Template);
+        assert_eq!(f.modal_calls.get(), 1);
+        let z = f.zones();
+        assert_eq!(z.len(), 3);
+        assert_eq!(z.iter().map(|r| r.width).sum::<i32>(), W);
+        assert!(f.handler.inner.try_borrow_mut().is_ok());
+    }
+
+    #[test]
+    fn discard_prompt_modal_loop_reentry_keeps_editor_open() {
+        let f = fixture(true, None, None);
+        // A new layout is always dirty, so Esc asks; the fake answers "keep editing".
+        f.send(WM_KEYDOWN, vk::ESCAPE, PixelPoint::new(0, 0));
+        assert_eq!(f.modal_calls.get(), 1);
+        assert!(!f.handler.closing.get());
+        f.click_button(ToolAction::Cancel);
+        assert_eq!(f.modal_calls.get(), 2);
+        assert!(!f.handler.closing.get());
     }
 }

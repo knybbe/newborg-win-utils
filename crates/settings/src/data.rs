@@ -1,6 +1,7 @@
 //! Settings data bridge: reads/writes `newborg-core` stores on disk and notifies the tray
 //! process via `WM_COPYDATA` (`NewborgWinUtils.Tray`).
 
+use newborg_core::conflicts::{FancyZonesConflict, FancyZonesInfo, fancyzones_conflict};
 use newborg_core::display::MonitorInfo;
 use newborg_core::duo::{Arrangement, CombinationKey, DisplayProfiles, DuoConnection};
 use newborg_core::hotkeys::HotkeyAction;
@@ -10,7 +11,7 @@ use newborg_core::library::LayoutLibrary;
 use newborg_core::settings::AppSettings;
 use newborg_core::store::{JsonFileStore, Persisted, StdFs};
 use newborg_platform::displayconfig::DisplayConfig;
-use newborg_platform::{ipc, monitors, paths, process, startup, theme};
+use newborg_platform::{conflicts, ipc, monitors, paths, process, startup, theme};
 
 #[derive(Clone, Debug)]
 pub struct DisplayRow {
@@ -44,6 +45,10 @@ pub struct SettingsModel {
     pub system_light: bool,
     pub tray_running: bool,
     pub notice: Option<(String, bool)>,
+    /// PowerToys FancyZones, if running. Detected when the window opens and whenever the Snap
+    /// page is shown (never polled); the warning itself is derived from this and the current
+    /// modifier, so it updates as soon as the modifier changes.
+    pub fancyzones: Option<FancyZonesInfo>,
 }
 
 impl SettingsModel {
@@ -73,9 +78,21 @@ impl SettingsModel {
             system_light: theme::is_app_light_theme(),
             tray_running: ipc::find_tray_ipc_window().is_some(),
             notice: None,
+            fancyzones: conflicts::fancyzones(),
         };
         model.refresh_hardware();
         model
+    }
+
+    /// Re-detects other snapping tools (read-only, one process snapshot).
+    pub fn refresh_conflicts(&mut self) {
+        self.fancyzones = conflicts::fancyzones();
+    }
+
+    /// The FancyZones conflict for the current settings, if any.
+    pub fn fancyzones_conflict(&self) -> Option<FancyZonesConflict> {
+        let snap = &self.settings.value.snap;
+        fancyzones_conflict(self.fancyzones, snap.enabled, snap.modifier)
     }
 
     pub fn refresh_hardware(&mut self) {

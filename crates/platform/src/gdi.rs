@@ -258,6 +258,9 @@ fn blend_premul(dst: u32, src: u32) -> u32 {
 
 /// Handles `WM_PAINT` by blitting a premultiplied BGRA [`Canvas`] into an opaque window.
 pub fn paint_canvas_to_window(hwnd: Hwnd, canvas: &Canvas) {
+    if hwnd.is_null() {
+        return;
+    }
     let mut ps = PAINTSTRUCT::default();
     // SAFETY: BeginPaint/EndPaint pair inside WM_PAINT.
     let hdc: HDC = unsafe { BeginPaint(hwnd.raw(), &mut ps) };

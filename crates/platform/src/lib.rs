@@ -22,6 +22,8 @@ pub mod clipboard;
 #[cfg(windows)]
 pub mod com;
 #[cfg(windows)]
+pub mod conflicts;
+#[cfg(windows)]
 pub mod dialogs;
 #[cfg(windows)]
 pub mod displayconfig;

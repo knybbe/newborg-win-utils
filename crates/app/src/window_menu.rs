@@ -44,13 +44,24 @@ pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
 
     let Some(cmd_id) = menu::show_popup(owner, anchor, &built.items) else { return };
     let Some(cmd) = built.command(cmd_id).cloned() else { return };
+    match cmd {
+        // Needs no app state: SetWindowPos runs without any guard alive.
+        WindowCommand::ToggleTopmost => {
+            let _ = winpos::set_topmost(target, !topmost);
+            return;
+        }
+        // Brief yield so the popup menu disappears before capturing (not under a borrow).
+        WindowCommand::Capture => std::thread::sleep(std::time::Duration::from_millis(60)),
+        _ => {}
+    }
+    // The remaining commands need `&mut AppState` (pending placement, toast, clipboard owner).
+    // No modal loop runs under this guard; the only messages they can send synchronously to our
+    // own windows are WM_WINDOWPOS*/WM_PRINT*, which no handler answers by borrowing AppState.
     let mut guard = app.borrow_mut();
     let st: &mut AppState = &mut guard;
 
     match cmd {
-        WindowCommand::ToggleTopmost => {
-            let _ = winpos::set_topmost(target, !topmost);
-        }
+        WindowCommand::ToggleTopmost => {}
         WindowCommand::MoveToMonitor { index } => {
             if let (Some(from_i), Some(to_m)) = (current_idx, st.monitors.get(index).cloned()) {
                 if let Some(from_m) = st.monitors.get(from_i) {
@@ -71,10 +82,6 @@ pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
                 snap::start_placement(st, target, next);
             }
         }
-        WindowCommand::Capture => {
-            // Brief yield so the popup menu disappears before capturing.
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            screenshot::capture_window(st, target);
-        }
+        WindowCommand::Capture => screenshot::capture_window(st, target),
     }
 }

@@ -1,4 +1,4 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[cfg(windows)]
 mod controller;
@@ -45,6 +45,14 @@ fn main() {
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("wu-selftest.json"));
         let code = selftest::run_snap_selftest(&out);
+        std::process::exit(code);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--selftest-zones") {
+        let out = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("wu-selftest-zones.json"));
+        let code = selftest::run_zones_selftest(&out);
         std::process::exit(code);
     }
     if let Some(pos) = args.iter().position(|a| a == "--selftest-shot") {
