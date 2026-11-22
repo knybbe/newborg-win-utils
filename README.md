@@ -77,7 +77,7 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
 
 ```powershell
 .\scripts\build-msix.ps1 `
-  -Version "0.1.0.0" `
+  -Version "0.1.1.0" `
   -IdentityName "YourPublisher.NewborgWinUtils" `
   -Publisher "CN=YOUR-PARTNER-CENTER-PUBLISHER-GUID" `
   -PublisherDisplayName "Your Publisher Display Name"

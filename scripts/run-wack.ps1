@@ -54,13 +54,16 @@ $lines = @(
     "- **Overall result:** **$overall**",
     "- **Report XML:** ``$ReportXml``",
     "",
-    "| Test | Result |",
-    "|---|---|"
+    "| Test | Result | Optional |",
+    "|---|---|---|"
 )
 foreach ($t in $doc.SelectNodes("//TEST")) {
     $name = $t.NAME
-    $res = $t.RESULT
-    $lines += "| $name | $res |"
+    # RESULT is a child element holding CDATA; PowerShell would otherwise print "System.Xml.XmlElement".
+    $resNode = $t.SelectSingleNode("RESULT")
+    $res = if ($resNode) { $resNode.InnerText.Trim() } else { "" }
+    $optional = $t.GetAttribute("OPTIONAL")
+    $lines += "| $name | $res | $optional |"
 }
 
 $lines -join "`n" | Set-Content -Encoding UTF8 $SummaryMd
