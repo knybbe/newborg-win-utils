@@ -94,12 +94,12 @@ impl EditorInner {
     fn layout_toolbar(&mut self) {
         let s = self.monitor.scale_percent;
         let items: [(ToolAction, &'static str, i32, bool); 13] = [
-            (ToolAction::SplitV, "Split V", 64, false),
-            (ToolAction::SplitH, "Split H", 64, false),
+            (ToolAction::SplitV, "Split ↔", 70, false),
+            (ToolAction::SplitH, "Split ↕", 70, false),
             (ToolAction::Merge, "Merge", 60, false),
-            (ToolAction::EqW, "Eq W", 52, false),
-            (ToolAction::EqH, "Eq H", 52, false),
-            (ToolAction::Size, "Size…", 58, false),
+            (ToolAction::EqW, "Equal widths", 98, false),
+            (ToolAction::EqH, "Equal heights", 104, false),
+            (ToolAction::Size, "Exact size…", 90, false),
             (ToolAction::Delete, "Delete", 62, false),
             (ToolAction::Undo, "Undo", 54, false),
             (ToolAction::Redo, "Redo", 54, false),

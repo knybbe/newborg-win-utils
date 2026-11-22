@@ -215,6 +215,9 @@ pub fn run_snap_selftest(out_path: &Path) -> i32 {
     let vis_before = winpos::visible_frame(test_hwnd).unwrap_or(PixelRect::new(start_x, start_y, 520, 360));
     let grab = PixelPoint::new(vis_before.x + vis_before.width / 2, vis_before.y + 14);
     let dest = expected.center();
+    // Optional pause before releasing the mouse (for UX screenshots of the live overlay).
+    let hold_ms: u64 =
+        std::env::var("NEWBORG_SELFTEST_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(10_000);
 
     // Safety net: never synthesise a drag on somebody else's window.
     let under = winpos::window_at(grab.x, grab.y);
@@ -268,14 +271,14 @@ pub fn run_snap_selftest(out_path: &Path) -> i32 {
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
 
-            std::thread::sleep(std::time::Duration::from_millis(80));
+            std::thread::sleep(std::time::Duration::from_millis(80 + hold_ms));
             let _ = input_sim::mouse_left(false);
             std::thread::sleep(std::time::Duration::from_millis(80));
             let _ = input_sim::shift_key(false);
         })
         .ok();
 
-    input_sim::pump_for_ms(1_400);
+    input_sim::pump_for_ms(1_400 + hold_ms);
     if let Some(d) = driver {
         let _ = d.join();
     }
