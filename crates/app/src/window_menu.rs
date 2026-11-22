@@ -8,34 +8,44 @@ use newborg_core::geometry::PixelPoint;
 use newborg_core::placement::{center_in, move_to_work_area};
 use newborg_core::window_menu::{WindowCommand, WindowMenu};
 use newborg_platform::{menu, winpos};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Captures the current foreground window before showing the popup menu, displays the native
 /// menu anchored near its caption bar, and executes the chosen command.
-pub fn show_for_foreground(st: &mut AppState) {
-    if !st.settings.value.window_menu.enabled {
-        return;
-    }
-    let target = winpos::foreground_window();
-    if let Some(why) = winpos::unsnappable_reason(target) {
-        log::info!("window menu skipped for {:?}: {why}", target);
-        return;
-    }
-    let Some(vis) = winpos::visible_frame(target) else { return };
-    st.refresh_monitors();
-    let current_idx = monitor_for_rect(&st.monitors, &vis)
-        .and_then(|m| st.monitors.iter().position(|x| x.device == m.device));
-    let zones = current_idx
-        .and_then(|i| st.monitors.get(i).cloned())
-        .and_then(|m| st.ensure_layout_for(&m))
-        .map(|l| l.zones)
-        .unwrap_or_default();
-
-    let topmost = winpos::is_topmost(target);
-    let built = WindowMenu::build(topmost, &st.monitors, current_idx, &zones);
+pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
+    // Build the menu under a short borrow, then release AppState BEFORE the modal popup loop so
+    // timers (watchdog, snap session) keep running and nothing re-enters a held borrow.
+    let prepared = {
+        let mut st = app.borrow_mut();
+        if !st.settings.value.window_menu.enabled {
+            return;
+        }
+        let target = winpos::foreground_window();
+        if let Some(why) = winpos::unsnappable_reason(target) {
+            log::info!("window menu skipped for {:?}: {why}", target);
+            return;
+        }
+        let Some(vis) = winpos::visible_frame(target) else { return };
+        st.refresh_monitors();
+        let current_idx = monitor_for_rect(&st.monitors, &vis)
+            .and_then(|m| st.monitors.iter().position(|x| x.device == m.device));
+        let zones = current_idx
+            .and_then(|i| st.monitors.get(i).cloned())
+            .and_then(|m| st.ensure_layout_for(&m))
+            .map(|l| l.zones)
+            .unwrap_or_default();
+        let topmost = winpos::is_topmost(target);
+        let built = WindowMenu::build(topmost, &st.monitors, current_idx, &zones);
+        (st.controller, target, vis, current_idx, topmost, built)
+    };
+    let (owner, target, vis, current_idx, topmost, built) = prepared;
     let anchor = PixelPoint::new(vis.x + 24, vis.y + 32);
 
-    let Some(cmd_id) = menu::show_popup(st.controller, anchor, &built.items) else { return };
+    let Some(cmd_id) = menu::show_popup(owner, anchor, &built.items) else { return };
     let Some(cmd) = built.command(cmd_id).cloned() else { return };
+    let mut guard = app.borrow_mut();
+    let st: &mut AppState = &mut guard;
 
     match cmd {
         WindowCommand::ToggleTopmost => {

@@ -5,6 +5,8 @@ use crate::state::AppState;
 use newborg_core::duo::{apply, plan, Arrangement, CombinationKey, DuoConnection};
 use newborg_platform::dialogs::{self, KeepRevertChoice};
 use newborg_platform::displayconfig::{DisplayConfig, Win32DisplayBackend};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Returns `(available, reason)` for the current display topology.
 pub fn availability(st: &AppState) -> (bool, Option<String>) {
@@ -32,15 +34,18 @@ pub fn availability(st: &AppState) -> (bool, Option<String>) {
 /// Applies a Duo preset temporarily (not saved to the Windows display database), then shows a
 /// 15-second Keep/Revert dialog. Saves only when the user clicks Keep; otherwise restores the
 /// exact pre-change configuration.
-pub fn apply_preset(st: &mut AppState, arrangement: Arrangement) {
-    if !st.settings.value.displays.enabled {
+pub fn apply_preset(app: &Rc<RefCell<AppState>>, arrangement: Arrangement) {
+    // AppState is never borrowed while a message box or the Keep/Revert dialog runs its modal
+    // loop: those loops dispatch timer and hook messages back into the controller.
+    let owner = app.borrow().controller;
+    if !app.borrow().settings.value.displays.enabled {
         return;
     }
     let cfg = match DisplayConfig::query() {
         Ok(c) => c,
         Err(e) => {
             dialogs::message_box_error(
-                st.controller,
+                owner,
                 "Display presets",
                 &format!("Could not read displays (error {e})."),
             );
@@ -50,21 +55,25 @@ pub fn apply_preset(st: &mut AppState, arrangement: Arrangement) {
     let endpoints = cfg.endpoints();
     let reference = endpoints.iter().find(|e| e.is_reference);
 
-    let enrollment = match st.profiles.value.enrollment.clone() {
-        Some(e) => Some(e),
-        None => {
-            let proposed = DuoConnection::propose_enrollment(&endpoints);
-            if let Some(ref e) = proposed {
-                let _ = st.profiles.update(|p| p.enrollment = Some(e.clone()));
+    let planned = {
+        let mut st = app.borrow_mut();
+        let enrollment = match st.profiles.value.enrollment.clone() {
+            Some(e) => Some(e),
+            None => {
+                let proposed = DuoConnection::propose_enrollment(&endpoints);
+                if let Some(ref e) = proposed {
+                    let _ = st.profiles.update(|p| p.enrollment = Some(e.clone()));
+                }
+                proposed
             }
-            proposed
-        }
+        };
+        let conn = DuoConnection::resolve(&endpoints, enrollment.as_ref());
+        plan(arrangement, reference, &conn, st.profiles.value.top_strip_offset)
     };
-    let conn = DuoConnection::resolve(&endpoints, enrollment.as_ref());
-    let display_plan = match plan(arrangement, reference, &conn, st.profiles.value.top_strip_offset) {
+    let display_plan = match planned {
         Ok(p) => p,
         Err(e) => {
-            dialogs::message_box_info(st.controller, "Display presets", e.message());
+            dialogs::message_box_info(owner, "Display presets", e.message());
             return;
         }
     };
@@ -72,7 +81,7 @@ pub fn apply_preset(st: &mut AppState, arrangement: Arrangement) {
     let mut backend = Win32DisplayBackend::new();
     if let Err(e) = apply(&display_plan, &mut backend) {
         log::warn!("Duo preset {:?} failed: {e}", arrangement);
-        dialogs::message_box_error(st.controller, "Display presets", &e.to_string());
+        dialogs::message_box_error(owner, "Display presets", &e.to_string());
         return;
     }
 
@@ -83,7 +92,7 @@ pub fn apply_preset(st: &mut AppState, arrangement: Arrangement) {
                 log::warn!("DisplayConfig::persist_current failed ({e})");
             }
             let key = CombinationKey::new(&endpoints).to_string();
-            if let Err(e) = st.profiles.update(|p| {
+            if let Err(e) = app.borrow_mut().profiles.update(|p| {
                 p.last_confirmed.insert(key, arrangement);
             }) {
                 log::warn!("failed to save display-profiles.json: {e}");
@@ -100,7 +109,7 @@ pub fn apply_preset(st: &mut AppState, arrangement: Arrangement) {
             }
         }
     }
-    st.refresh_monitors();
+    app.borrow_mut().refresh_monitors();
 }
 
 /// Swaps the enrolled upper and lower Duo screens.

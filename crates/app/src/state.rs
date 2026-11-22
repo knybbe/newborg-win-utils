@@ -46,6 +46,8 @@ pub struct AppState {
     pub topology_settler: TopologySettler,
     pub editor_open: bool,
     pub region_open: bool,
+    /// FFI panics already reported by the watchdog (log only when the count grows).
+    pub reported_panics: u64,
 }
 
 impl AppState {
@@ -105,6 +107,7 @@ impl AppState {
             topology_settler: TopologySettler::default(),
             editor_open: false,
             region_open: false,
+            reported_panics: 0,
         }
     }
 

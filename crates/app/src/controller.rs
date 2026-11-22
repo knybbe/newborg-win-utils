@@ -36,7 +36,7 @@ use newborg_platform::window::{
     create_window, destroy, kill_timer, quit, set_timer, WindowHandler, WindowSpec,
 };
 use newborg_platform::{dialogs, guard, input, menu, paths, theme, Hwnd};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const TIMER_WATCHDOG: usize = 1;
@@ -198,7 +198,7 @@ fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
         }
         CMD_WINDOW_MENU => {
             std::thread::sleep(std::time::Duration::from_millis(60));
-            window_menu::show_for_foreground(&mut app.borrow_mut());
+            window_menu::show_for_foreground(app);
         }
         CMD_OPEN_SETTINGS => open_settings(&app.borrow()),
         CMD_QUIT => {
@@ -214,7 +214,7 @@ fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
         }
         id if id >= CMD_DUO_BASE && (id - CMD_DUO_BASE) < Arrangement::ALL.len() as u32 => {
             let arr = Arrangement::ALL[(id - CMD_DUO_BASE) as usize];
-            displays::apply_preset(&mut app.borrow_mut(), arr);
+            displays::apply_preset(app, arr);
         }
         _ => {}
     }
@@ -267,13 +267,11 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
                 }
             }
         }
-        TrayCommand::ApplyDuoPreset { arrangement } => {
-            displays::apply_preset(&mut app.borrow_mut(), arrangement)
-        }
+        TrayCommand::ApplyDuoPreset { arrangement } => displays::apply_preset(app, arrangement),
         TrayCommand::SwapDuoScreens => displays::swap_duo_screens(&mut app.borrow_mut()),
         TrayCommand::CaptureRegion => screenshot::open_region_capture(app),
         TrayCommand::CaptureWindow => screenshot::capture_foreground_window(&mut app.borrow_mut()),
-        TrayCommand::ShowWindowMenu => window_menu::show_for_foreground(&mut app.borrow_mut()),
+        TrayCommand::ShowWindowMenu => window_menu::show_for_foreground(app),
         TrayCommand::OpenLogsFolder => {
             let _ = paths::open_folder(&paths::logs_dir());
         }
@@ -311,8 +309,9 @@ fn handle_watchdog(st: &mut AppState) {
     }
     snap::handle_session_tick(st);
     let panics = guard::caught_panics();
-    if panics > 0 {
-        log::warn!("watchdog: {panics} FFI panic(s) contained so far");
+    if panics > st.reported_panics {
+        log::warn!("watchdog: {} new FFI panic(s) contained ({panics} total)", panics - st.reported_panics);
+        st.reported_panics = panics;
     }
 }
 
@@ -344,14 +343,41 @@ fn refresh_theme_and_tray(st: &mut AppState) {
 
 struct IpcWindowHandler {
     app: Rc<RefCell<AppState>>,
+    /// Commands from the settings process. WM_COPYDATA only enqueues (the sender is blocked in
+    /// SendMessageTimeoutW); a short timer drains the queue once AppState is free, so a long
+    /// action (e.g. the 15 s Keep/Revert dialog) never blocks the settings window or re-enters
+    /// a held borrow.
+    queue: RefCell<std::collections::VecDeque<TrayCommand>>,
 }
 
+const TIMER_IPC_DRAIN: usize = 0x4E57;
+
 impl WindowHandler for IpcWindowHandler {
-    fn on_message(&self, _hwnd: Hwnd, msg: u32, _wparam: usize, lparam: isize) -> Option<isize> {
+    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
         if msg == WM_COPYDATA {
             if let Some(cmd) = decode_copydata(lparam) {
-                handle_tray_command(&self.app, cmd);
+                if let Ok(mut q) = self.queue.try_borrow_mut() {
+                    if q.len() < 64 {
+                        q.push_back(cmd);
+                    }
+                }
+                set_timer(hwnd, TIMER_IPC_DRAIN, 10);
                 return Some(1);
+            }
+            return Some(0);
+        }
+        if msg == WM_TIMER && wparam == TIMER_IPC_DRAIN {
+            if self.app.try_borrow_mut().is_err() {
+                return Some(0); // busy in a modal loop; the timer fires again
+            }
+            kill_timer(hwnd, TIMER_IPC_DRAIN);
+            loop {
+                let next = match self.queue.try_borrow_mut() {
+                    Ok(mut q) => q.pop_front(),
+                    Err(_) => None,
+                };
+                let Some(cmd) = next else { break };
+                handle_tray_command(&self.app, cmd);
             }
             return Some(0);
         }
@@ -362,10 +388,45 @@ impl WindowHandler for IpcWindowHandler {
 struct ControllerHandler {
     app: Rc<RefCell<AppState>>,
     taskbar_created: u32,
+    /// Set when a resume/unlock/display/settings event arrived while AppState was busy.
+    pending_recovery: Cell<bool>,
+}
+
+impl ControllerHandler {
+    fn on_message_while_busy(&self, hwnd: Hwnd, msg: u32, wparam: usize) -> Option<isize> {
+        match msg {
+            WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED
+            | WM_SETTINGCHANGE => {
+                self.pending_recovery.set(true);
+                Some(if msg == WM_POWERBROADCAST { 1 } else { 0 })
+            }
+            WM_TIMER => {
+                // One-shot timers must not be lost; periodic ones simply run on the next tick.
+                if wparam == TIMER_TOAST_HIDE || wparam == TIMER_TOPOLOGY_SETTLE {
+                    set_timer(hwnd, wparam, 250);
+                }
+                Some(0)
+            }
+            m if m == self.taskbar_created && self.taskbar_created != 0 => {
+                self.pending_recovery.set(true);
+                Some(0)
+            }
+            WM_NB_MOVESIZE | WM_NB_POINTER | WM_NB_LL_STATUS | WM_NB_PONG | WM_NB_TRAY
+            | WM_NB_OPEN_SETTINGS | WM_HOTKEY => Some(0),
+            _ => None,
+        }
+    }
 }
 
 impl WindowHandler for ControllerHandler {
     fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
+        // Re-entrancy guard: a modal loop (popup menu, message box, Keep/Revert dialog) started
+        // while AppState was borrowed dispatches messages back into this window procedure.
+        // Never panic on a nested borrow: skip work that will be redone, and remember system
+        // events so the next watchdog tick performs their recovery.
+        if self.app.try_borrow_mut().is_err() {
+            return self.on_message_while_busy(hwnd, msg, wparam);
+        }
         if msg == self.taskbar_created && self.taskbar_created != 0 {
             log::info!("recovery: TaskbarCreated received; re-adding tray icon");
             if let Some(tray) = self.app.borrow_mut().tray.as_mut() {
@@ -417,9 +478,7 @@ impl WindowHandler for ControllerHandler {
                             screenshot::capture_foreground_window(&mut self.app.borrow_mut())
                         }
                         HotkeyAction::RegionCapture => screenshot::open_region_capture(&self.app),
-                        HotkeyAction::WindowMenu => {
-                            window_menu::show_for_foreground(&mut self.app.borrow_mut())
-                        }
+                        HotkeyAction::WindowMenu => window_menu::show_for_foreground(&self.app),
                         HotkeyAction::LayoutEditor => {
                             let mon = {
                                 let mut st = self.app.borrow_mut();
@@ -438,7 +497,23 @@ impl WindowHandler for ControllerHandler {
             }
             WM_TIMER => {
                 match wparam {
-                    TIMER_WATCHDOG => handle_watchdog(&mut self.app.borrow_mut()),
+                    TIMER_WATCHDOG => {
+                        let mut st = self.app.borrow_mut();
+                        if self.pending_recovery.replace(false) {
+                            recover_system_event(
+                                &mut st,
+                                ResetReason::DisplayChange,
+                                "deferred system event",
+                            );
+                            refresh_theme_and_tray(&mut st);
+                            if let Some(tray) = st.tray.as_mut() {
+                                if let Err(e) = tray.readd() {
+                                    log::warn!("deferred tray re-add failed: {e}");
+                                }
+                            }
+                        }
+                        handle_watchdog(&mut st);
+                    }
                     TIMER_SESSION => snap::handle_session_tick(&mut self.app.borrow_mut()),
                     TIMER_FALLBACK_POLL => snap::handle_fallback_poll(&mut self.app.borrow_mut()),
                     TIMER_PLACEMENT_VERIFY => snap::handle_placement_verify(&mut self.app.borrow_mut()),
@@ -540,19 +615,27 @@ pub fn run_tray_app() -> i32 {
 
     let ctrl_spec =
         WindowSpec { class_name: CONTROLLER_CLASS, title: "Newborg Win Utils", ..Default::default() };
-    let ctrl_hwnd =
-        match create_window(&ctrl_spec, Rc::new(ControllerHandler { app: Rc::clone(&app), taskbar_created }))
-        {
-            Ok(h) => h,
-            Err(e) => {
-                log::error!("failed to create controller window: {e}");
-                return 1;
-            }
-        };
+    let ctrl_hwnd = match create_window(
+        &ctrl_spec,
+        Rc::new(ControllerHandler {
+            app: Rc::clone(&app),
+            taskbar_created,
+            pending_recovery: Cell::new(false),
+        }),
+    ) {
+        Ok(h) => h,
+        Err(e) => {
+            log::error!("failed to create controller window: {e}");
+            return 1;
+        }
+    };
 
     let ipc_spec =
         WindowSpec { class_name: TRAY_IPC_CLASS, title: "", message_only: true, ..Default::default() };
-    let ipc_hwnd = match create_window(&ipc_spec, Rc::new(IpcWindowHandler { app: Rc::clone(&app) })) {
+    let ipc_hwnd = match create_window(
+        &ipc_spec,
+        Rc::new(IpcWindowHandler { app: Rc::clone(&app), queue: RefCell::new(Default::default()) }),
+    ) {
         Ok(h) => h,
         Err(e) => {
             log::error!("failed to create IPC message window: {e}");
