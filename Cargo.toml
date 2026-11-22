@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/platform", "crates/app"]
+members = ["crates/core", "crates/platform", "crates/app", "crates/settings"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,6 @@ edition = "2021"
 license = "MIT"
 authors = ["Kim Nyberg"]
 rust-version = "1.85"
-repository = "https://example.invalid/newborg-win-utils"
 publish = false
 
 [workspace.dependencies]
@@ -20,8 +19,6 @@ uuid = { version = "1.23", default-features = false, features = ["std", "v4", "s
 log = "0.4.29"
 windows = "0.62.2"
 windows-core = "0.62.2"
-wry = { version = "0.57.3", default-features = false }
-raw-window-handle = "0.6.2"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]

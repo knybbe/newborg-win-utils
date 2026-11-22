@@ -5,11 +5,16 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+use windows::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
 use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetWindowThreadProcessId, SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
 
 /// Per-monitor-v2 DPI awareness. The embedded manifest normally sets it already (then this call
 /// fails harmlessly); it is the fallback when the build could not embed the manifest.
@@ -70,7 +75,9 @@ pub fn window_is_elevated_above_us(h: Hwnd) -> bool {
 }
 
 pub const MUTEX_NAME: &str = "Local\\KimNyberg.NewborgWinUtils.SingleInstance";
+pub const SETTINGS_MUTEX_NAME: &str = "Local\\KimNyberg.NewborgWinUtils.SettingsInstance";
 pub const CONTROLLER_CLASS: &str = "NewborgWinUtils.Controller";
+pub const SETTINGS_WINDOW_TITLE: &str = "Newborg Win Utils Settings";
 
 /// Holds the single-instance mutex for the lifetime of the process.
 pub struct SingleInstance {
@@ -103,13 +110,85 @@ pub fn single_instance(open_settings_msg: u32) -> InstanceCheck {
                 // SAFETY: closing the handle to the existing mutex we just opened.
                 let _ = unsafe { CloseHandle(handle) };
             }
-            let class = wide(CONTROLLER_CLASS);
-            // SAFETY: NUL-terminated class name.
-            let w = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok();
-            let notified = w.is_some_and(|w| crate::window::post(Hwnd::from_raw(w), open_settings_msg, 0, 0));
+            let mut notified = crate::ipc::send_tray_command(&newborg_core::ipc::TrayCommand::OpenSettings).is_ok();
+            if !notified {
+                let class = wide(CONTROLLER_CLASS);
+                // SAFETY: NUL-terminated class name.
+                let w = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok();
+                notified = w.is_some_and(|w| crate::window::post(Hwnd::from_raw(w), open_settings_msg, 0, 0));
+            }
             InstanceCheck::AlreadyRunning { notified }
         }
     }
+}
+
+/// Single-instance check for `newborg-settings.exe`: if already open, restores and focuses the
+/// existing settings window.
+pub fn single_instance_settings() -> InstanceCheck {
+    let name = wide(SETTINGS_MUTEX_NAME);
+    // SAFETY: NUL-terminated name; handle is owned by SingleInstance on first launch.
+    let h = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) };
+    // SAFETY: read immediately after CreateMutexW.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    match h {
+        Ok(handle) if !existed => InstanceCheck::First(SingleInstance { handle }),
+        other => {
+            if let Ok(handle) = other {
+                // SAFETY: closing duplicate mutex handle.
+                let _ = unsafe { CloseHandle(handle) };
+            }
+            let title = wide(SETTINGS_WINDOW_TITLE);
+            // SAFETY: NUL-terminated window title.
+            let notified = if let Ok(w) = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
+                // SAFETY: restoring and bringing existing settings window to front.
+                unsafe {
+                    let _ = ShowWindow(w, SW_RESTORE);
+                    let _ = SetForegroundWindow(w);
+                }
+                true
+            } else {
+                false
+            };
+            InstanceCheck::AlreadyRunning { notified }
+        }
+    }
+}
+
+/// Launches `newborg-settings.exe` from the same directory as the running tray executable.
+pub fn launch_settings_exe() -> Result<(), String> {
+    // If settings is already open, just bring it to front without spawning a process.
+    let title = wide(SETTINGS_WINDOW_TITLE);
+    // SAFETY: NUL-terminated window title.
+    if let Ok(w) = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) } {
+        if !w.0.is_null() {
+            // SAFETY: restoring and focusing existing settings window.
+            unsafe {
+                let _ = ShowWindow(w, SW_RESTORE);
+                let _ = SetForegroundWindow(w);
+            }
+            return Ok(());
+        }
+    }
+    let dir = crate::paths::exe_dir().ok_or_else(|| "cannot resolve exe directory".to_string())?;
+    let exe = dir.join("newborg-settings.exe");
+    if !exe.exists() {
+        return Err(format!("settings executable not found at {}", exe.display()));
+    }
+    std::process::Command::new(&exe)
+        .spawn()
+        .map_err(|e| format!("failed to launch {}: {e}", exe.display()))?;
+    Ok(())
+}
+
+/// Registers `hwnd` to receive `WM_WTSSESSION_CHANGE` (unlock/lock) notifications.
+pub fn register_session_notification(hwnd: Hwnd) -> bool {
+    // SAFETY: registering our own controller window for session notifications.
+    unsafe { WTSRegisterSessionNotification(hwnd.raw(), NOTIFY_FOR_THIS_SESSION) }.is_ok()
+}
+
+pub fn unregister_session_notification(hwnd: Hwnd) {
+    // SAFETY: unregistering our own controller window.
+    let _ = unsafe { WTSUnRegisterSessionNotification(hwnd.raw()) };
 }
 
 /// True when running with MSIX package identity.

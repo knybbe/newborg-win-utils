@@ -124,6 +124,55 @@ impl IpcEvent {
     }
 }
 
+/// Tag passed in `COPYDATASTRUCT.dwData` for commands sent to the tray process.
+pub const COPYDATA_TRAY_COMMAND: usize = 0x4E42_5755; // "NBWU"
+
+/// Commands sent via `WM_COPYDATA` (JSON) from `newborg-settings.exe` or a second instance
+/// to the tray process's message-only window (`NewborgWinUtils.Tray`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TrayCommand {
+    /// Reload settings.json, layouts.json, and display-profiles.json from disk.
+    Reload,
+    /// Open or focus the Settings window (sent by a second launch of the tray exe).
+    OpenSettings,
+    /// Launch the native full-screen layout editor on the given display device or key.
+    EditLayout { device: String },
+    /// Reset the layout on the given display device to its starter default.
+    ResetLayout { device: String },
+    /// Copy a display's active layout to another compatible display device.
+    CopyLayout { from: String, to: String },
+    /// Apply a Zenbook Duo display arrangement preset (shows the 15 s Keep/Revert dialog).
+    ApplyDuoPreset { arrangement: Arrangement },
+    /// Swap upper/lower Duo enrollment and persist.
+    SwapDuoScreens,
+    /// Trigger interactive region screenshot capture.
+    CaptureRegion,
+    /// Trigger foreground window screenshot capture.
+    CaptureWindow,
+    /// Show the native window menu for the foreground window.
+    ShowWindowMenu,
+    /// Open the logs folder in Explorer.
+    OpenLogsFolder,
+    /// Open the screenshots folder in Explorer.
+    OpenScreenshotsFolder,
+    /// Repair corrupt settings/layouts files.
+    RepairStores,
+}
+
+impl TrayCommand {
+    pub fn parse(body: &str) -> Result<TrayCommand, String> {
+        if body.len() > MAX_MESSAGE_BYTES {
+            return Err("message too large".into());
+        }
+        serde_json::from_str(body).map_err(|e| e.to_string())
+    }
+
+    pub fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +202,21 @@ mod tests {
         assert!(js.contains("\\u2028"));
         assert!(js.starts_with("window.newborg"));
         assert!(js.contains("\"isError\":false"));
+    }
+
+    #[test]
+    fn tray_command_round_trip() {
+        let cmds = [
+            TrayCommand::Reload,
+            TrayCommand::OpenSettings,
+            TrayCommand::EditLayout { device: r"\\.\DISPLAY1".into() },
+            TrayCommand::ApplyDuoPreset { arrangement: Arrangement::TopStrip },
+            TrayCommand::CaptureRegion,
+        ];
+        for c in cmds {
+            let s = c.to_json().unwrap();
+            assert_eq!(TrayCommand::parse(&s), Ok(c));
+        }
+        assert!(TrayCommand::parse(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
     }
 }

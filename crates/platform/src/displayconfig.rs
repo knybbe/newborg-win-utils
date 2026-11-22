@@ -297,11 +297,8 @@ impl DisplayConfigBackend for Win32DisplayBackend {
     fn set_origin(&mut self, display: u32, origin: PixelPoint) -> Result<(), DisplayBackendError> {
         let c = self.pending.as_mut().ok_or_else(|| Self::err("start a display change", -1))?;
         let idx = c.source_mode_index(display as usize).ok_or_else(|| Self::err("move a screen", -5))?;
-        // SAFETY: `idx` refers to a SOURCE mode (checked), so `sourceMode` is the active member.
-        unsafe {
-            c.modes[idx].Anonymous.sourceMode.position.x = origin.x;
-            c.modes[idx].Anonymous.sourceMode.position.y = origin.y;
-        }
+        c.modes[idx].Anonymous.sourceMode.position.x = origin.x;
+        c.modes[idx].Anonymous.sourceMode.position.y = origin.y;
         Ok(())
     }
 

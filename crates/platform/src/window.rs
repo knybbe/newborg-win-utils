@@ -9,14 +9,91 @@ use crate::util::{wide, Hwnd};
 use std::rc::Rc;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, HBRUSH, BLACK_BRUSH};
+use windows::Win32::Graphics::Gdi::{GetStockObject, InvalidateRect, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowLongPtrW, IsWindow,
-    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HICON, HWND_MESSAGE, IDC_ARROW, MSG, SHOW_WINDOW_CMD,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+    KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetTimer, SetWindowLongPtrW,
+    ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HICON, HWND_MESSAGE, IDC_ARROW, IDC_CROSS,
+    IDC_HAND, IDC_SIZENS, IDC_SIZEWE, MSG, SHOW_WINDOW_CMD, WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY,
+    WNDCLASSEXW,
 };
+
+/// Plain Win32 constants re-exported for `newborg-win-utils` so the app stays `#![forbid(unsafe_code)]`
+/// and free of direct `windows` crate dependencies.
+pub mod wm {
+    pub use windows::Win32::UI::WindowsAndMessaging::{
+        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CHAR,
+        WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_HOTKEY,
+        WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+        WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER,
+        WM_WTSSESSION_CHANGE, WS_CAPTION, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+        WTS_SESSION_UNLOCK,
+    };
+    pub const NIN_SELECT: u32 = 0x0400;
+    pub const NIN_KEYSELECT: u32 = 0x0401;
+}
+
+pub mod vk {
+    pub const ESCAPE: usize = 0x1B;
+    pub const RETURN: usize = 0x0D;
+    pub const DELETE: usize = 0x2E;
+    pub const BACK: usize = 0x08;
+    pub const LEFT: usize = 0x25;
+    pub const UP: usize = 0x26;
+    pub const RIGHT: usize = 0x27;
+    pub const DOWN: usize = 0x28;
+    pub const KEY_Z: usize = 0x5A;
+    pub const KEY_Y: usize = 0x59;
+    pub const KEY_S: usize = 0x53;
+    pub const KEY_A: usize = 0x41;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorKind {
+    Arrow,
+    Cross,
+    SizeWe,
+    SizeNs,
+    Hand,
+}
+
+pub fn set_cursor(kind: CursorKind) {
+    let id = match kind {
+        CursorKind::Arrow => IDC_ARROW,
+        CursorKind::Cross => IDC_CROSS,
+        CursorKind::SizeWe => IDC_SIZEWE,
+        CursorKind::SizeNs => IDC_SIZENS,
+        CursorKind::Hand => IDC_HAND,
+    };
+    // SAFETY: loading standard system cursor and applying it.
+    unsafe {
+        if let Ok(c) = LoadCursorW(None, id) {
+            let _ = SetCursor(Some(c));
+        }
+    }
+}
+
+pub fn set_capture(h: Hwnd) {
+    // SAFETY: captures mouse input to our own window.
+    let _ = unsafe { SetCapture(h.raw()) };
+}
+
+pub fn release_capture() {
+    // SAFETY: releases mouse capture.
+    let _ = unsafe { ReleaseCapture() };
+}
+
+pub fn set_focus(h: Hwnd) {
+    // SAFETY: focuses our own window.
+    let _ = unsafe { SetFocus(Some(h.raw())) };
+}
+
+pub fn invalidate(h: Hwnd) {
+    // SAFETY: requests a WM_PAINT for our own window.
+    let _ = unsafe { InvalidateRect(Some(h.raw()), None, false) };
+}
 
 /// Receives the messages of one window. Return `Some(result)` when handled, `None` to fall
 /// through to `DefWindowProcW`.

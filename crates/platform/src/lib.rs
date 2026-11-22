@@ -36,6 +36,8 @@ pub mod input;
 #[cfg(windows)]
 pub mod input_sim;
 #[cfg(windows)]
+pub mod ipc;
+#[cfg(windows)]
 pub mod layered;
 #[cfg(windows)]
 pub mod menu;
@@ -57,8 +59,6 @@ pub mod theme;
 pub mod tray;
 #[cfg(windows)]
 pub mod util;
-#[cfg(windows)]
-pub mod webview_host;
 #[cfg(windows)]
 pub mod window;
 #[cfg(windows)]

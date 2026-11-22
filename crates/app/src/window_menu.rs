@@ -1,0 +1,70 @@
+//! Native Window menu anchored at the foreground window's title-bar area.
+
+use crate::screenshot;
+use crate::snap;
+use crate::state::AppState;
+use newborg_core::display::monitor_for_rect;
+use newborg_core::geometry::PixelPoint;
+use newborg_core::placement::{center_in, move_to_work_area};
+use newborg_core::window_menu::{WindowCommand, WindowMenu};
+use newborg_platform::{menu, winpos};
+
+/// Captures the current foreground window before showing the popup menu, displays the native
+/// menu anchored near its caption bar, and executes the chosen command.
+pub fn show_for_foreground(st: &mut AppState) {
+    if !st.settings.value.window_menu.enabled {
+        return;
+    }
+    let target = winpos::foreground_window();
+    if let Some(why) = winpos::unsnappable_reason(target) {
+        log::info!("window menu skipped for {:?}: {why}", target);
+        return;
+    }
+    let Some(vis) = winpos::visible_frame(target) else { return };
+    st.refresh_monitors();
+    let current_idx = monitor_for_rect(&st.monitors, &vis)
+        .and_then(|m| st.monitors.iter().position(|x| x.device == m.device));
+    let zones = current_idx
+        .and_then(|i| st.monitors.get(i).cloned())
+        .and_then(|m| st.ensure_layout_for(&m))
+        .map(|l| l.zones)
+        .unwrap_or_default();
+
+    let topmost = winpos::is_topmost(target);
+    let built = WindowMenu::build(topmost, &st.monitors, current_idx, &zones);
+    let anchor = PixelPoint::new(vis.x + 24, vis.y + 32);
+
+    let Some(cmd_id) = menu::show_popup(st.controller, anchor, &built.items) else { return };
+    let Some(cmd) = built.command(cmd_id).cloned() else { return };
+
+    match cmd {
+        WindowCommand::ToggleTopmost => {
+            let _ = winpos::set_topmost(target, !topmost);
+        }
+        WindowCommand::MoveToMonitor { index } => {
+            if let (Some(from_i), Some(to_m)) = (current_idx, st.monitors.get(index).cloned()) {
+                if let Some(from_m) = st.monitors.get(from_i) {
+                    let next = move_to_work_area(&vis, &from_m.work, &to_m.work);
+                    snap::start_placement(st, target, next);
+                }
+            }
+        }
+        WindowCommand::SnapTo { rect } => {
+            snap::start_placement(st, target, rect);
+        }
+        WindowCommand::ResizePreset { id } => {
+            screenshot::resize_window_to_preset(st, target, &id);
+        }
+        WindowCommand::Center => {
+            if let Some(m) = current_idx.and_then(|i| st.monitors.get(i)) {
+                let next = center_in(&vis, &m.work);
+                snap::start_placement(st, target, next);
+            }
+        }
+        WindowCommand::Capture => {
+            // Brief yield so the popup menu disappears before capturing.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            screenshot::capture_window(st, target);
+        }
+    }
+}

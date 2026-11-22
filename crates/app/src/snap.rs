@@ -1,0 +1,233 @@
+//! Snap drag pipeline: connects WinEvent + listen-only WH_MOUSE_LL (with 60 Hz fallback poll)
+//! to `newborg_core::drag::DragMachine`, `ZoneSelector`, `SnapOverlays`, and verified placement.
+
+use crate::state::{AppState, PendingPlacement};
+use newborg_core::display::monitor_at;
+use newborg_core::drag::{DragInput, DragOutput, ResetReason, SnapTarget, WindowId};
+use newborg_core::geometry::scale_px;
+use newborg_core::health::HealthAction;
+use newborg_core::placement::{PlacementJob, PlacementVerdict};
+use newborg_platform::util::now_ms;
+use newborg_platform::{input, window, winpos, Hwnd};
+
+pub const TIMER_SESSION: usize = 10;
+pub const TIMER_FALLBACK_POLL: usize = 11;
+pub const TIMER_PLACEMENT_VERIFY: usize = 12;
+
+pub fn handle_movesize(st: &mut AppState, start: bool, hwnd: Hwnd) {
+    if !st.settings.value.snap.enabled || st.editor_open || st.region_open {
+        return;
+    }
+    let now = now_ms();
+    let window_id = WindowId(hwnd.as_u64());
+    let input = if start {
+        let reason = winpos::unsnappable_reason(hwnd);
+        if let Some(why) = reason {
+            log::debug!("ignoring move/size start for {:?}: {why}", hwnd);
+        }
+        DragInput::MoveSizeStart { window: window_id, now, snappable: reason.is_none() }
+    } else {
+        DragInput::MoveSizeEnd { window: window_id, now }
+    };
+    let outputs = st.drag.handle(input);
+    apply_outputs(st, outputs);
+
+    // Sample immediately on start so holding Shift before grabbing shows the overlay right away.
+    if start && st.drag.is_tracking() {
+        sample_pointer(st, false);
+    }
+}
+
+pub fn handle_ll_status(st: &mut AppState, installed: bool) {
+    if installed {
+        st.health.ll_installed(now_ms());
+        if st.fallback_poll_active {
+            window::kill_timer(st.controller, TIMER_FALLBACK_POLL);
+            st.fallback_poll_active = false;
+        }
+    } else if st.drag.is_tracking() {
+        log::warn!("WH_MOUSE_LL unavailable; falling back to 60 Hz GetCursorPos polling for this drag");
+        st.fallback_poll_active = true;
+        window::set_timer(st.controller, TIMER_FALLBACK_POLL, 16);
+    }
+}
+
+pub fn handle_pointer_message(st: &mut AppState) {
+    let sample = input::take_pointer_sample();
+    st.health.ll_event(now_ms());
+    let left_down = !sample.saw_button_up && input::left_button_down();
+    process_pointer(st, sample.point, left_down);
+}
+
+pub fn handle_fallback_poll(st: &mut AppState) {
+    if !st.drag.is_tracking() {
+        window::kill_timer(st.controller, TIMER_FALLBACK_POLL);
+        st.fallback_poll_active = false;
+        return;
+    }
+    sample_pointer(st, false);
+}
+
+pub fn handle_session_tick(st: &mut AppState) {
+    let now = now_ms();
+    if st.drag.is_tracking() {
+        if let Some(pt) = input::cursor_pos() {
+            if let Some(HealthAction::ReinstallMouseHook) = st.health.check_mouse_hook(now, pt) {
+                log::warn!("recovery: WH_MOUSE_LL went silent during drag; reinstalling");
+                if let Some(it) = st.input_thread.as_ref() {
+                    let _ = it.begin_pointer_tracking();
+                }
+            }
+        }
+    }
+    let left_down = input::left_button_down();
+    let modifier = input::modifier_down(st.modifier_key());
+    let outputs = st.drag.handle(DragInput::Tick { now, left_down, modifier });
+    apply_outputs(st, outputs);
+    if st.drag.overlay_visible() {
+        if let Some(pt) = input::cursor_pos() {
+            update_selection_and_overlay(st, pt);
+        }
+    }
+}
+
+fn sample_pointer(st: &mut AppState, is_tick: bool) {
+    let Some(pt) = input::cursor_pos() else { return };
+    let left_down = input::left_button_down();
+    if is_tick {
+        let modifier = input::modifier_down(st.modifier_key());
+        let outputs = st.drag.handle(DragInput::Tick { now: now_ms(), left_down, modifier });
+        apply_outputs(st, outputs);
+    } else {
+        process_pointer(st, pt, left_down);
+    }
+}
+
+fn process_pointer(st: &mut AppState, pt: newborg_core::geometry::PixelPoint, left_down: bool) {
+    let modifier = input::modifier_down(st.modifier_key());
+    let outputs = st.drag.handle(DragInput::Pointer { now: now_ms(), left_down, modifier });
+    apply_outputs(st, outputs);
+    if st.drag.overlay_visible() {
+        update_selection_and_overlay(st, pt);
+    }
+}
+
+fn update_selection_and_overlay(st: &mut AppState, pt: newborg_core::geometry::PixelPoint) {
+    let Some(mon) = monitor_at(&st.monitors, pt).cloned() else { return };
+    let Some(layout) = st.ensure_layout_for(&mon) else {
+        st.drag.handle(DragInput::Selection { target: None });
+        st.overlays.hide_all();
+        return;
+    };
+    let band = scale_px(st.settings.value.snap.clamped_band(), mon.scale_percent).max(2);
+    let hyst = scale_px(3, mon.scale_percent).max(1);
+    st.selector.band = band;
+    st.selector.hysteresis = hyst;
+    let local_pt = mon.to_local_point(pt);
+    let sel = st.selector.select(local_pt, &layout.zones);
+    let target = sel.as_ref().map(|s| SnapTarget { rect: mon.to_global(&s.rect) });
+    st.drag.handle(DragInput::Selection { target });
+
+    if st.settings.value.snap.show_overlay {
+        st.overlays.show_for(&mon, &layout.zones, sel.as_ref(), st.accent, st.settings.value.snap.show_zone_numbers);
+    }
+}
+
+pub fn reset(st: &mut AppState, reason: ResetReason) {
+    let outputs = st.drag.handle(DragInput::Reset { reason });
+    apply_outputs(st, outputs);
+    st.selector.reset();
+    st.pending_placement = None;
+    window::kill_timer(st.controller, TIMER_PLACEMENT_VERIFY);
+}
+
+fn apply_outputs(st: &mut AppState, outputs: newborg_core::drag::Outputs) {
+    for out in outputs.iter() {
+        match out {
+            DragOutput::BeginTracking => {
+                st.selector.reset();
+                if let Some(it) = st.input_thread.as_ref() {
+                    let _ = it.begin_pointer_tracking();
+                }
+                window::set_timer(st.controller, TIMER_SESSION, 32);
+            }
+            DragOutput::EndTracking => {
+                if let Some(it) = st.input_thread.as_ref() {
+                    let _ = it.end_pointer_tracking();
+                }
+                st.health.ll_removed();
+                window::kill_timer(st.controller, TIMER_SESSION);
+                if st.fallback_poll_active {
+                    window::kill_timer(st.controller, TIMER_FALLBACK_POLL);
+                    st.fallback_poll_active = false;
+                }
+            }
+            DragOutput::ShowOverlay => {
+                if let Some(pt) = input::cursor_pos() {
+                    update_selection_and_overlay(st, pt);
+                }
+            }
+            DragOutput::HideOverlay => {
+                st.overlays.hide_all();
+                st.selector.reset();
+            }
+            DragOutput::Place { window: wid, target } => {
+                start_placement(st, Hwnd::from_u64(wid.0), target.rect);
+            }
+            DragOutput::Recovered { reason } => {
+                log::warn!("recovery: drag session reset ({reason:?})");
+            }
+        }
+    }
+}
+
+/// Applies placement with DWM border compensation and schedules 50 ms verification retries.
+pub fn start_placement(st: &mut AppState, hwnd: Hwnd, target: newborg_core::geometry::PixelRect) {
+    if let Some(why) = winpos::unsnappable_reason(hwnd) {
+        log::info!("skipping placement of {:?}: {why}", hwnd);
+        st.drag.handle(DragInput::PlacementDone { window: WindowId(hwnd.as_u64()) });
+        return;
+    }
+    if let Err(e) = winpos::place_visible(hwnd, &target) {
+        log::warn!("place_visible failed for {:?}: {e}", hwnd);
+        st.drag.handle(DragInput::PlacementDone { window: WindowId(hwnd.as_u64()) });
+        return;
+    }
+    st.pending_placement = Some(PendingPlacement { hwnd, job: PlacementJob::new(target) });
+    window::set_timer(st.controller, TIMER_PLACEMENT_VERIFY, PlacementJob::VERIFY_DELAY_MS);
+}
+
+pub fn handle_placement_verify(st: &mut AppState) {
+    window::kill_timer(st.controller, TIMER_PLACEMENT_VERIFY);
+    let Some(mut pending) = st.pending_placement.take() else { return };
+    let actual = match winpos::visible_frame(pending.hwnd) {
+        Some(r) => r,
+        None => {
+            st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
+            return;
+        }
+    };
+    match pending.job.verify(&actual) {
+        PlacementVerdict::Done => {
+            st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
+        }
+        PlacementVerdict::Retry => {
+            if let Err(e) = winpos::reapply_visible(pending.hwnd, &pending.job.target) {
+                log::debug!("placement retry failed: {e}");
+                st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
+            } else {
+                st.pending_placement = Some(pending);
+                window::set_timer(st.controller, TIMER_PLACEMENT_VERIFY, PlacementJob::VERIFY_DELAY_MS);
+            }
+        }
+        PlacementVerdict::Clamped => {
+            log::info!(
+                "window {:?} clamped to {} (target {})",
+                pending.hwnd,
+                actual,
+                pending.job.target
+            );
+            st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
+        }
+    }
+}
