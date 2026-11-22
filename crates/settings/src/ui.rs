@@ -269,6 +269,7 @@ impl SettingsApp {
                 "Start at login",
                 startup_desc,
                 ToggleSwitch::new()
+                    .automation_name("Start at login")
                     .is_on(self.model.startup.enabled)
                     .is_enabled(self.model.startup.supported && !self.model.startup.locked)
                     .on_toggled(cx.callback(Msg::ToggleStartup)),
@@ -358,12 +359,16 @@ impl SettingsApp {
             setting_row(
                 "Enable Snap",
                 "Watch window drags and snap when released over a zone with the modifier held.",
-                ToggleSwitch::new().is_on(snap.enabled).on_toggled(cx.callback(Msg::ToggleSnap)),
+                ToggleSwitch::new()
+                    .automation_name("Enable Snap")
+                    .is_on(snap.enabled)
+                    .on_toggled(cx.callback(Msg::ToggleSnap)),
             ),
             setting_row(
                 "Activation modifier",
                 "Hold this key while dragging a window to show snap zones.",
                 ComboBox::new()
+                    .automation_name("Activation modifier")
                     .width(140.0)
                     .items_source(mod_labels)
                     .selected_index(mod_idx)
@@ -372,12 +377,16 @@ impl SettingsApp {
             setting_row(
                 "Show zone overlay",
                 "Display translucent zone rectangles on the monitor under the pointer.",
-                ToggleSwitch::new().is_on(snap.show_overlay).on_toggled(cx.callback(Msg::ToggleOverlay)),
+                ToggleSwitch::new()
+                    .automation_name("Show zone overlay")
+                    .is_on(snap.show_overlay)
+                    .on_toggled(cx.callback(Msg::ToggleOverlay)),
             ),
             setting_row(
                 "Show zone numbers",
                 "Render zone numbers and dimensions on the drag overlay.",
                 ToggleSwitch::new()
+                    .automation_name("Show zone numbers")
                     .is_on(snap.show_zone_numbers)
                     .on_toggled(cx.callback(Msg::ToggleZoneNumbers)),
             ),
@@ -442,6 +451,7 @@ impl SettingsApp {
                             "Shortcut: {combo} (if taken by another app, the conflict is logged safely)"
                         ),
                         ToggleSwitch::new()
+                            .automation_name(action.title())
                             .is_on(enabled)
                             .on_toggled(cx.callback(move |on| Msg::ToggleHotkey(action, on))),
                     ),
@@ -457,7 +467,10 @@ impl SettingsApp {
             setting_row(
                 "Enable Screenshot",
                 "Allow window and region capture via tray menu and hotkeys.",
-                ToggleSwitch::new().is_on(shot.enabled).on_toggled(cx.callback(Msg::ToggleScreenshot)),
+                ToggleSwitch::new()
+                    .automation_name("Enable Screenshot")
+                    .is_on(shot.enabled)
+                    .on_toggled(cx.callback(Msg::ToggleScreenshot)),
             ),
             setting_row(
                 "Save captures to folder",
@@ -471,6 +484,7 @@ impl SettingsApp {
                 StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                     Button::new().on_click(cx.message(Msg::OpenScreenshots)).content("Open folder"),
                     ToggleSwitch::new()
+                        .automation_name("Save captures to folder")
                         .is_on(shot.save_to_pictures)
                         .on_toggled(cx.callback(Msg::ToggleSaveToPictures)),
                 )),
@@ -479,18 +493,23 @@ impl SettingsApp {
                 "Capture after resizing",
                 "Automatically capture a window right after applying a resize preset.",
                 ToggleSwitch::new()
+                    .automation_name("Capture after resizing")
                     .is_on(shot.capture_after_resize)
                     .on_toggled(cx.callback(Msg::ToggleCaptureAfterResize)),
             ),
             setting_row(
                 "Show capture confirmation",
                 "Display a brief non-activating toast with the captured dimensions.",
-                ToggleSwitch::new().is_on(shot.show_confirmation).on_toggled(cx.callback(Msg::ToggleToast)),
+                ToggleSwitch::new()
+                    .automation_name("Show capture confirmation")
+                    .is_on(shot.show_confirmation)
+                    .on_toggled(cx.callback(Msg::ToggleToast)),
             ),
             setting_row(
                 "Default region aspect lock",
                 "Press A or right-click during region capture to cycle aspect locks live.",
                 ComboBox::new()
+                    .automation_name("Default region aspect lock")
                     .width(180.0)
                     .items_source(aspect_labels)
                     .selected_index(aspect_idx)
@@ -510,7 +529,10 @@ impl SettingsApp {
             setting_row(
                 "Enable Window menu",
                 "Open with Ctrl+Alt+Shift+M or from the system tray menu.",
-                ToggleSwitch::new().is_on(enabled).on_toggled(cx.callback(Msg::ToggleWindowMenu)),
+                ToggleSwitch::new()
+                    .automation_name("Enable Window menu")
+                    .is_on(enabled)
+                    .on_toggled(cx.callback(Msg::ToggleWindowMenu)),
             ),
             card(
                 StackPanel::new().spacing(6.0).children((
@@ -588,7 +610,10 @@ impl SettingsApp {
                 setting_row(
                     "Enable Displays presets",
                     "Arrange the Duo screens with one click. Changes revert automatically after 15 seconds unless you click Keep.",
-                    ToggleSwitch::new().is_on(enabled).on_toggled(cx.callback(Msg::ToggleDisplays)),
+                    ToggleSwitch::new()
+                        .automation_name("Enable Displays presets")
+                        .is_on(enabled)
+                        .on_toggled(cx.callback(Msg::ToggleDisplays)),
                 ),
             ),
             KeyedView::new("screens_hdr", section_heading("Detected screens")),
