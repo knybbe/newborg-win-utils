@@ -75,7 +75,7 @@ pub fn enumerate() -> Vec<MonitorInfo> {
             key,
             bounds,
             work,
-            scale_percent: scale,
+            scale_percent: render_scale_override().unwrap_or(scale),
             is_primary: mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
         });
     }
@@ -86,4 +86,14 @@ pub fn enumerate() -> Vec<MonitorInfo> {
 /// The virtual screen (union of all monitors).
 pub fn virtual_screen(monitors: &[MonitorInfo]) -> newborg_core::geometry::PixelRect {
     monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).unwrap_or_default()
+}
+
+/// Test hook: `NEWBORG_RENDER_SCALE=100|125|150|…` renders the native overlays, editor and region
+/// capture UI as if the monitor used that scale, without touching the global Windows display
+/// scale. Display identity keys keep the real scale. Ignored outside 100..=300.
+fn render_scale_override() -> Option<u32> {
+    std::env::var("NEWBORG_RENDER_SCALE")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|v| (100..=300).contains(v))
 }

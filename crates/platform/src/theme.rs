@@ -2,7 +2,9 @@
 
 use crate::util::wide;
 use newborg_core::raster::Color;
+use windows::core::PCSTR;
 use windows::core::PCWSTR;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 
@@ -49,4 +51,41 @@ pub fn accent_color() -> Color {
         }
     }
     Color::ACCENT_FALLBACK
+}
+
+/// Makes this process's Win32 popup menus (tray menu, window menu, editor template menu) follow
+/// light/dark mode. Uses the uxtheme `SetPreferredAppMode` (ordinal 135, Windows 10 1903+) and
+/// `FlushMenuThemes` (ordinal 136) entry points that Explorer and many desktop apps use; they are
+/// undocumented, so every step is optional and failure simply leaves the classic light menus.
+/// Returns true when the preference was applied.
+pub fn apply_menu_theme(dark: bool) -> bool {
+    // PreferredAppMode: 0 Default, 1 AllowDark, 2 ForceDark, 3 ForceLight.
+    type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemes = unsafe extern "system" fn();
+    let name = wide("uxtheme.dll");
+    // SAFETY: loads a System32 DLL by name; the module stays loaded for the process lifetime
+    // (uxtheme is already mapped in every GUI process), so the procedure pointers stay valid.
+    let Ok(module) = (unsafe { LoadLibraryExW(PCWSTR(name.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) })
+    else {
+        return false;
+    };
+    // SAFETY: lookup by ordinal (MAKEINTRESOURCEA); a missing export returns None.
+    let set_mode = unsafe { GetProcAddress(module, PCSTR(135usize as *const u8)) };
+    // SAFETY: as above.
+    let flush = unsafe { GetProcAddress(module, PCSTR(136usize as *const u8)) };
+    let Some(set_mode) = set_mode else { return false };
+    // SAFETY: ordinal 135 has had the `int(int)` SetPreferredAppMode signature since Windows 10
+    // 1903 (build 18362); the package requires 10.0.19041 or later.
+    unsafe {
+        let f: SetPreferredAppMode = std::mem::transmute(set_mode);
+        f(if dark { 2 } else { 3 });
+    }
+    if let Some(flush) = flush {
+        // SAFETY: ordinal 136 is the parameterless FlushMenuThemes since build 18362.
+        unsafe {
+            let f: FlushMenuThemes = std::mem::transmute(flush);
+            f();
+        }
+    }
+    true
 }

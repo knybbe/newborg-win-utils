@@ -330,6 +330,7 @@ fn recover_system_event(st: &mut AppState, reason: ResetReason, label: &str) {
 }
 
 fn refresh_theme_and_tray(st: &mut AppState) {
+    let _ = theme::apply_menu_theme(!theme::is_app_light_theme());
     let light = theme::is_system_light_theme();
     let accent = theme::accent_color();
     if light != st.system_light || accent != st.accent {
@@ -643,6 +644,10 @@ pub fn run_tray_app() -> i32 {
         }
     };
 
+    let menus_dark = !theme::is_app_light_theme();
+    if !theme::apply_menu_theme(menus_dark) {
+        log::info!("dark-aware menus unavailable; using classic menus");
+    }
     {
         let mut st = app.borrow_mut();
         st.controller = ctrl_hwnd;
