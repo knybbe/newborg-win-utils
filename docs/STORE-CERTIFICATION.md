@@ -2,7 +2,14 @@
 
 ## 1. WACK (Windows App Certification Kit) Results
 
-- **Status:** **PENDING** (not yet executed on a signed package on this machine).
+- **Status:** **PENDING — not run yet.** 2026-11-22: the signed bundle `NewborgWinUtils_0.1.0.0_x64_arm64.msixbundle`
+  (test cert `CN=Newborg Dev`, thumbprint `234255E1444B5608118C4A0BFB1F98C50388C5F3`) is built on build-pc, but trusting the
+  test cert machine-wide, installing it and running `appcert.exe` all need administrator rights. The Windows UAC prompt
+  for the cert import was cancelled (nobody confirmed it on build-pc's console), so install + WACK are waiting for one
+  elevated run of `C:\src\wu-test\elevated-install-wack.ps1` on build-pc.
+- **What WACK covers per architecture:** WACK runs on x64 hardware. It validates the bundle and the x64 package
+  fully (install, launch, binary and manifest checks) and the ARM64 package only statically (manifest/package checks);
+  ARM64 binaries are not executed by WACK on an x64 machine.
 - **How to run:**
   1. Create a local dev signing certificate (or use your code-signing certificate):
      `.\scripts\new-test-cert.ps1`
@@ -36,8 +43,8 @@ for local sideloading and WACK testing.)
 
 | Target | Build Verification | Runtime Verification |
 |---|---|---|
-| `x86_64-pc-windows-msvc` (x64) | Full release build (`cargo build --release --target x86_64-pc-windows-msvc`) + MSIX pack & bundle | Unit/vector/fuzz tests (`cargo test --workspace`), `--selftest`, `--selftest-shot`, manual feature walkthrough on Windows 11 x64 |
-| `aarch64-pc-windows-msvc` (ARM64) | Release binaries cross-built on Linux with `cargo xwin build --release --target aarch64-pc-windows-msvc` (clang/lld + xwin MSVC CRT/SDK), resources embedded, PE machine ARM64 (0xAA64); packed into `NewborgWinUtils_0.1.0.0_arm64.msix` and the x64+ARM64 `.msixbundle` with `scripts\build-msix.ps1 -Arm64BinDir` (2026-11-22) | **Built and packaged only, never run.** No ARM64 Windows device was available. WACK results for ARM64 are static only (run from an x64 machine). |
+| `x86_64-pc-windows-msvc` (x64) | Full release build (`cargo build --release --target x86_64-pc-windows-msvc`) + MSIX pack & bundle | 2026-11-22 on build-pc (Windows 11 x64, 2560×1600 @150 %, light + dark, unpackaged release build): `--selftest` real Shift-drag snap PASS (exact 1280×1528 zone), `--selftest-shot` PASS (622×471 exact visible frame), hotkeys for region capture / window menu / layout editor / window capture PASS, settings window all 6 pages light + dark + narrow reviewed. Not yet: MSIX-installed run, StartupTask, 100 %/125 % scaling, second display, Duo presets on real Duo hardware. |
+| `aarch64-pc-windows-msvc` (ARM64) | Release binaries cross-built on Linux with `cargo xwin build --release --target aarch64-pc-windows-msvc` (clang/lld + xwin MSVC CRT/SDK), resources embedded, PE machine ARM64 (0xAA64); packed into `NewborgWinUtils_0.1.0.0_arm64.msix` and the x64+ARM64 `.msixbundle` with `scripts\build-msix.ps1 -Arm64BinDir` (2026-11-22) | **Built and packaged only, never run.** No ARM64 Windows device was available. WACK results for ARM64 are static only (run from an x64 machine). Recommended runtime check: a Windows 11 ARM64 VM on Kim's Apple M1 Max MacBook Pro (UTM and VMware Fusion are installed) — enough for hooks, snapping, editor, screenshots and the settings window; not for Duo hardware presets or representative performance numbers. |
 
 ## 4. Draft "Notes for Certification" (Partner Center Submission Text)
 

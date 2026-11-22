@@ -86,10 +86,16 @@ timeout (`LowLevelHooksTimeout`).
 
 | Criterion | `windows-reactor` 0.100 (separate process, **chosen**) | Custom Win32 + Direct2D | Lazy WebView2 (`wry`) |
 |---|---|---|---|
-| **Idle tray working set** | **Unaffected** — tray never loads WinUI; target < 30 MB (`TBD (measure)`) | Smallest total footprint (`TBD (measure)`) | Unaffected while closed; +80–150 MB across browser processes while open (`TBD (measure)`) |
-| **Settings process memory (open)** | Native WinUI 3 process; exits completely on close (`TBD (measure)`) | ~10–20 MB (`TBD (measure)`) | ~80–150 MB (`TBD (measure)`) |
-| **Settings startup latency** | Fast native WinUI 3 launch (`TBD (measure)`) | Instant (`TBD (measure)`) | ~300–700 ms cold WebView2 spin-up (`TBD (measure)`) |
-| **Windows 11 visual polish** | Native WinUI 3 controls, Mica backdrop, system theme & Fluent cards | High maintenance; custom-drawn controls drift from OS styling | HTML/CSS approximation; non-native scrollbars, focus rings, and fonts |
+| **Idle tray working set** | **Unaffected** — tray never loads WinUI. Measured: **15.1 MB working set, 2.0 MB private, 0 ms CPU over 30 s idle, 2 threads** (also after the settings process closed) | Would add the settings UI code to the tray process (not built) | Unaffected while closed; +80–150 MB across browser processes while open (estimate, not built) |
+| **Settings process memory (open)** | Measured: **132–141 MB working set, 86–87 MB private, 0 ms CPU over 30 s idle, 16 threads** — the whole process exits on close (verified) | ~10–20 MB (estimate, not built) | ~80–150 MB (estimate, not built) |
+| **Startup** | Tray IPC window ready: **348 ms cold (first run after build), 45–46 ms warm**. Settings window visible: **380 ms cold, 110 ms warm** | Instant (estimate) | ~300–700 ms cold WebView2 spin-up (estimate) |
+| **Windows 11 visual polish** | Native WinUI 3 controls, system light/dark theme brushes & Fluent cards (no Mica backdrop yet) | High maintenance; custom-drawn controls drift from OS styling | HTML/CSS approximation; non-native scrollbars, focus rings, and fonts |
 | **Accessibility (UIA / Narrator / High Contrast)** | Built-in WinUI 3 UI Automation, keyboard navigation, and theme brushes | Must hand-implement UIA providers and high-contrast themes | Good ARIA support via Chromium, but inconsistent with native Win32 dialogs |
 | **Dependency weight & licensing** | Pure Rust (`windows-reactor` + `windows-*` 0.100, MIT/Apache-2.0) + MSIX `Microsoft.WindowsAppRuntime.2` framework dependency (Store-installed automatically) | Zero extra runtime dependencies | Requires Edge WebView2 Runtime + `wry` / `tao` / COM loader crates |
 | **Failure isolation** | Missing runtime shows a plain MessageBox and exits 0; tray keeps running | In-process unless split | In-process host + external WebView2 child processes |
+
+Measurement setup (2026-11-22, Helsinki): build-pc, Windows 11 x64, one 2560×1600 display at 150 %, unpackaged release build
+`e5d70ed`, PowerShell `Get-Process` working set / private bytes, CPU = TotalProcessorTime delta over 30 s idle,
+startup = `Start-Process` until the tray's message-only IPC window exists / the settings main window has a title.
+Decision: keep windows-reactor in a separate process. The tray stays well under the 30 MB idle target; the 130–140 MB
+settings cost is paid only while the window is open and is fully returned on close.
