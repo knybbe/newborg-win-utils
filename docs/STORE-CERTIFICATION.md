@@ -2,11 +2,27 @@
 
 ## 1. WACK (Windows App Certification Kit) Results
 
-- **Status:** **PENDING — not run yet.** 2026-11-22: the signed bundle `NewborgWinUtils_0.1.0.0_x64_arm64.msixbundle`
-  (test cert `CN=Newborg Dev`, thumbprint `234255E1444B5608118C4A0BFB1F98C50388C5F3`) is built on build-pc, but trusting the
-  test cert machine-wide, installing it and running `appcert.exe` all need administrator rights. The Windows UAC prompt
-  for the cert import was cancelled (nobody confirmed it on build-pc's console), so install + WACK are waiting for one
-  elevated run of `C:\src\wu-test\elevated-install-wack.ps1` on build-pc.
+- **Status:** **PASS (overall)** — WACK run 2026-11-22 17:33–17:34 (Helsinki) on build-pc (Windows 11 x64 10.0.26100,
+  toolset x64), elevated once with Kim's UAC approval, against `NewborgWinUtils_0.1.0.0_x64_arm64.msixbundle` built from
+  `8df9413` (x64 native on build-pc, ARM64 cross-built with cargo-xwin) and signed with test cert `CN=Newborg Dev`, thumbprint
+  `234255E1444B5608118C4A0BFB1F98C50388C5F3` (bundle SHA-256 `E5A1D1AF…C9E7AD6F`). App type detected: Centennial (desktop
+  bridge); WACK ran its static/package tests "without application deployment".
+
+  | Test | Result | Optional |
+  |---|---|---|
+  | App manifest, Enterprise features, Resource packages, Banned file analyzer, Private code signing, Branding, Special use capabilities, ExclusiveTo attribute, Type location, Type name case-sensitivity, Type name correctness, Properties, DPIAwarenessValidation | PASS | no |
+  | Install signed driver and executable files, User account control run level, Application count, File association verbs, Registry checks, App resources, Debug configuration, General metadata correctness, Archive files usage, Platform appropriate files | PASS | yes |
+  | **Blocked executables** | **FAIL** (does not fail the overall result) | yes |
+
+  **Blocked executables — reasons and fix:**
+  1. `newborg-win-utils.exe` contains the string `cmd.exe` / `\cmd.exe`. Source: Rust `std::process::Command`, whose
+     Windows implementation links its batch-file path (`cmd.exe /e:ON /v:OFF /d /c`). We never run cmd.exe.
+     **Fixed in `c455c68`:** the settings window is now started with a direct `CreateProcessW` of the packaged
+     `newborg-settings.exe`; `strings` on the new x64 and ARM64 binaries finds no `cmd.exe`. Needs a WACK re-run to confirm.
+  2. "Launch Process" API references: `kernel32!CreateProcessW` (tray → our own `newborg-settings.exe`) and
+     `shell32!ShellExecuteW` (tray + settings → open the screenshots/logs folder in Explorer). These are intended,
+     user-initiated and only target our own executable or a folder; they stay. Explained in the certification notes below.
+  Report: `artifacts\wack-report.xml` / `artifacts\wack-summary.md` on build-pc.
 - **What WACK covers per architecture:** WACK runs on x64 hardware. It validates the bundle and the x64 package
   fully (install, launch, binary and manifest checks) and the ARM64 package only statically (manifest/package checks);
   ARM64 binaries are not executed by WACK on an x64 machine.
@@ -43,7 +59,7 @@ for local sideloading and WACK testing.)
 
 | Target | Build Verification | Runtime Verification |
 |---|---|---|
-| `x86_64-pc-windows-msvc` (x64) | Full release build (`cargo build --release --target x86_64-pc-windows-msvc`) + MSIX pack & bundle | 2026-11-22 on build-pc (Windows 11 x64, 2560×1600 @150 %, light + dark, unpackaged release build): `--selftest` real Shift-drag snap PASS (exact 1280×1528 zone), `--selftest-shot` PASS (622×471 exact visible frame), hotkeys for region capture / window menu / layout editor / window capture PASS, settings window all 6 pages light + dark + narrow reviewed; tray and window menus follow light/dark; Mica backdrop active; native overlays/editor at simulated 100 %/125 % (`NEWBORG_RENDER_SCALE`). Not yet: MSIX-installed run, StartupTask, settings window on a real 100 %/125 % display, second display, Duo presets on real Duo hardware. |
+| `x86_64-pc-windows-msvc` (x64) | Full release build (`cargo build --release --target x86_64-pc-windows-msvc`) + MSIX pack & bundle | 2026-11-22 on build-pc (Windows 11 x64, 2560×1600 @150 %, light + dark, unpackaged release build): `--selftest` real Shift-drag snap PASS (exact 1280×1528 zone), `--selftest-shot` PASS (622×471 exact visible frame), hotkeys for region capture / window menu / layout editor / window capture PASS, settings window all 6 pages light + dark + narrow reviewed; tray and window menus follow light/dark; Mica backdrop active; native overlays/editor at simulated 100 %/125 % (`NEWBORG_RENDER_SCALE`). **MSIX-installed run (2026-11-22 17:40):** bundle installed for the user, launched via Start (`shell:AppsFolder\\KimNyberg.NewborgWinUtils_f9r4a7379bfve!App`) from `C:\\Program Files\\WindowsApps\\…`, tray controller ready 390 ms after activation, tray menu and settings (opened from the tray; shows "Packaged (MSIX)") work; Start at login toggle enabled → StartupTask registry state 2 (enabled), toggled off → 0; installed tray idle 17.2 MB working set / 2.5 MB private / 16 ms CPU in 30 s; `--selftest-shot` PASS from the installed binary. `--selftest` Shift-drag FAILED at 17:4x for both the installed and the unpackaged build (test window never moved) while Kim was actively using the desktop with an elevated Task Manager open; it passed at 11:2x with the same snap code, so this is believed environmental — needs a manual Shift-drag check. Not yet: login after reboot with StartupTask on, settings window on a real 100 %/125 % display, second display, Duo presets on real Duo hardware. |
 | `aarch64-pc-windows-msvc` (ARM64) | Release binaries cross-built on Linux with `cargo xwin build --release --target aarch64-pc-windows-msvc` (clang/lld + xwin MSVC CRT/SDK), resources embedded, PE machine ARM64 (0xAA64); packed into `NewborgWinUtils_0.1.0.0_arm64.msix` and the x64+ARM64 `.msixbundle` with `scripts\build-msix.ps1 -Arm64BinDir` (2026-11-22) | **Built and packaged only, never run.** No ARM64 Windows device was available. WACK results for ARM64 are static only (run from an x64 machine). Recommended runtime check: a Windows 11 ARM64 VM on Kim's Apple M1 Max MacBook Pro (UTM and VMware Fusion are installed) — enough for hooks, snapping, editor, screenshots and the settings window; not for Duo hardware presets or representative performance numbers. |
 
 ## 4. Draft "Notes for Certification" (Partner Center Submission Text)
@@ -77,6 +93,9 @@ for local sideloading and WACK testing.)
 > - A listen-only `WH_MOUSE_LL` hook is installed **only** while a window drag is in progress and
 >   removed immediately when the drag ends; it always forwards events unmodified (`CallNextHookEx`)
 >   and never blocks or records input.
+> - `CreateProcessW` is used only to open the app's own settings window (`newborg-settings.exe` in the package) and
+>   `ShellExecuteW` only to open the screenshots or logs folder in File Explorer when the user asks; the app never
+>   runs shells, scripts or other executables.
 > - `RegisterHotKey` registers four opt-in shortcuts (`Ctrl+Alt+Shift+W/R/M/E`). If any shortcut is
 >   already owned by another app, the app logs it gracefully without error.
 > - The `StartupTask` extension is **disabled by default**; start-at-login is strictly opt-in from
