@@ -462,8 +462,11 @@ impl SettingsApp {
             setting_row(
                 "Save captures to folder",
                 &format!(
-                    "In addition to the clipboard, write PNG files to {}",
-                    paths::screenshots_dir().display()
+                    "Also save each capture as a PNG in {}",
+                    paths::screenshots_dir()
+                        .file_name()
+                        .map(|n| format!("Pictures\\{}", n.to_string_lossy()))
+                        .unwrap_or_else(|| paths::screenshots_dir().display().to_string())
                 ),
                 StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                     Button::new().on_click(cx.message(Msg::OpenScreenshots)).content("Open folder"),
@@ -488,7 +491,7 @@ impl SettingsApp {
                 "Default region aspect lock",
                 "Press A or right-click during region capture to cycle aspect locks live.",
                 ComboBox::new()
-                    .width(220.0)
+                    .width(180.0)
                     .items_source(aspect_labels)
                     .selected_index(aspect_idx)
                     .on_selection_changed(cx.callback(Msg::SetRegionAspect)),
@@ -512,13 +515,22 @@ impl SettingsApp {
             card(
                 StackPanel::new().spacing(6.0).children((
                     TextBlock::new().text("Available actions").font_weight(FontWeight::SEMI_BOLD),
-                    TextBlock::new().text("• Always on top (toggle with checkmark)"),
-                    TextBlock::new().text("• Move to display (scales proportionally to target work area)"),
-                    TextBlock::new().text("• Snap to zone (single zones and adjacent combined halves)"),
                     TextBlock::new()
-                        .text("• Resize to standard presets (720p, 1080p, 1440p, 4K, 1:1, 4:3, 16:10)"),
-                    TextBlock::new().text("• Center on current display"),
-                    TextBlock::new().text("• Capture this window (tight visible frame, no shadow)"),
+                        .text("• Always on top (toggle with checkmark)")
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("• Move to display (scales proportionally to target work area)")
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("• Snap to zone (single zones and adjacent combined halves)")
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("• Resize to standard presets (720p, 1080p, 1440p, 4K, 1:1, 4:3, 16:10)")
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new().text("• Center on current display").text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("• Capture this window (tight visible frame, no shadow)")
+                        .text_wrapping(TextWrapping::Wrap),
                 )),
             ),
         ))
@@ -534,7 +546,7 @@ impl SettingsApp {
                 let role = if m.is_primary { "Primary" } else { "Secondary" };
                 KeyedView::new(
                     m.device.clone(),
-                    TextBlock::new().text(format!(
+                    TextBlock::new().text_wrapping(TextWrapping::Wrap).text(format!(
                         "• {} [{}] — {} at ({}, {})",
                         m.name,
                         role,
@@ -575,7 +587,7 @@ impl SettingsApp {
                 "enable",
                 setting_row(
                     "Enable Displays presets",
-                    "Apply multi-screen arrangements via SetDisplayConfig without saving until you click Keep.",
+                    "Arrange the Duo screens with one click. Changes revert automatically after 15 seconds unless you click Keep.",
                     ToggleSwitch::new().is_on(enabled).on_toggled(cx.callback(Msg::ToggleDisplays)),
                 ),
             ),
@@ -635,7 +647,7 @@ impl SettingsApp {
                         .font_weight(FontWeight::SEMI_BOLD),
                     TextBlock::new().text("Copyright (c) 2026 Kim Nyberg · MIT License"),
                     TextBlock::new()
-                        .text("Built with pure safe Rust core, thin Win32/WinRT platform wrappers, and WinUI 3 via windows-reactor.")
+                        .text("Snap windows into exact zones, take pixel-perfect screenshots and arrange your displays. Small, fast and private.")
                         .text_wrapping(TextWrapping::Wrap),
                 )),
             ),
@@ -704,7 +716,10 @@ fn setting_row(title: &str, description: &str, control: impl Into<View>) -> View
                 .grid_column(0)
                 .vertical_alignment(VerticalAlignment::Center)
                 .children((
-                    TextBlock::new().text(title).font_weight(FontWeight::SEMI_BOLD),
+                    TextBlock::new()
+                        .text(title)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new().text(description).font_size(12.0).text_wrapping(TextWrapping::Wrap),
                 )),
             Border::new()
