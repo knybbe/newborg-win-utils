@@ -9,7 +9,8 @@ use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, CreateProcessW, GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
 };
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -177,9 +178,42 @@ pub fn launch_settings_exe() -> Result<(), String> {
     if !exe.exists() {
         return Err(format!("settings executable not found at {}", exe.display()));
     }
-    std::process::Command::new(&exe)
-        .spawn()
-        .map_err(|e| format!("failed to launch {}: {e}", exe.display()))?;
+    spawn_exe(&exe).map_err(|e| format!("failed to launch {}: {e}", exe.display()))
+}
+
+/// Starts an executable directly with `CreateProcessW` (no arguments, no shell). Used instead of
+/// `std::process::Command`, whose Windows implementation links its batch-file path and embeds a
+/// `cmd.exe` string that the WACK "Blocked executables" test flags.
+fn spawn_exe(exe: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    let app: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    // Command line must be writable and starts with the quoted program path.
+    let mut cmdline: Vec<u16> =
+        format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
+    let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut pi = PROCESS_INFORMATION::default();
+    // SAFETY: NUL-terminated application path and writable NUL-terminated command line that
+    // outlive the call; valid STARTUPINFOW/PROCESS_INFORMATION pointers; no handle inheritance.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(app.as_ptr()),
+            Some(windows::core::PWSTR(cmdline.as_mut_ptr())),
+            None,
+            None,
+            false,
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        )
+    }
+    .map_err(|e| e.to_string())?;
+    // SAFETY: closing the process/thread handles CreateProcessW returned; the child keeps running.
+    unsafe {
+        let _ = CloseHandle(pi.hThread);
+        let _ = CloseHandle(pi.hProcess);
+    }
     Ok(())
 }
 
