@@ -41,6 +41,16 @@ fn is_caps_entry(entry: u32) -> bool {
     entry_physical_key(entry) == CAPS_LOCK_SCANCODE
 }
 
+/// Left Ctrl scancode.
+pub const LEFT_CTRL_SCANCODE: u16 = 0x001D;
+/// Right Ctrl scancode (extended).
+pub const RIGHT_CTRL_SCANCODE: u16 = 0xE01D;
+
+/// Caps Lock → Left or Right Ctrl, whoever wrote it (Kim's .reg, another tool, or Newborg).
+pub fn is_caps_to_ctrl(entry: u32) -> bool {
+    is_caps_entry(entry) && matches!(entry_produced(entry), LEFT_CTRL_SCANCODE | RIGHT_CTRL_SCANCODE)
+}
+
 /// Why a `Scancode Map` value was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScancodeMapError {
@@ -144,13 +154,14 @@ pub fn serialize_scancode_map(entries: &[u32]) -> Option<Vec<u8>> {
 pub enum Caps2CtrlState {
     Off,
     On,
-    /// Caps Lock is remapped to something other than Left Ctrl (the full entry).
+    /// Caps Lock is remapped to something other than Ctrl (the full entry).
     CapsMappedElsewhere(u32),
 }
 
-/// On iff one entry is exactly [`CAPS2CTRL_ENTRY`].
+/// On when any entry maps Caps Lock to Left Ctrl (0x001D) or Right Ctrl (0xE01D), even if Newborg
+/// did not write it (e.g. Kim's own caps2ctrl.reg).
 pub fn caps2ctrl_state(entries: &[u32]) -> Caps2CtrlState {
-    if entries.contains(&CAPS2CTRL_ENTRY) {
+    if entries.iter().any(|&e| is_caps_to_ctrl(e)) {
         return Caps2CtrlState::On;
     }
     match entries.iter().copied().find(|&e| is_caps_entry(e)) {
@@ -192,29 +203,31 @@ fn unchanged(current: Option<&[u8]>) -> Plan {
 pub fn enable_caps2ctrl(current: Option<&[u8]>) -> Result<Plan, ScancodeMapError> {
     let entries = current_entries(current)?;
     let caps: Vec<u32> = entries.iter().copied().filter(|&e| is_caps_entry(e)).collect();
-    if caps == [CAPS2CTRL_ENTRY] {
+    if caps.len() == 1 && is_caps_to_ctrl(caps[0]) {
+        // Already Caps → Ctrl (Left or Right), from us or anyone else: leave it exactly as it is.
         return Ok(unchanged(current));
     }
-    let replaced_caps_entry = caps.iter().copied().find(|&e| e != CAPS2CTRL_ENTRY);
+    let replaced_caps_entry = caps.iter().copied().find(|&e| !is_caps_to_ctrl(e));
     let mut next: Vec<u32> = entries.into_iter().filter(|&e| !is_caps_entry(e)).collect();
     next.push(CAPS2CTRL_ENTRY);
     Ok(Plan { new_value: serialize_scancode_map(&next), changed: true, replaced_caps_entry })
 }
 
-/// Plan for turning Caps2Ctrl off: every copy of our entry is removed. If `previous_caps` (the
-/// mapping enabling replaced) is a Caps Lock mapping other than ours, and no other Caps Lock entry
-/// remains, it is put back. No entries left means the value is deleted. When our entry is not
-/// present nothing changes. A malformed current value is refused.
+/// Plan for turning Caps2Ctrl off: every Caps Lock → Ctrl entry (Left or Right, whoever wrote it)
+/// is removed; every other entry keeps its bytes and order. If `previous_caps` (the mapping enabling
+/// replaced) is a non-Ctrl Caps Lock mapping and no other Caps Lock entry remains, it is put back.
+/// No entries left means the value is deleted. With no Caps → Ctrl entry nothing changes. A
+/// malformed current value is refused.
 pub fn disable_caps2ctrl(
     current: Option<&[u8]>,
     previous_caps: Option<u32>,
 ) -> Result<Plan, ScancodeMapError> {
     let entries = current_entries(current)?;
-    if !entries.contains(&CAPS2CTRL_ENTRY) {
+    if !entries.iter().any(|&e| is_caps_to_ctrl(e)) {
         return Ok(unchanged(current));
     }
-    let mut next: Vec<u32> = entries.into_iter().filter(|&e| e != CAPS2CTRL_ENTRY).collect();
-    if let Some(prev) = previous_caps.filter(|&p| is_caps_entry(p) && p != CAPS2CTRL_ENTRY) {
+    let mut next: Vec<u32> = entries.into_iter().filter(|&e| !is_caps_to_ctrl(e)).collect();
+    if let Some(prev) = previous_caps.filter(|&p| is_caps_entry(p) && !is_caps_to_ctrl(p)) {
         if !next.iter().any(|&e| is_caps_entry(e)) {
             next.push(prev);
         }
@@ -698,5 +711,79 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&backup_json("x", None)).unwrap();
         assert_eq!(v["existed"], false);
         assert_eq!(v["hex"], "");
+    }
+
+    /// Kim's caps2ctrl_ctrl2win.reg exactly: count 3, Caps → LCtrl then LCtrl → LWin.
+    const KIM_CTRL2WIN: [u8; 24] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0, 0, 0, 0x1d, 0x00, 0x3a, 0x00, 0x5b, 0xe0, 0x1d, 0x00, 0, 0, 0, 0,
+    ];
+    /// Caps Lock → Right Ctrl (`1d e0 3a 00`).
+    const CAPS_TO_RCTRL: u32 = 0x003A_E01D;
+
+    #[test]
+    fn state_none_mapped_is_off() {
+        assert_eq!(caps2ctrl_state_of(None).unwrap(), Caps2CtrlState::Off);
+        assert_eq!(caps2ctrl_state_of(Some(&lwin_only())).unwrap(), Caps2CtrlState::Off);
+        assert_eq!(caps2ctrl_state(&[]), Caps2CtrlState::Off);
+    }
+
+    #[test]
+    fn kim_exact_reg_bytes_read_as_on_and_off_deletes_the_value() {
+        assert_eq!(caps2ctrl_state_of(Some(&KIM_CAPS)).unwrap(), Caps2CtrlState::On);
+        // Turning on again writes nothing.
+        let on = enable_caps2ctrl(Some(&KIM_CAPS)).unwrap();
+        assert!(!on.changed);
+        assert_eq!(on.new_value.as_deref(), Some(&KIM_CAPS[..]));
+        // Off: only the Caps entry existed, so the value is deleted.
+        let off = disable_caps2ctrl(Some(&KIM_CAPS), None).unwrap();
+        assert!(off.changed);
+        assert_eq!(off.new_value, None);
+    }
+
+    #[test]
+    fn kim_ctrl2win_variant_reads_on_and_off_keeps_lctrl_to_lwin_byte_for_byte() {
+        assert_eq!(caps2ctrl_state_of(Some(&KIM_CTRL2WIN)).unwrap(), Caps2CtrlState::On);
+        assert!(!enable_caps2ctrl(Some(&KIM_CTRL2WIN)).unwrap().changed);
+        let off = disable_caps2ctrl(Some(&KIM_CTRL2WIN), None).unwrap();
+        assert!(off.changed);
+        let bytes = off.new_value.unwrap();
+        assert_eq!(bytes, lwin_only());
+        assert_eq!(&bytes[12..16], &KIM_CTRL2WIN[16..20], "LCtrl → LWin entry bytes unchanged");
+        assert_eq!(caps2ctrl_state_of(Some(&bytes)).unwrap(), Caps2CtrlState::Off);
+    }
+
+    #[test]
+    fn right_ctrl_counts_as_on_and_is_left_alone_by_enable() {
+        let cur = map(&[LCTRL_TO_LWIN, CAPS_TO_RCTRL]);
+        assert_eq!(caps2ctrl_state_of(Some(&cur)).unwrap(), Caps2CtrlState::On);
+        let on = enable_caps2ctrl(Some(&cur)).unwrap();
+        assert!(!on.changed);
+        assert_eq!(on.new_value, Some(cur.clone()));
+        let off = disable_caps2ctrl(Some(&cur), None).unwrap();
+        assert_eq!(off.new_value, Some(map(&[LCTRL_TO_LWIN])));
+    }
+
+    #[test]
+    fn off_removes_every_caps_to_ctrl_entry_left_and_right() {
+        let cur = map(&[CAPS_TO_RCTRL, LCTRL_TO_LWIN, CAPS2CTRL_ENTRY]);
+        assert_eq!(caps2ctrl_state_of(Some(&cur)).unwrap(), Caps2CtrlState::On);
+        let off = disable_caps2ctrl(Some(&cur), None).unwrap();
+        assert_eq!(off.new_value, Some(map(&[LCTRL_TO_LWIN])));
+        // Enabling over two caps entries collapses them to ours.
+        let on = enable_caps2ctrl(Some(&cur)).unwrap();
+        assert_eq!(on.new_value, Some(map(&[LCTRL_TO_LWIN, CAPS2CTRL_ENTRY])));
+        assert_eq!(on.replaced_caps_entry, None, "a Ctrl mapping is not remembered as a previous mapping");
+    }
+
+    #[test]
+    fn caps_to_other_key_is_not_on_and_right_ctrl_is_never_restored_as_previous() {
+        assert_eq!(
+            caps2ctrl_state(&[CAPS_TO_ESC]),
+            Caps2CtrlState::CapsMappedElsewhere(CAPS_TO_ESC)
+        );
+        let off = disable_caps2ctrl(Some(&KIM_CAPS), Some(CAPS_TO_RCTRL)).unwrap();
+        assert_eq!(off.new_value, None);
+        let off = disable_caps2ctrl(Some(&KIM_CAPS), Some(CAPS_TO_ESC)).unwrap();
+        assert_eq!(off.new_value, Some(map(&[CAPS_TO_ESC])));
     }
 }
