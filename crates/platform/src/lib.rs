@@ -40,6 +40,8 @@ pub mod input_sim;
 #[cfg(windows)]
 pub mod ipc;
 #[cfg(windows)]
+pub mod keyboard;
+#[cfg(windows)]
 pub mod layered;
 #[cfg(windows)]
 pub mod menu;

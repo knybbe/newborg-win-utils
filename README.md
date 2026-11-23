@@ -22,6 +22,12 @@ A crash-resistant, native Rust desktop utility for Windows 10/11 (Windows port o
 - **Displays (Zenbook Duo presets):** Left, Right, Tent, and Top Strip arrangements applied via
   `SetDisplayConfig` with a 15-second Keep/Revert confirmation that reverts automatically if not
   confirmed.
+- **Caps2Ctrl (opt-in, off by default):** Settings → General → Keyboard can make Caps Lock act as
+  Left Ctrl through Windows' own `Scancode Map` registry value. Other key mappings in that value
+  are kept byte-for-byte; a Caps Lock mapping it replaces is brought back when you turn it off. Each
+  change asks for administrator permission once (a short-lived `newborg-win-utils.exe --caps2ctrl`
+  helper; the app itself never runs elevated), writes a backup to
+  `%LOCALAPPDATA%\NewborgWinUtils\backups\` first, and takes effect after you sign out or restart.
 - **Native Fluent Settings:** Separate `newborg-settings.exe` WinUI 3 process (`windows-reactor`
   0.100) launched on demand from the tray so idle tray memory stays minimal and settings UI faults
   cannot interrupt snapping.
@@ -77,7 +83,7 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
 
 ```powershell
 .\scripts\build-msix.ps1 `
-  -Version "0.1.2.0" `
+  -Version "0.1.3.0" `
   -IdentityName "YourPublisher.NewborgWinUtils" `
   -Publisher "CN=YOUR-PARTNER-CENTER-PUBLISHER-GUID" `
   -PublisherDisplayName "Your Publisher Display Name"
@@ -89,6 +95,18 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
 # Runs --selftest (real SendInput Shift-drag snap test) and --selftest-shot (window capture + PNG check)
 .\scripts\test-snap.ps1
 ```
+
+## Caps2Ctrl helper (manual test without UAC or HKLM)
+
+```powershell
+# Point the helper and Settings at a throw-away HKCU key; the helper is then launched without "runas".
+$env:NEWBORG_CAPS2CTRL_TEST_KEY = "HKCU\Software\NewborgWinUtilsTest\Keyboard Layout"
+.\newborg-win-utils.exe --caps2ctrl on ; $LASTEXITCODE   # 0 ok/no-op, 1 other, 2 malformed (refused),
+.\newborg-win-utils.exe --caps2ctrl off; $LASTEXITCODE   # 3 access denied, 4 verify failed
+.\newborg-settings.exe                                   # same variable: toggle without UAC
+```
+
+Any value of `NEWBORG_CAPS2CTRL_TEST_KEY` that does not start with `HKCU\` is ignored (and logged).
 
 ## Documentation
 

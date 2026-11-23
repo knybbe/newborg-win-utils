@@ -158,6 +158,14 @@ pub fn single_instance_settings() -> InstanceCheck {
     }
 }
 
+/// The open settings window, if any (found by title).
+pub fn find_settings_window() -> Option<Hwnd> {
+    let title = wide(SETTINGS_WINDOW_TITLE);
+    // SAFETY: NUL-terminated window title.
+    let w = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) }.ok()?;
+    (!w.0.is_null()).then(|| Hwnd::from_raw(w))
+}
+
 /// Launches `newborg-settings.exe` from the same directory as the running tray executable.
 pub fn launch_settings_exe() -> Result<(), String> {
     // If settings is already open, just bring it to front without spawning a process.

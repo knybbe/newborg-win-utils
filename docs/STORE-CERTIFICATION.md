@@ -22,6 +22,14 @@
   2. "Launch Process" API references: `kernel32!CreateProcessW` (tray → our own `newborg-settings.exe`) and
      `shell32!ShellExecuteW` (tray + settings → open the screenshots/logs folder in Explorer). These are intended,
      user-initiated and only target our own executable or a folder; they stay. Explained in the certification notes below.
+     **0.1.3.0 adds `shell32!ShellExecuteExW`** with verb `runas`: Settings → General → Caps2Ctrl starts our own
+     `newborg-win-utils.exe --caps2ctrl on|off` elevated, once per toggle, only when the user flips that opt-in switch
+     (default off). Expect it in the same "Launch Process" list on the next WACK run. `allowElevation` is deliberately
+     **not** declared (restricted capability, Store review risk). **Not yet verified:** that `runas` of the in-package
+     exe elevates and writes HKLM from the installed MSIX. As of 2026-11-23 the feature is compile-checked
+     (`cargo xwin`) and its core logic unit-tested on Linux only; nothing has run on Windows yet. Test order on build-pc:
+     unpackaged build with `NEWBORG_CAPS2CTRL_TEST_KEY` (no UAC), then unpackaged against HKLM, then the installed
+     package (see ARCHITECTURE.md → Caps2Ctrl).
   Report: `artifacts\wack-report.xml` / `artifacts\wack-summary.md` on build-pc.
 - **0.1.1.0 re-run (2026-11-22, pending):** `NewborgWinUtils_0.1.1.0_x64_arm64.msixbundle` built from `a26fb94` (x64 on
   build-pc, ARM64 cross-built with cargo-xwin on the build box), signed with the same test cert (bundle SHA-256
@@ -55,7 +63,7 @@ When building the submission bundle, pass your Microsoft Partner Center values t
 
 ```powershell
 .\scripts\build-msix.ps1 `
-  -Version "0.1.2.0" `
+  -Version "0.1.3.0" `
   -IdentityName "<PartnerCenter.PackageIdentityName>" `
   -Publisher "<CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX>" `
   -PublisherDisplayName "<Your Partner Center Publisher Display Name>"
@@ -102,9 +110,15 @@ for local sideloading and WACK testing.)
 > - A listen-only `WH_MOUSE_LL` hook is installed **only** while a window drag is in progress and
 >   removed immediately when the drag ends; it always forwards events unmodified (`CallNextHookEx`)
 >   and never blocks or records input.
-> - `CreateProcessW` is used only to open the app's own settings window (`newborg-settings.exe` in the package) and
->   `ShellExecuteW` only to open the screenshots or logs folder in File Explorer when the user asks; the app never
->   runs shells, scripts or other executables.
+> - `CreateProcessW` is used only to open the app's own settings window (`newborg-settings.exe` in the package),
+>   `ShellExecuteW` only to open the screenshots or logs folder in File Explorer when the user asks, and
+>   `ShellExecuteExW` with the `runas` verb only for the opt-in **Caps2Ctrl** keyboard option (Settings -> General ->
+>   Keyboard, off by default): each time the user flips that switch, the app starts its own packaged
+>   `newborg-win-utils.exe --caps2ctrl on|off` once, Windows shows the standard UAC prompt, and that short-lived
+>   process (no window) updates the Windows `Scancode Map` keyboard setting
+>   (`HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout`) and exits. Declining the prompt changes nothing and
+>   is never retried; the main app never runs elevated and the package does not declare `allowElevation`. The app
+>   never runs shells, scripts or other executables.
 > - `RegisterHotKey` registers four opt-in shortcuts (`Ctrl+Alt+Shift+W/R/M/E`). If any shortcut is
 >   already owned by another app, the app logs it gracefully without error.
 > - The `StartupTask` extension is **disabled by default**; start-at-login is strictly opt-in from
@@ -130,4 +144,7 @@ for local sideloading and WACK testing.)
 >    **Window menu**). Toggle **Always on top**, try **Center on display**, or pick a **Resize** preset.
 > 7. **Displays:** In Settings -> **Displays**, verify connected monitors are listed. If fewer than
 >    2 extra displays are connected, verify Duo presets are cleanly disabled with an explanation.
-> 8. **Quit:** Click the tray icon -> **Quit** and verify the tray icon disappears and the process exits.
+> 8. **Caps2Ctrl (optional):** In Settings -> **General** -> **Keyboard**, turn **Caps2Ctrl** on, approve the UAC
+>    prompt, and confirm the "Sign out or restart Windows to finish turning Caps2Ctrl on." message (the change
+>    applies after sign-out). Turn it off again the same way. Declining the prompt shows "Nothing changed".
+> 9. **Quit:** Click the tray icon -> **Quit** and verify the tray icon disappears and the process exits.

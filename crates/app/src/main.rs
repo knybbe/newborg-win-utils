@@ -1,6 +1,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod caps2ctrl;
+#[cfg(windows)]
 mod controller;
 #[cfg(windows)]
 mod displays;
@@ -30,6 +32,16 @@ fn main() {
 
     ensure_per_monitor_v2();
     logging::init();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Elevated Caps2Ctrl helper (launched by Settings with "runas"): registry only, no COM,
+    // no window, no single-instance check.
+    match newborg_core::keymap::HelperRequest::parse(&args) {
+        Ok(None) => {}
+        Ok(Some(req)) => std::process::exit(caps2ctrl::run(Ok(req))),
+        Err(e) => std::process::exit(caps2ctrl::run(Err(e))),
+    }
+
     let _com = match ComGuard::init_sta() {
         Ok(g) => Some(g),
         Err(e) => {
@@ -38,7 +50,6 @@ fn main() {
         }
     };
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(pos) = args.iter().position(|a| a == "--selftest") {
         let out = args
             .get(pos + 1)

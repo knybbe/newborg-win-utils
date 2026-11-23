@@ -109,6 +109,15 @@ impl Default for DisplaysSettings {
     }
 }
 
+/// Keyboard options. Caps2Ctrl itself lives in the Windows registry (the source of truth); only
+/// the Caps Lock mapping it replaced is remembered here so turning it off can bring it back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct KeyboardSettings {
+    /// `Scancode Map` entry (physical key Caps Lock) that turning Caps2Ctrl on replaced.
+    pub caps2ctrl_previous_caps: Option<u32>,
+}
+
 /// Saved settings-window placement (physical pixels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowPlacement {
@@ -126,6 +135,7 @@ pub struct AppSettings {
     pub screenshot: ScreenshotSettings,
     pub window_menu: WindowMenuSettings,
     pub displays: DisplaysSettings,
+    pub keyboard: KeyboardSettings,
     /// Hotkey enable toggles (v0.1 combos are fixed; see `hotkeys`).
     pub hotkeys: BTreeMap<HotkeyAction, bool>,
     pub settings_window: Option<WindowPlacement>,
@@ -139,6 +149,7 @@ impl Default for AppSettings {
             screenshot: ScreenshotSettings::default(),
             window_menu: WindowMenuSettings::default(),
             displays: DisplaysSettings::default(),
+            keyboard: KeyboardSettings::default(),
             hotkeys: HotkeyAction::ALL.iter().map(|a| (*a, true)).collect(),
             settings_window: None,
         }
@@ -193,6 +204,16 @@ mod tests {
         assert!(s.snap.enabled);
         assert!(!s.hotkey_enabled(HotkeyAction::WindowMenu));
         assert!(s.hotkey_enabled(HotkeyAction::RegionCapture));
+    }
+
+    #[test]
+    fn keyboard_previous_caps_round_trips() {
+        let s: AppSettings =
+            serde_json::from_str(r#"{"keyboard":{"caps2ctrlPreviousCaps":3801089}}"#).unwrap();
+        assert_eq!(s.keyboard.caps2ctrl_previous_caps, Some(0x003A_0001));
+        let back: AppSettings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(AppSettings::default().keyboard.caps2ctrl_previous_caps, None);
     }
 
     #[test]

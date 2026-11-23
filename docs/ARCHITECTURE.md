@@ -8,9 +8,9 @@ constraints.
 
 | Crate | Binary / Lib | Edition | `unsafe` policy | Responsibility |
 |---|---|---|---|---|
-| `crates/core` (`newborg-core`) | Library | 2021 | `#![forbid(unsafe_code)]`, `unwrap`/`expect`/`panic` denied | Pure, platform-independent logic: physical-pixel geometry, zone layouts (`layouts.json` v1 schema), combined-zone hover selection with hysteresis, layout editing & edge snapping, drag session state machine, DWM border compensation & placement retry policy, screenshot aspect/crop/resize math, Zenbook Duo arrangement planner, atomic `.bak` JSON store, rotating log writer, IPC protocol, CPU rounded-rect rasteriser. Tested with unit tests, golden JSON vectors (`spec/vectors/*.json`), and `proptest` fuzzing. |
-| `crates/platform` (`newborg-platform`) | Library | 2021 | **All `unsafe` lives here**; `undocumented_unsafe_blocks`, `unwrap_used`, `expect_used` denied | Thin, safe wrappers over `windows 0.62`: WinEvent + `WH_MOUSE_LL` input thread, `SetWindowPos` + `DWMWA_EXTENDED_FRAME_BOUNDS`, monitor enumeration (`EnumDisplayMonitors` + `GetDpiForMonitor` + `QueryDisplayConfig` EDID), `SetDisplayConfig` transactions, `RegisterHotKey`, `Shell_NotifyIconW`, `TrackPopupMenuEx`, `UpdateLayeredWindow`, Windows.Graphics.Capture (`Direct3D11CaptureFramePool` + `IGraphicsCaptureItemInterop`) with GDI `BitBlt`/`PrintWindow` fallback, WIC PNG encoder, clipboard (`CF_DIBV5` + `"PNG"`), `StartupTask`, `WM_COPYDATA` IPC, native Win32 dialogs, `SendInput` for `--selftest`. |
-| `crates/app` (`newborg-win-utils`) | `newborg-win-utils.exe` (`windows` subsystem) | 2021 | `#![forbid(unsafe_code)]` | Long-lived tray service: single-instance mutex, system tray icon & menu, 5-second watchdog, snap drag pipeline, per-monitor layered snap overlays, native full-screen layout editor, screenshot capture + region overlay + confirmation flyout, native Window menu, Duo presets + 15 s Keep/Revert dialog, hotkeys, rotating log & panic hook, `--selftest` / `--selftest-zones` / `--selftest-shot`. |
+| `crates/core` (`newborg-core`) | Library | 2021 | `#![forbid(unsafe_code)]`, `unwrap`/`expect`/`panic` denied | Pure, platform-independent logic: physical-pixel geometry, zone layouts (`layouts.json` v1 schema), combined-zone hover selection with hysteresis, layout editing & edge snapping, drag session state machine, DWM border compensation & placement retry policy, screenshot aspect/crop/resize math, Zenbook Duo arrangement planner, Caps2Ctrl `Scancode Map` parser/planner (`keymap`), atomic `.bak` JSON store, rotating log writer, IPC protocol, CPU rounded-rect rasteriser. Tested with unit tests, golden JSON vectors (`spec/vectors/*.json`), and `proptest` fuzzing. |
+| `crates/platform` (`newborg-platform`) | Library | 2021 | **All `unsafe` lives here**; `undocumented_unsafe_blocks`, `unwrap_used`, `expect_used` denied | Thin, safe wrappers over `windows 0.62`: WinEvent + `WH_MOUSE_LL` input thread, `SetWindowPos` + `DWMWA_EXTENDED_FRAME_BOUNDS`, monitor enumeration (`EnumDisplayMonitors` + `GetDpiForMonitor` + `QueryDisplayConfig` EDID), `SetDisplayConfig` transactions, `RegisterHotKey`, `Shell_NotifyIconW`, `TrackPopupMenuEx`, `UpdateLayeredWindow`, Windows.Graphics.Capture (`Direct3D11CaptureFramePool` + `IGraphicsCaptureItemInterop`) with GDI `BitBlt`/`PrintWindow` fallback, WIC PNG encoder, clipboard (`CF_DIBV5` + `"PNG"`), `StartupTask`, `WM_COPYDATA` IPC, native Win32 dialogs, `SendInput` for `--selftest`, `Scancode Map` registry read/write + `ShellExecuteExW` "runas" launch + `ExitWindowsEx` sign-out (`keyboard`). |
+| `crates/app` (`newborg-win-utils`) | `newborg-win-utils.exe` (`windows` subsystem) | 2021 | `#![forbid(unsafe_code)]` | Long-lived tray service: single-instance mutex, system tray icon & menu, 5-second watchdog, snap drag pipeline, per-monitor layered snap overlays, native full-screen layout editor, screenshot capture + region overlay + confirmation flyout, native Window menu, Duo presets + 15 s Keep/Revert dialog, hotkeys, rotating log & panic hook, `--selftest` / `--selftest-zones` / `--selftest-shot`, and the short-lived elevated `--caps2ctrl on\|off [--previous 0xXXXXXXXX]` helper (handled before the single-instance check; no window, tray or COM). |
 | `crates/settings` (`newborg-settings`) | `newborg-settings.exe` (`windows` subsystem) | 2024 | `#![forbid(unsafe_code)]` | On-demand WinUI 3 settings window built with `windows-reactor = "0.100"`. Reads/writes the shared `newborg-core` JSON stores and notifies the tray via `WM_COPYDATA`. Exits completely when closed so the tray process never carries WinUI memory or crash risk. |
 
 ## 2. Threads & Message Flow
@@ -99,6 +99,42 @@ Measurement setup (2026-11-22, Helsinki): build-pc, Windows 11 x64, one 2560×16
 startup = `Start-Process` until the tray's message-only IPC window exists / the settings main window has a title.
 Decision: keep windows-reactor in a separate process. The tray stays well under the 30 MB idle target; the 130–140 MB
 settings cost is paid only while the window is open and is fully returned on close.
+
+### Caps2Ctrl (Settings → General → Keyboard)
+
+Caps2Ctrl edits `HKLM\SYSTEM\CurrentControlSet\Control\Keyboard Layout\Scancode Map`, which only an
+administrator can write. The design keeps elevation as small as possible:
+
+```text
+newborg-settings.exe (UI thread)                 thread-pool worker            newborg-win-utils.exe --caps2ctrl (elevated)
+ read value -> core::keymap plan (refuse if malformed)
+ write backups\scancode-map-YYYYMMDD-HHMMSS.json
+ spawn_background ───────────────────────────────> ShellExecuteExW "runas" ───> re-read value, plan with core::keymap,
+                                                    (UAC; window keeps            write/delete, re-read + verify, exit code
+                                                     painting)  wait for exit <─┘
+ Msg::Caps2CtrlDone <────────────────────────────── exit code / Cancelled
+ re-read registry -> toggle, InfoBar ("Sign out now" -> ExitWindowsEx EWX_LOGOFF)
+```
+
+- **Source of truth is the registry.** Settings reads the value when it opens and whenever the General page
+  is shown; nothing is read by the tray and nothing polls.
+- **Non-destructive plan (`newborg_core::keymap`).** Strict parser (header, count, terminator, no zero entries);
+  enable removes every Caps Lock entry and appends `0x003A001D`, disable removes ours and restores the replaced
+  Caps Lock mapping (remembered in `settings.json` → `keyboard.caps2ctrlPreviousCaps`, passed back with
+  `--previous`). All other entries keep their bytes and order; an empty map deletes the value; a malformed value
+  is never rewritten.
+- **The helper trusts nothing from the caller** except on/off and the remembered entry: it re-reads, plans,
+  writes, verifies and exits `0` ok/no-op, `1` other, `2` malformed (refused), `3` access denied, `4` verify failed.
+  `ERROR_CANCELLED` from UAC (declined or timed out) is reported as "Nothing changed" and never retried.
+- **Not blocking the window.** windows-reactor's `ComponentContext::spawn_background_with_rejection` runs the
+  launch-and-wait on the Windows thread pool and delivers the result as a component message.
+- **Test hook.** `NEWBORG_CAPS2CTRL_TEST_KEY=HKCU\<subkey>` redirects both Settings and the helper to that HKCU key
+  and launches the helper with "open" instead of "runas" (no UAC). Other values are ignored and logged.
+- **Packaged (MSIX) caveat, not yet verified on a device:** the manifest deliberately has no `allowElevation`
+  capability. The elevated helper is started by the system's elevation service from the package directory; whether
+  it then runs with or without package identity, `HKLM\SYSTEM` is outside MSIX registry virtualisation, but its
+  log lines may land in the real `%LOCALAPPDATA%` rather than the package's LocalCache. Verify on the installed
+  0.1.3.0 package before release.
 
 ### Popup menus and dark mode
 

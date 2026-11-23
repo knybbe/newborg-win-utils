@@ -17,6 +17,7 @@ pub mod geometry;
 pub mod health;
 pub mod hotkeys;
 pub mod ipc;
+pub mod keymap;
 pub mod layout;
 pub mod library;
 pub mod logfile;

@@ -2,7 +2,7 @@
 //! Follows Windows 11 Settings guidelines: NavigationView left rail, 8 px spacing grid,
 //! rounded cards (`CardBackground` / `CardStroke`), compact buttons, readable at 100–175% DPI.
 
-use crate::data::SettingsModel;
+use crate::data::{CAPS_UNRECOGNISED, CapsDone, CapsNotice, CapsView, SettingsModel};
 use newborg_core::conflicts::FancyZonesConflict;
 use newborg_core::duo::Arrangement;
 use newborg_core::hotkeys::HotkeyAction;
@@ -56,6 +56,11 @@ pub enum Msg {
     ToggleStartup(bool),
     OpenLogs,
     RepairStores,
+    ToggleCaps2Ctrl(bool),
+    /// Posted back from the worker thread that ran the elevated helper.
+    Caps2CtrlDone(CapsDone),
+    DismissCapsNotice,
+    SignOut,
     // Snap
     ToggleSnap(bool),
     SetModifier(Option<usize>),
@@ -99,13 +104,15 @@ impl Component for SettingsApp {
         SettingsApp { page: Page::General, model: SettingsModel::load() }
     }
 
-    fn update(&mut self, msg: Msg, _context: &ComponentContext<Self>) {
+    fn update(&mut self, msg: Msg, context: &ComponentContext<Self>) {
         match msg {
             Msg::SelectPage(Some(tag)) => {
                 self.page = Page::from_tag(&tag);
                 self.model.refresh_hardware();
-                if self.page == Page::Snap {
-                    self.model.refresh_conflicts();
+                match self.page {
+                    Page::Snap => self.model.refresh_conflicts(),
+                    Page::General => self.model.refresh_keyboard(),
+                    _ => {}
                 }
             }
             Msg::SelectPage(None) => {}
@@ -114,6 +121,25 @@ impl Component for SettingsApp {
             Msg::ToggleStartup(on) => self.model.toggle_startup(on),
             Msg::OpenLogs => self.model.open_logs(),
             Msg::RepairStores => self.model.repair_stores(),
+            Msg::ToggleCaps2Ctrl(on) => {
+                if let Some(job) = self.model.begin_caps2ctrl(on) {
+                    // UAC and the helper run on the thread pool; the window keeps painting and the
+                    // result comes back as a message. If the window closes first, the helper still
+                    // finishes on its own (the registry is the source of truth next time).
+                    let fallback = CapsDone {
+                        enable: job.enable,
+                        replaced: job.replaced,
+                        result: Err("the background task could not be started".into()),
+                    };
+                    context.spawn_background_with_rejection(
+                        move |_cancel| Msg::Caps2CtrlDone(job.run()),
+                        Msg::Caps2CtrlDone(fallback),
+                    );
+                }
+            }
+            Msg::Caps2CtrlDone(done) => self.model.finish_caps2ctrl(done),
+            Msg::DismissCapsNotice => self.model.caps_notice = None,
+            Msg::SignOut => self.model.sign_out(),
             Msg::ToggleSnap(on) => self.model.save_and_notify(|s| s.snap.enabled = on),
             Msg::SetModifier(Some(idx)) => {
                 if let Some(&m) = SnapModifier::ALL.get(idx) {
@@ -313,7 +339,72 @@ impl SettingsApp {
                     .vertical_alignment(VerticalAlignment::Center)
                     .font_weight(FontWeight::SEMI_BOLD),
             ),
+            section_heading("Keyboard"),
+            self.view_keyboard(cx),
         ))
+    }
+
+    /// General → Keyboard: the Caps2Ctrl toggle, its state notes and the result of the last change.
+    fn view_keyboard(&self, cx: &mut ViewContext<Self>) -> View {
+        let m = &self.model;
+        let busy = m.caps_busy.is_some();
+        let (is_on, can_toggle) = match (&m.caps, m.caps_busy) {
+            // While the helper runs, show where the user is going.
+            (_, Some(target)) => (target, false),
+            (CapsView::On, None) => (true, true),
+            (CapsView::Off | CapsView::Elsewhere(_), None) => (false, true),
+            (CapsView::Unrecognised | CapsView::Unreadable(_), None) => (false, false),
+        };
+        let toggle = ToggleSwitch::new()
+            .automation_name("Caps2Ctrl")
+            .is_on(is_on)
+            .is_enabled(can_toggle)
+            .on_toggled(cx.callback(Msg::ToggleCaps2Ctrl));
+
+        let mut items: Vec<KeyedView> = vec![KeyedView::new(
+            // Rebuilt when a change is refused before anything ran (see `caps_epoch`).
+            format!("caps2ctrl-{}", m.caps_epoch),
+            setting_row(
+                "Caps2Ctrl",
+                "Make Caps Lock work as an extra Ctrl key. Windows asks for administrator permission each time you change this, and the change takes effect after you sign out or restart.",
+                toggle,
+            ),
+        )];
+
+        let state_note = match (&m.caps, busy) {
+            (_, true) => Some((
+                "Waiting for administrator permission…".to_string(),
+                InfoBarSeverity::Informational,
+            )),
+            (CapsView::Elsewhere(_), false) => Some((
+                "Caps Lock already does something else on this PC. Turning Caps2Ctrl on replaces that, and turning it off brings it back.".to_string(),
+                InfoBarSeverity::Informational,
+            )),
+            (CapsView::Unrecognised, false) => {
+                Some((CAPS_UNRECOGNISED.to_string(), InfoBarSeverity::Informational))
+            }
+            (CapsView::Unreadable(e), false) => Some((
+                format!("Couldn't read Windows' key remapping setting ({e})."),
+                InfoBarSeverity::Warning,
+            )),
+            _ => None,
+        };
+        if let Some((text, severity)) = state_note {
+            items.push(KeyedView::new(
+                "caps_state",
+                InfoBar::new()
+                    .automation_name("Caps2Ctrl status")
+                    .message(text)
+                    .severity(severity)
+                    .is_open(true)
+                    .is_closable(false),
+            ));
+        }
+
+        if let (false, Some(notice)) = (busy, &m.caps_notice) {
+            items.push(KeyedView::new("caps_result", caps_notice_view(notice, cx)));
+        }
+        StackPanel::new().spacing(8.0).keyed_children(items)
     }
 
     fn view_snap(&self, cx: &mut ViewContext<Self>) -> View {
@@ -770,6 +861,44 @@ fn fancyzones_warning(conflict: FancyZonesConflict, cx: &mut ViewContext<Setting
             .on_click(cx.message(Msg::UseModifier(fix)))
             .content(button),
     ))
+}
+
+/// Result of the last Caps2Ctrl change. Like the FancyZones warning, the action button sits
+/// directly under the bar (windows-reactor 0.100's `InfoBar` has no `ActionButton`).
+fn caps_notice_view(notice: &CapsNotice, cx: &mut ViewContext<SettingsApp>) -> View {
+    let (message, severity) = match notice {
+        CapsNotice::Restart { on } => (
+            format!(
+                "Sign out or restart Windows to finish turning Caps2Ctrl {}.",
+                if *on { "on" } else { "off" }
+            ),
+            InfoBarSeverity::Success,
+        ),
+        CapsNotice::Cancelled => (
+            "Nothing changed — administrator permission wasn't given.".to_string(),
+            InfoBarSeverity::Informational,
+        ),
+        CapsNotice::Failed(text) => (text.clone(), InfoBarSeverity::Warning),
+    };
+    let bar = InfoBar::new()
+        .automation_name("Caps2Ctrl result")
+        .message(message)
+        .severity(severity)
+        .is_open(true)
+        .is_closable(true)
+        .on_closed(cx.message(Msg::DismissCapsNotice));
+    if matches!(notice, CapsNotice::Restart { .. }) {
+        StackPanel::new().spacing(8.0).children((
+            bar,
+            Button::new()
+                .automation_name("Sign out now")
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(cx.message(Msg::SignOut))
+                .content("Sign out now"),
+        ))
+    } else {
+        bar.into()
+    }
 }
 
 fn page_header(title: &str, subtitle: &str) -> View {
