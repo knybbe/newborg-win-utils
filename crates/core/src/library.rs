@@ -4,6 +4,7 @@
 use crate::display::DisplayLayoutKey;
 use crate::editing::LayoutTemplate;
 use crate::geometry::PixelRect;
+use crate::gridtransfer::fit_zones;
 use crate::layout::{LayoutAssignment, LayoutDocument, LayoutDocumentError, LayoutId, ZoneLayout};
 use std::fmt;
 
@@ -18,7 +19,10 @@ impl fmt::Display for LayoutLibraryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownLayout => write!(f, "That layout no longer exists."),
-            Self::IncompatibleDisplay(why) => write!(f, "This screen can’t use that layout. {why}."),
+            Self::IncompatibleDisplay(why) => {
+                write!(f, "This screen can’t use that layout. {}", why.trim_end_matches('.'))?;
+                f.write_str(".")
+            }
             Self::Document(e) => write!(f, "{e}"),
         }
     }
@@ -82,7 +86,7 @@ impl LayoutLibrary {
         self.document.assignments.retain(|a| a.layout_id != layout_id);
     }
 
-    /// Connected display keys a layout may be copied to (same canvas, scaling, rotation; not itself).
+    /// Connected display keys a layout may be copied to (same pixel size; not itself).
     pub fn copy_targets<'a>(
         &self,
         layout: &ZoneLayout,
@@ -94,7 +98,8 @@ impl LayoutLibrary {
             .collect()
     }
 
-    /// Clones exact integer rectangles to another compatible key. Never scales or clips.
+    /// Clones a layout to another key with the same pixel size (`docs/snap-grid-format.md`):
+    /// exact rectangles when they fit the target usable area, else proportional edge scaling.
     pub fn copy(
         &mut self,
         layout_id: LayoutId,
@@ -105,19 +110,15 @@ impl LayoutLibrary {
         if let Some(why) = src.display_key.copy_incompatibility_reason(key) {
             return Err(LayoutLibraryError::IncompatibleDisplay(why));
         }
-        if let Some(u) = usable {
-            if !src.fits(&u) {
-                return Err(LayoutLibraryError::IncompatibleDisplay(
-                    "Some zones would sit under the taskbar on that screen".into(),
-                ));
-            }
-        }
         let mut copy = src;
-        copy.id = LayoutId::new_random();
-        copy.display_key = key.clone();
         if let Some(u) = usable {
+            let (zones, _) = fit_zones(&copy.name, &copy.zones, &copy.usable_rect, &u)
+                .map_err(|e| LayoutLibraryError::IncompatibleDisplay(e.to_string()))?;
+            copy.zones = zones;
             copy.usable_rect = u;
         }
+        copy.id = LayoutId::new_random();
+        copy.display_key = key.clone();
         self.upsert(copy.clone());
         if self.active_layout(key).is_none() {
             self.assign(copy.id, key)?;
@@ -227,6 +228,10 @@ mod tests {
         DisplayLayoutKey::for_monitor(1234, 5678, 3840, 2160, 200, 0, "")
     }
 
+    fn qhd() -> DisplayLayoutKey {
+        DisplayLayoutKey::for_monitor(1234, 5678, 2560, 1440, 100, 0, "")
+    }
+
     #[test]
     fn active_layout() {
         let (lib, l) = make();
@@ -247,21 +252,36 @@ mod tests {
     fn incompatible_copy_changes_nothing() {
         let (mut lib, l) = make();
         let before = lib.clone();
-        assert!(matches!(lib.copy(l.id, &scaled(), None), Err(LayoutLibraryError::IncompatibleDisplay(_))));
+        let err = lib.copy(l.id, &qhd(), None).unwrap_err();
+        assert!(matches!(err, LayoutLibraryError::IncompatibleDisplay(_)));
+        assert!(err.to_string().contains("Different size: 3840 × 2160 vs 2560 × 1440 px"));
         assert_eq!(lib, before);
     }
 
     #[test]
-    fn copy_rejects_zones_under_taskbar() {
+    fn copy_to_other_scaling_same_pixels_is_allowed() {
         let (mut lib, l) = make();
-        assert!(lib.copy(l.id, &other_vendor(), Some(PixelRect::new(0, 80, 3840, 2080))).is_err());
+        let c = lib.copy(l.id, &scaled(), None).unwrap();
+        assert_eq!(c.zones, l.zones);
+        assert_eq!(c.display_key, scaled());
     }
 
     #[test]
-    fn copy_targets_only_compatible() {
+    fn copy_scales_zones_under_taskbar() {
+        let (mut lib, l) = make();
+        let u = PixelRect::new(0, 80, 3840, 2080);
+        let c = lib.copy(l.id, &other_vendor(), Some(u)).unwrap();
+        assert_eq!(c.usable_rect, u);
+        assert!(c.fits(&u));
+        assert_eq!(c.zones[0].rect.max_x(), c.zones[1].rect.min_x());
+        c.validate(1).unwrap();
+    }
+
+    #[test]
+    fn copy_targets_only_same_pixel_size() {
         let (lib, l) = make();
-        let keys = [key4k(), other_vendor(), scaled()];
-        assert_eq!(lib.copy_targets(&l, &keys), vec![&keys[1]]);
+        let keys = [key4k(), other_vendor(), scaled(), qhd()];
+        assert_eq!(lib.copy_targets(&l, &keys), vec![&keys[1], &keys[2]]);
     }
 
     #[test]

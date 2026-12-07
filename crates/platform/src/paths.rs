@@ -25,7 +25,14 @@ fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
 /// Application data directory: `%LOCALAPPDATA%\NewborgWinUtils`. When MSIX-packaged, Windows
 /// automatically virtualises `%LOCALAPPDATA%` into the package's `LocalCache\Local` directory,
 /// shared between `newborg-win-utils.exe` and `newborg-settings.exe`.
+///
+/// Test hook: a non-empty `NEWBORG_STATE_DIR` replaces this directory for every process that
+/// inherits the variable (tray, Settings, self-tests). Everything Newborg stores — settings,
+/// layouts, display catalog, display profiles, logs, backups — lives under it.
 pub fn local_state_dir() -> PathBuf {
+    if let Some(dir) = state_dir_override() {
+        return dir;
+    }
     if let Some(base) = known_folder(&FOLDERID_LocalAppData) {
         return base.join("NewborgWinUtils");
     }
@@ -33,6 +40,14 @@ pub fn local_state_dir() -> PathBuf {
         return PathBuf::from(env).join("NewborgWinUtils");
     }
     std::env::temp_dir().join("NewborgWinUtils")
+}
+
+/// Environment variable that redirects [`local_state_dir`] (developer/test hook).
+pub const STATE_DIR_ENV: &str = "NEWBORG_STATE_DIR";
+
+/// The `NEWBORG_STATE_DIR` override, if set and non-empty.
+pub fn state_dir_override() -> Option<PathBuf> {
+    std::env::var_os(STATE_DIR_ENV).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// Directory for the rotating local log files.

@@ -1,0 +1,27 @@
+{
+  "app": "Newborg Win Utils",
+  "appVersion": "0.1.4",
+  "display": {
+    "logicalHeight": 1440,
+    "logicalWidth": 2560,
+    "pixelHeight": 2160,
+    "pixelWidth": 3840,
+    "productId": 41120,
+    "rotationDegrees": 0,
+    "scalePercent": 150,
+    "vendorId": 4268
+  },
+  "displayName": "DELL U4320Q",
+  "format": "newborg-snap-grid",
+  "layout": {
+    "name": "Home",
+    "usableRect": { "height": 2112, "width": 3840, "x": 0, "y": 0 },
+    "zones": [
+      { "id": "zone-1", "rect": { "height": 2112, "width": 1280, "x": 0, "y": 0 } },
+      { "id": "zone-2", "rect": { "height": 2112, "width": 1280, "x": 1280, "y": 0 } },
+      { "id": "zone-3", "rect": { "height": 2112, "width": 1280, "x": 2560, "y": 0 } }
+    ]
+  },
+  "platform": "Windows",
+  "schemaVersion": 1
+}

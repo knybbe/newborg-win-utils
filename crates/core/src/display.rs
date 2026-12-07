@@ -61,13 +61,14 @@ impl DisplayLayoutKey {
         }
     }
 
-    /// Layouts may be copied only between screens with the same oriented pixel canvas,
-    /// logical size (= same scaling) and rotation. Vendor/model may differ.
+    /// Layouts may be copied only between screens with the same oriented pixel size
+    /// (`docs/snap-grid-format.md`). Logical size, scale, rotation and vendor/model may differ.
     pub fn is_copy_compatible(&self, other: &DisplayLayoutKey) -> bool {
         self.copy_incompatibility_reason(other).is_none()
     }
 
-    /// Why a copy is not allowed, in plain words, or `None` when it is allowed.
+    /// Why a copy is not allowed (short form for logs), or `None` when it is allowed. User-facing
+    /// messages use [`crate::gridtransfer::pixel_mismatch_message`], which names the screen.
     pub fn copy_incompatibility_reason(&self, other: &DisplayLayoutKey) -> Option<String> {
         if self.pixel_width != other.pixel_width || self.pixel_height != other.pixel_height {
             return Some(format!(
@@ -75,21 +76,12 @@ impl DisplayLayoutKey {
                 self.pixel_width, self.pixel_height, other.pixel_width, other.pixel_height
             ));
         }
-        if self.logical_width != other.logical_width || self.logical_height != other.logical_height {
-            return Some(format!(
-                "Different scaling: looks like {} × {} vs {} × {}",
-                self.logical_width, self.logical_height, other.logical_width, other.logical_height
-            ));
-        }
-        if let (Some(a), Some(b)) = (self.scale_percent, other.scale_percent) {
-            if a != b {
-                return Some(format!("Different scaling: {a} % vs {b} %"));
-            }
-        }
-        if self.rotation_degrees != other.rotation_degrees {
-            return Some("Different rotation".to_string());
-        }
         None
+    }
+
+    /// "3840 × 2160 px" (pixel size only).
+    pub fn pixel_label(&self) -> String {
+        format!("{} × {} px", self.pixel_width, self.pixel_height)
     }
 
     /// Displays that report no model information must not silently share layouts.
@@ -201,13 +193,24 @@ mod tests {
     }
 
     #[test]
-    fn different_scaling_not_copy_compatible() {
-        assert!(!key(1, 2, (3840, 2160), 100, 0).is_copy_compatible(&key(1, 2, (3840, 2160), 150, 0)));
+    fn different_scaling_same_pixels_copy_compatible() {
+        assert!(key(1, 2, (3840, 2160), 100, 0).is_copy_compatible(&key(1, 2, (3840, 2160), 150, 0)));
     }
 
     #[test]
-    fn rotation_not_copy_compatible() {
-        assert!(!key(1, 2, (3840, 2160), 100, 0).is_copy_compatible(&key(1, 2, (2160, 3840), 100, 90)));
+    fn rotation_label_alone_is_copy_compatible() {
+        assert!(key(1, 2, (2160, 2160), 100, 0).is_copy_compatible(&key(1, 2, (2160, 2160), 100, 90)));
+    }
+
+    #[test]
+    fn different_pixel_size_not_copy_compatible() {
+        let a = key(1, 2, (3840, 2160), 100, 0);
+        // Rotated = different oriented pixel size.
+        assert!(!a.is_copy_compatible(&key(1, 2, (2160, 3840), 100, 90)));
+        assert_eq!(
+            a.copy_incompatibility_reason(&key(1, 2, (2560, 1440), 100, 0)).as_deref(),
+            Some("Different size: 3840 × 2160 vs 2560 × 1440 px")
+        );
     }
 
     #[test]

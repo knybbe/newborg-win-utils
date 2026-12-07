@@ -14,6 +14,7 @@ pub mod duo;
 pub mod editing;
 pub mod editor_session;
 pub mod geometry;
+pub mod gridtransfer;
 pub mod health;
 pub mod hotkeys;
 pub mod ipc;

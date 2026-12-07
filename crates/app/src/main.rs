@@ -50,6 +50,9 @@ fn main() {
         }
     };
 
+    if args.iter().any(|a| a == "--selftest-gridtransfer") {
+        std::process::exit(selftest::run_gridtransfer_selftest());
+    }
     if let Some(pos) = args.iter().position(|a| a == "--selftest") {
         let out = args
             .get(pos + 1)

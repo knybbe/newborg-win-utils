@@ -540,11 +540,9 @@ impl WindowHandler for ControllerHandler {
                         };
                         if fire {
                             kill_timer(hwnd, TIMER_TOPOLOGY_SETTLE);
-                            recover_system_event(
-                                &mut self.app.borrow_mut(),
-                                ResetReason::DisplayChange,
-                                "display change",
-                            );
+                            let mut st = self.app.borrow_mut();
+                            recover_system_event(&mut st, ResetReason::DisplayChange, "display change");
+                            st.record_display_names();
                         }
                     }
                     _ => {}

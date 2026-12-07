@@ -7,21 +7,29 @@
 //!   test window; every visible frame must equal its zone (±1 px).
 //! * `--selftest-shot <out.json>`: creates a visible test window, captures it via WGC/GDI,
 //!   encodes PNG via WIC, verifies IHDR dimensions match the visible frame, writes JSON, exits 0/1.
+//! * `--selftest-gridtransfer`: snap grid exchange (catalog, inactive listing, copy, JSON through
+//!   the real clipboard, scaled paste, undo) inside `NEWBORG_STATE_DIR` only; prints PASS/FAIL.
 
 use crate::snap::{self, TIMER_FALLBACK_POLL, TIMER_PLACEMENT_VERIFY, TIMER_SESSION};
 use crate::state::AppState;
-use newborg_core::display::MonitorInfo;
+use newborg_core::display::{DisplayLayoutKey, MonitorInfo};
 use newborg_core::drag::ResetReason;
 use newborg_core::editing::LayoutTemplate;
 use newborg_core::geometry::{PixelPoint, PixelRect};
+use newborg_core::gridtransfer::{
+    self, inactive_displays, plan_import, DisplayCatalog, GridTransfer, UndoGrid,
+};
+use newborg_core::layout::LayoutDocument;
+use newborg_core::library::LayoutLibrary;
 use newborg_core::placement::frame_matches;
 use newborg_core::screenshot::png_dimensions;
 use newborg_core::settings::SnapModifier;
+use newborg_core::store::{JsonFileStore, Persisted, StdFs};
 use newborg_platform::input::InputThread;
 use newborg_platform::messages::{WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_POINTER, WM_NB_PONG};
 use newborg_platform::window::wm::{SW_SHOW, WM_CLOSE, WM_TIMER, WS_OVERLAPPEDWINDOW, WS_VISIBLE};
 use newborg_platform::window::{create_window, destroy, post, show, WindowHandler, WindowSpec};
-use newborg_platform::{capture, input_sim, png, winpos, Hwnd};
+use newborg_platform::{capture, clipboard, input_sim, paths, png, winpos, Hwnd};
 use serde::Serialize;
 use std::cell::RefCell;
 use std::path::Path;
@@ -484,4 +492,227 @@ pub fn run_shot_selftest(out_path: &Path) -> i32 {
             1
         }
     }
+}
+
+/// Clipboard owner for `--selftest-gridtransfer` (message-only, handles nothing).
+struct ClipboardOwner;
+impl WindowHandler for ClipboardOwner {
+    fn on_message(&self, _hwnd: Hwnd, _msg: u32, _wparam: usize, _lparam: isize) -> Option<isize> {
+        None
+    }
+}
+
+/// PASS/FAIL lines of `--selftest-gridtransfer`.
+struct StepLog {
+    lines: Vec<String>,
+    passed: bool,
+}
+
+impl StepLog {
+    fn check(&mut self, name: &str, result: Result<String, String>) -> bool {
+        let (ok, line) = match result {
+            Ok(detail) => (true, format!("PASS {name}: {detail}")),
+            Err(detail) => (false, format!("FAIL {name}: {detail}")),
+        };
+        println!("{line}");
+        log::info!("selftest-gridtransfer: {line}");
+        self.lines.push(line);
+        self.passed &= ok;
+        ok
+    }
+}
+
+fn layouts_persisted(dir: &Path) -> Persisted<LayoutDocument> {
+    let store = JsonFileStore::new(dir.join("layouts.json"), StdFs)
+        .with_decoder(|b| LayoutDocument::decode(b).map_err(|e| e.to_string()));
+    Persisted::load(store, LayoutDocument::default)
+}
+
+/// Saves `lib` to `<dir>\layouts.json` through the normal store and loads it back.
+fn save_and_reload(dir: &Path, lib: &LayoutLibrary) -> Result<LayoutLibrary, String> {
+    let mut p = layouts_persisted(dir);
+    let doc = lib.document.clone();
+    p.update(|d| *d = doc).map_err(|e| e.to_string())?;
+    let back = layouts_persisted(dir);
+    if let Some(e) = back.load_error() {
+        return Err(format!("layouts.json does not load back: {e}"));
+    }
+    Ok(LayoutLibrary::new(back.value))
+}
+
+/// `--selftest-gridtransfer`: snap grid exchange end to end (no UI, no tray), entirely inside
+/// the directory given by `NEWBORG_STATE_DIR`, which must not hold Newborg data yet. Uses the
+/// real clipboard (the previous clipboard text is put back afterwards). Prints PASS/FAIL per
+/// step, also writes them to `gridtransfer-selftest.txt` in that directory, and returns 0/1.
+pub fn run_gridtransfer_selftest() -> i32 {
+    let mut log = StepLog { lines: Vec::new(), passed: true };
+    let Some(dir) = paths::state_dir_override() else {
+        log.check("setup", Err(format!("set {} to an empty temp directory", paths::STATE_DIR_ENV)));
+        return 1;
+    };
+    let setup = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| {
+        match ["layouts.json", DisplayCatalog::FILE_NAME, "settings.json"]
+            .iter()
+            .find(|f| dir.join(f).exists())
+        {
+            Some(f) => Err(format!("{} already contains {f}; use an empty temp directory", dir.display())),
+            None => Ok(format!("state dir {}", dir.display())),
+        }
+    });
+    if !log.check("setup", setup) {
+        return 1;
+    }
+
+    let usable = PixelRect::new(0, 0, 3840, 2112);
+    let saved_key = DisplayLayoutKey::for_monitor(0x1234, 0x5678, 3840, 2160, 150, 0, "");
+    let connected_key = DisplayLayoutKey::for_monitor(0x4321, 0x8765, 3840, 2160, 100, 0, "");
+    let small_key = DisplayLayoutKey::for_monitor(0x1111, 0x2222, 3840, 2160, 175, 0, "");
+    let saved_name = "Selftest Monitor A";
+
+    // 1. A saved grid under an invented key, persisted and loaded back.
+    let mut source = LayoutTemplate::ThreeColumns.make_layout("Selftest grid", saved_key.clone(), usable);
+    source.zones[1].rect.width -= 1; // an odd gap, so an exact copy is distinguishable from a scaled one
+    let mut lib = LayoutLibrary::default();
+    let step = lib
+        .save_and_activate(source.clone())
+        .map_err(|e| e.to_string())
+        .and_then(|()| save_and_reload(&dir, &lib));
+    match step {
+        Ok(back) => {
+            lib = back;
+            log.check("library", Ok(format!("{} zones saved and reloaded", source.zones.len())));
+        }
+        Err(e) => {
+            log.check("library", Err(e));
+            return 1;
+        }
+    }
+
+    // 2. Display catalog: written once, an unchanged update is not written.
+    let store = DisplayCatalog::store(&dir, StdFs);
+    let catalog_step = DisplayCatalog::record_connected(&store, [(&saved_key, saved_name)])
+        .and_then(|wrote| {
+            DisplayCatalog::record_connected(&store, [(&saved_key, saved_name)]).map(|again| (wrote, again))
+        })
+        .map_err(|e| e.to_string())
+        .and_then(|(wrote, again)| {
+            let c = DisplayCatalog::load(&store);
+            match (wrote, again, c.lookup(&saved_key)) {
+                (true, false, Some(n)) if n == saved_name => {
+                    Ok(format!("name “{n}” stored; unchanged update not written"))
+                }
+                other => Err(format!("unexpected {other:?}")),
+            }
+        });
+    log.check("catalog", catalog_step);
+    let catalog = DisplayCatalog::load(&store);
+
+    // 3. Inactive listing.
+    let listing = match inactive_displays(&lib, std::slice::from_ref(&connected_key), &catalog).as_slice() {
+        [d] if d.name == saved_name && d.layout.id == source.id => {
+            Ok(format!("1 inactive screen “{}”", d.name))
+        }
+        other => Err(format!("expected 1 inactive screen named “{saved_name}”, got {}", other.len())),
+    };
+    log.check("inactive listing", listing);
+
+    // 4. Copy to a connected screen with the same pixel size but another scale (exact copy).
+    let grid = GridTransfer::from_layout(&source, saved_name);
+    let copy_step = plan_import(&grid, &connected_key, "Selftest Monitor B", &usable, None)
+        .map_err(|e| e.to_string())
+        .and_then(|plan| {
+            if plan.adjusted || plan.layout.zones != source.zones {
+                return Err("zones changed on an exact copy".into());
+            }
+            UndoGrid::apply(&mut lib, plan.layout).map_err(|e| e.to_string())?;
+            lib = save_and_reload(&dir, &lib)?;
+            match lib.active_layout(&connected_key) {
+                Some(l) if l.zones == source.zones => {
+                    Ok("exact copy active on a 100 % screen (source 150 %)".into())
+                }
+                _ => Err("copied grid is not active after reload".into()),
+            }
+        });
+    log.check("copy to same pixel size", copy_step);
+
+    // 5. JSON through the real clipboard.
+    let owner_spec = WindowSpec {
+        class_name: "NewborgWinUtils.SelfTestClipboard",
+        message_only: true,
+        ..Default::default()
+    };
+    let owner = create_window(&owner_spec, Rc::new(ClipboardOwner)).unwrap_or(Hwnd::NULL);
+    let previous = clipboard::get_text(owner, gridtransfer::MAX_BYTES + 1).ok().flatten();
+    let json = grid.encode();
+    let clip_step = clipboard::set_text(owner, &json)
+        .and_then(|()| clipboard::get_text(owner, gridtransfer::MAX_BYTES + 1))
+        .and_then(|text| {
+            let text = text.ok_or("the clipboard has no text after set_text")?;
+            if text != json {
+                return Err(format!("text differs ({} vs {} bytes)", text.len(), json.len()));
+            }
+            let back = gridtransfer::decode(&text).map_err(|e| e.to_string())?;
+            if back != grid {
+                return Err("the decoded grid differs".into());
+            }
+            Ok(format!("{} bytes round-tripped and decoded", json.len()))
+        });
+    let clip_ok = log.check("clipboard round trip", clip_step);
+    if let Some(prev) = previous {
+        let _ = clipboard::set_text(owner, &prev);
+    }
+    if !owner.is_null() {
+        destroy(owner);
+    }
+
+    // 6. Paste onto a screen with a smaller work area (proportional scaling), then undo.
+    let small_usable = PixelRect::new(0, 0, 3840, 2000);
+    let paste_step = (if clip_ok { gridtransfer::decode(&json).ok() } else { None })
+        .ok_or_else(|| "no decoded grid from the clipboard step".to_string())
+        .and_then(|g| {
+            let plan = plan_import(&g, &small_key, "Selftest Monitor C", &small_usable, None)
+                .map_err(|e| e.to_string())?;
+            if !plan.adjusted {
+                return Err("the plan was not adjusted for the smaller work area".into());
+            }
+            plan.layout.validate(1).map_err(|e| e.to_string())?;
+            let z = &plan.layout.zones;
+            if z.iter().any(|z| z.rect.max_y() != small_usable.max_y())
+                || z[0].rect.max_x() != z[1].rect.min_x()
+            {
+                return Err(format!("unexpected scaled zones {z:?}"));
+            }
+            let undo = UndoGrid::apply(&mut lib, plan.layout).map_err(|e| e.to_string())?;
+            lib = save_and_reload(&dir, &lib)?;
+            if lib.active_layout(&small_key).is_none() {
+                return Err("the pasted grid is not active".into());
+            }
+            if !undo.undo(&mut lib) {
+                return Err("undo found nothing to undo".into());
+            }
+            lib = save_and_reload(&dir, &lib)?;
+            if lib.layout(undo.added).is_some()
+                || lib.active_layout(&small_key).is_some()
+                || undo.undo(&mut lib)
+            {
+                return Err("undo did not restore “no grid”".into());
+            }
+            Ok("scaled to the 2000 px work area, applied, undone back to no grid".into())
+        });
+    log.check("paste with smaller work area + undo", paste_step);
+
+    // 7. A different pixel size is refused with the spec text.
+    let qhd = DisplayLayoutKey::for_monitor(7, 8, 2560, 1440, 100, 0, "");
+    let expected = "This grid is for a 3840 × 2160 px screen, but “Selftest QHD” is 2560 × 1440 px.";
+    let refuse = match plan_import(&grid, &qhd, "Selftest QHD", &PixelRect::new(0, 0, 2560, 1392), None) {
+        Err(e) if e.to_string().starts_with(expected) => Ok("refused with the spec text".to_string()),
+        other => Err(format!("unexpected {other:?}")),
+    };
+    log.check("pixel mismatch refused", refuse);
+
+    let summary = if log.passed { "PASS gridtransfer selftest" } else { "FAIL gridtransfer selftest" };
+    println!("{summary}");
+    log.lines.push(summary.to_string());
+    let _ = std::fs::write(dir.join("gridtransfer-selftest.txt"), log.lines.join("\n") + "\n");
+    exit_code(log.passed)
 }

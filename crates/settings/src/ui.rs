@@ -2,9 +2,13 @@
 //! Follows Windows 11 Settings guidelines: NavigationView left rail, 8 px spacing grid,
 //! rounded cards (`CardBackground` / `CardStroke`), compact buttons, readable at 100–175% DPI.
 
-use crate::data::{CAPS_UNRECOGNISED, CapsDone, CapsNotice, CapsView, SettingsModel};
+use crate::data::{
+    CAPS_UNRECOGNISED, CapsDone, CapsNotice, CapsView, DisplayRow, GridSource, PendingPaste, SettingsModel,
+    zones_label,
+};
 use newborg_core::conflicts::FancyZonesConflict;
 use newborg_core::duo::Arrangement;
+use newborg_core::gridtransfer::ADJUSTED_NOTE;
 use newborg_core::hotkeys::HotkeyAction;
 use newborg_core::ipc::TrayCommand;
 use newborg_core::screenshot::{AspectRatio, WindowSizePreset};
@@ -72,9 +76,18 @@ pub enum Msg {
     EditLayout(String),
     ResetLayout(String),
     CopyLayout {
-        from: String,
+        from: GridSource,
         to: String,
     },
+    /// "Copy grid": the row's grid as JSON on the clipboard.
+    CopyGrid(GridSource),
+    /// "Paste grid" on a connected row (device).
+    PasteGrid(String),
+    ApplyPaste,
+    CancelPaste,
+    UndoGrid,
+    DismissUndo,
+    DismissRowNotice,
     // Screenshot
     ToggleScreenshot(bool),
     ToggleSaveToPictures(bool),
@@ -154,6 +167,13 @@ impl Component for SettingsApp {
             Msg::EditLayout(device) => self.model.notify_tray(&TrayCommand::EditLayout { device }),
             Msg::ResetLayout(device) => self.model.reset_layout(&device),
             Msg::CopyLayout { from, to } => self.model.copy_layout(&from, &to),
+            Msg::CopyGrid(source) => self.model.copy_grid_to_clipboard(&source),
+            Msg::PasteGrid(device) => self.model.paste_grid(&device),
+            Msg::ApplyPaste => self.model.apply_paste(),
+            Msg::CancelPaste => self.model.cancel_paste(),
+            Msg::UndoGrid => self.model.undo_grid(),
+            Msg::DismissUndo => self.model.undo = None,
+            Msg::DismissRowNotice => self.model.row_notice = None,
             Msg::ToggleScreenshot(on) => self.model.save_and_notify(|s| s.screenshot.enabled = on),
             Msg::ToggleSaveToPictures(on) => {
                 self.model.save_and_notify(|s| s.screenshot.save_to_pictures = on)
@@ -413,46 +433,40 @@ impl SettingsApp {
         let mod_labels: Vec<String> = SnapModifier::ALL.iter().map(|m| m.label().to_string()).collect();
 
         let mut display_cards: Vec<KeyedView> = Vec::new();
+        let mut inactive_cards: Vec<KeyedView> = Vec::new();
+        // The undo notice sits in its screen's row; if that screen is gone, above the list.
+        let orphan_undo = self
+            .model
+            .undo
+            .as_ref()
+            .filter(|u| !self.model.display_rows.iter().any(|r| !r.inactive && r.device == u.device));
+        if let Some(entry) = orphan_undo {
+            display_cards.push(KeyedView::new("undo-orphan", undo_view(&entry.message, cx)));
+        }
         for row in &self.model.display_rows {
-            let mut action_btns: Vec<KeyedView> = vec![
-                KeyedView::new(
-                    "edit",
-                    Button::new()
-                        .style(ButtonStyle::Accent)
-                        .on_click(cx.message(Msg::EditLayout(row.device.clone())))
-                        .content("Edit layout"),
-                ),
-                KeyedView::new(
-                    "reset",
-                    Button::new().on_click(cx.message(Msg::ResetLayout(row.device.clone()))).content("Reset"),
-                ),
-            ];
-            for (target_dev, target_name) in &row.copy_targets {
-                action_btns.push(KeyedView::new(
-                    format!("copy-{target_dev}"),
-                    Button::new()
-                        .on_click(
-                            cx.message(Msg::CopyLayout { from: row.device.clone(), to: target_dev.clone() }),
-                        )
-                        .content(format!("Copy to {target_name}")),
-                ));
+            let card_view = KeyedView::new(row.source.row_key(), self.display_card(row, cx));
+            if row.inactive {
+                inactive_cards.push(card_view);
+            } else {
+                display_cards.push(card_view);
             }
-            let badge = if row.is_primary { format!("{} (Primary)", row.name) } else { row.name.clone() };
+        }
+        if !inactive_cards.is_empty() {
             display_cards.push(KeyedView::new(
-                row.device.clone(),
-                card(
-                    StackPanel::new().spacing(8.0).children((
-                        TextBlock::new().text(badge).font_weight(FontWeight::SEMI_BOLD),
-                        TextBlock::new()
-                            .text(format!("{} · {}", row.size_label, row.layout_summary))
-                            .font_size(12.0),
-                        StackPanel::new()
-                            .orientation(Orientation::Horizontal)
-                            .spacing(8.0)
-                            .keyed_children(action_btns),
-                    )),
-                ),
+                "inactive-hdr",
+                StackPanel::new().spacing(2.0).margin(Thickness::new(0.0, 8.0, 0.0, 0.0)).children((
+                    TextBlock::new()
+                        .text("Saved screens that aren't connected")
+                        .font_size(13.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("Grids you saved for other screens. Copy one to a connected screen with the same pixel size, or copy it to the clipboard for another PC or Mac.")
+                        .font_size(12.0)
+                        .text_wrapping(TextWrapping::Wrap),
+                )),
             ));
+            display_cards.extend(inactive_cards);
         }
 
         let mut items: Vec<KeyedView> = vec![KeyedView::new(
@@ -529,6 +543,141 @@ impl SettingsApp {
             section_heading("Display layouts"),
             StackPanel::new().spacing(8.0).keyed_children(display_cards),
         ))
+    }
+
+    /// One display row on the Snap page: connected (edit / reset / copy / paste) or inactive
+    /// (a saved grid of a screen that isn't connected: copy only).
+    fn display_card(&self, row: &DisplayRow, cx: &mut ViewContext<Self>) -> View {
+        let m = &self.model;
+        let row_key = row.source.row_key();
+        let mut items: Vec<KeyedView> = Vec::new();
+
+        let title = if row.is_primary { format!("{} (Primary)", row.name) } else { row.name.clone() };
+        let title_text =
+            TextBlock::new().text(title).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap);
+        if row.inactive {
+            items.push(KeyedView::new(
+                "title",
+                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(8.0).children(
+                    (
+                        Border::new()
+                            .grid_column(0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .content(title_text),
+                        Border::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .content(inactive_badge()),
+                    ),
+                ),
+            ));
+        } else {
+            items.push(KeyedView::new("title", title_text));
+        }
+        let subtitle = if row.inactive {
+            format!("Not connected · {} · {}", row.size_label, row.layout_summary)
+        } else {
+            format!("{} · {}", row.size_label, row.layout_summary)
+        };
+        items.push(KeyedView::new(
+            "subtitle",
+            TextBlock::new().text(subtitle).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+        ));
+
+        // Edit / Reset only for connected screens.
+        if !row.inactive {
+            items.push(KeyedView::new(
+                "layout-actions",
+                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                    Button::new()
+                        .automation_name(format!("Edit layout of {}", row.name))
+                        .style(ButtonStyle::Accent)
+                        .on_click(cx.message(Msg::EditLayout(row.device.clone())))
+                        .content("Edit layout"),
+                    Button::new()
+                        .automation_name(format!("Reset layout of {}", row.name))
+                        .on_click(cx.message(Msg::ResetLayout(row.device.clone())))
+                        .content("Reset"),
+                )),
+            ));
+        }
+
+        // Clipboard: Copy grid on every row, Paste grid on connected rows.
+        let mut grid_btns: Vec<KeyedView> =
+            vec![KeyedView::new(
+                "copy-grid",
+                Button::new()
+                    .automation_name("Copy grid")
+                    .on_click(cx.message(Msg::CopyGrid(row.source.clone())))
+                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        SymbolIcon::new().symbol(Symbol::Copy),
+                        TextBlock::new().text("Copy grid"),
+                    ))),
+            )];
+        if !row.inactive {
+            grid_btns.push(KeyedView::new(
+                "paste-grid",
+                Button::new()
+                    .automation_name("Paste grid")
+                    .on_click(cx.message(Msg::PasteGrid(row.device.clone())))
+                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        SymbolIcon::new().symbol(Symbol::Paste),
+                        TextBlock::new().text("Paste grid"),
+                    ))),
+            ));
+        }
+        items.push(KeyedView::new(
+            "grid-actions",
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).keyed_children(grid_btns),
+        ));
+
+        // Copy to connected screens with the same pixel size: one per line so long names wrap.
+        if !row.copy_targets.is_empty() {
+            let copy_btns: Vec<KeyedView> = row
+                .copy_targets
+                .iter()
+                .map(|(dev, name)| {
+                    let label = format!("Copy grid to {name}");
+                    KeyedView::new(
+                        format!("copy-to-{dev}"),
+                        Button::new()
+                            .automation_name(label.clone())
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .on_click(
+                                cx.message(Msg::CopyLayout { from: row.source.clone(), to: dev.clone() }),
+                            )
+                            .content(TextBlock::new().text(label).text_wrapping(TextWrapping::Wrap)),
+                    )
+                })
+                .collect();
+            items.push(KeyedView::new("copy-to", StackPanel::new().spacing(8.0).keyed_children(copy_btns)));
+        }
+        if let Some(reason) = &row.copy_blocked {
+            items.push(KeyedView::new(
+                "copy-blocked",
+                TextBlock::new().text(reason.clone()).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+
+        if let Some(p) = m.pending_paste.as_ref().filter(|p| !row.inactive && p.device == row.device) {
+            items.push(KeyedView::new("paste-confirm", paste_confirmation(p, cx)));
+        }
+        if let Some(entry) = m.undo.as_ref().filter(|u| !row.inactive && u.device == row.device) {
+            items.push(KeyedView::new("undo", undo_view(&entry.message, cx)));
+        }
+        if let Some(n) = m.row_notice.as_ref().filter(|n| n.row_key == row_key) {
+            items.push(KeyedView::new(
+                "row-notice",
+                InfoBar::new()
+                    .automation_name(if n.is_err { "Grid problem" } else { "Grid copied" })
+                    .message(n.text.clone())
+                    .severity(if n.is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
+                    .is_open(true)
+                    .is_closable(true)
+                    .on_closed(cx.message(Msg::DismissRowNotice)),
+            ));
+        }
+        card(StackPanel::new().spacing(8.0).keyed_children(items))
     }
 
     fn view_screenshot(&self, cx: &mut ViewContext<Self>) -> View {
@@ -899,6 +1048,76 @@ fn caps_notice_view(notice: &CapsNotice, cx: &mut ViewContext<SettingsApp>) -> V
     } else {
         bar.into()
     }
+}
+
+/// Small neutral pill marking a saved screen that isn't connected (theme brushes only, so it
+/// reads in light and dark).
+fn inactive_badge() -> View {
+    Border::new()
+        .background(ThemeBrush::SolidBackground)
+        .border_brush(ThemeBrush::CardStroke)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(4.0))
+        .padding(Thickness::new(8.0, 2.0, 8.0, 2.0))
+        .content(TextBlock::new().text("Inactive").font_size(12.0).font_weight(FontWeight::SEMI_BOLD))
+}
+
+/// Inline confirmation for a pasted grid (in the target row; never modal, so the tray and the
+/// rest of the window stay usable). Like the other notices, the buttons sit under the bar
+/// because windows-reactor 0.100's `InfoBar` has no `ActionButton`.
+fn paste_confirmation(p: &PendingPaste, cx: &mut ViewContext<SettingsApp>) -> View {
+    let l = &p.plan.layout;
+    let mut message =
+        format!("“{}” ({}) from {} · {}.", l.name, zones_label(l.zones.len()), p.source_name, p.source_size);
+    if p.plan.adjusted {
+        message.push_str(&format!(" {ADJUSTED_NOTE}."));
+    }
+    match &p.replaces_name {
+        Some(old) => message.push_str(&format!(
+            " It replaces the current grid “{old}” on {} (that grid stays saved).",
+            p.target_name
+        )),
+        None => message.push_str(&format!(" {} has no saved grid yet.", p.target_name)),
+    }
+    StackPanel::new().spacing(8.0).children((
+        InfoBar::new()
+            .automation_name("Pasted grid preview")
+            .title(format!("Use this grid on {}?", p.target_name))
+            .message(message)
+            .severity(InfoBarSeverity::Informational)
+            .is_open(true)
+            .is_closable(false),
+        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+            Button::new()
+                .automation_name("Apply pasted grid")
+                .style(ButtonStyle::Accent)
+                .on_click(cx.message(Msg::ApplyPaste))
+                .content("Apply"),
+            Button::new()
+                .automation_name("Cancel pasted grid")
+                .on_click(cx.message(Msg::CancelPaste))
+                .content("Cancel"),
+        )),
+    ))
+}
+
+/// Success notice after a grid was applied, with the one-shot Undo.
+fn undo_view(message: &str, cx: &mut ViewContext<SettingsApp>) -> View {
+    StackPanel::new().spacing(8.0).children((
+        InfoBar::new()
+            .automation_name("Grid applied")
+            .title("Grid applied")
+            .message(message.to_string())
+            .severity(InfoBarSeverity::Success)
+            .is_open(true)
+            .is_closable(true)
+            .on_closed(cx.message(Msg::DismissUndo)),
+        Button::new()
+            .automation_name("Undo grid change")
+            .horizontal_alignment(HorizontalAlignment::Left)
+            .on_click(cx.message(Msg::UndoGrid))
+            .content("Undo"),
+    ))
 }
 
 fn page_header(title: &str, subtitle: &str) -> View {

@@ -8,7 +8,11 @@ A crash-resistant, native Rust desktop utility for Windows 10/11 (Windows port o
 - **Snap:** Hold `Shift` (or `Ctrl` / `Alt`) while dragging any window to preview custom
   physical-pixel snap zones on the current monitor. Hover near a shared edge or junction to snap
   across combined zones. Compensates Windows 11 invisible DWM resize borders and retries clamped
-  windows automatically.
+  windows automatically. Settings → Snap also lists grids saved for screens that aren't connected
+  ("Inactive"), copies a grid to any connected screen with the same pixel size (scale may differ;
+  zones are fitted to the taskbar if needed, with one-click Undo), and moves grids between PCs and
+  Macs through the clipboard with **Copy grid** / **Paste grid** (format:
+  [docs/snap-grid-format.md](docs/snap-grid-format.md)).
 - **Native Layout Editor:** Full-screen direct-manipulation editor per display with linked divider
   drags, magnetic snapping to other zones and existing windows, split/merge/equalize, numeric
   `(x, y, w, h)` editing, starter templates, undo/redo, and clickable discard confirmation.
@@ -83,7 +87,7 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
 
 ```powershell
 .\scripts\build-msix.ps1 `
-  -Version "0.1.3.0" `
+  -Version "0.1.4.0" `
   -IdentityName "YourPublisher.NewborgWinUtils" `
   -Publisher "CN=YOUR-PARTNER-CENTER-PUBLISHER-GUID" `
   -PublisherDisplayName "Your Publisher Display Name"
@@ -94,6 +98,13 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
 ```powershell
 # Runs --selftest (real SendInput Shift-drag snap test) and --selftest-shot (window capture + PNG check)
 .\scripts\test-snap.ps1
+
+# Snap grid exchange (catalog, inactive listing, copy, real-clipboard JSON round trip, scaled paste,
+# undo) in a throw-away state directory; never touches your layouts. Prints PASS/FAIL per step.
+$env:NEWBORG_STATE_DIR = Join-Path $env:TEMP "newborg-gridtest-$(Get-Random)"
+.\newborg-win-utils.exe --selftest-gridtransfer | Out-Host; $LASTEXITCODE
+Get-Content "$env:NEWBORG_STATE_DIR\gridtransfer-selftest.txt"
+Remove-Item Env:NEWBORG_STATE_DIR
 ```
 
 ## Caps2Ctrl helper (manual test without UAC or HKLM)

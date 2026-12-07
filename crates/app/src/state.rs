@@ -4,6 +4,7 @@ use crate::overlay::{SnapOverlays, ToastFlyout};
 use newborg_core::display::MonitorInfo;
 use newborg_core::drag::DragMachine;
 use newborg_core::duo::{DisplayProfiles, TopologySettler};
+use newborg_core::gridtransfer::DisplayCatalog;
 use newborg_core::health::HookHealth;
 use newborg_core::layout::LayoutDocument;
 use newborg_core::library::LayoutLibrary;
@@ -156,6 +157,21 @@ impl AppState {
 
     pub fn refresh_monitors(&mut self) {
         self.monitors = monitors::enumerate();
+    }
+
+    /// Remembers the names of the connected monitors in `display-catalog.json` so Settings can
+    /// name grids of screens that are later disconnected. Called only after a settled display
+    /// change; reads one small file and writes only when a name is new or changed.
+    pub fn record_display_names(&self) {
+        if !self.layouts.persist {
+            return;
+        }
+        let store = DisplayCatalog::store(&paths::local_state_dir(), StdFs);
+        if let Err(e) =
+            DisplayCatalog::record_connected(&store, self.monitors.iter().map(|m| (&m.key, m.name.as_str())))
+        {
+            log::warn!("display-catalog.json not saved: {e}");
+        }
     }
 
     /// Returns the active layout for `monitor`, creating and persisting the starter default

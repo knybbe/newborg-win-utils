@@ -1,5 +1,5 @@
 {
-  "description": "Display identity. 'monitor' facts -> DisplayLayoutKey (logical size = pixels / scale, rounded); copy compatibility between keys; EDID manufacturer decoding (raw DISPLAYCONFIG edidManufactureId -> PnP code).",
+  "description": "Display identity. 'monitor' facts -> DisplayLayoutKey (logical size = pixels / scale, rounded); copy compatibility between keys (oriented pixel size only; scale, logical size and rotation label may differ); EDID manufacturer decoding (raw DISPLAYCONFIG edidManufactureId -> PnP code).",
   "keys": [
     {
       "monitor": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 150, "rotationDegrees": 0, "friendlyName": "DELL U2720Q"},
@@ -23,8 +23,7 @@
     {
       "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 150, "rotationDegrees": 0},
       "b": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
-      "compatible": false,
-      "reasonStartsWith": "Different scaling"
+      "compatible": true
     },
     {
       "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
@@ -41,8 +40,7 @@
     {
       "a": {"vendorId": 1, "productId": 2, "pixelWidth": 2160, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
       "b": {"vendorId": 1, "productId": 2, "pixelWidth": 2160, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 90},
-      "compatible": false,
-      "reasonStartsWith": "Different rotation"
+      "compatible": true
     }
   ],
   "edidManufacturer": [

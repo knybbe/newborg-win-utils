@@ -4,12 +4,16 @@
 use newborg_core::conflicts::{FancyZonesConflict, FancyZonesInfo, fancyzones_conflict};
 use newborg_core::display::MonitorInfo;
 use newborg_core::duo::{Arrangement, CombinationKey, DisplayProfiles, DuoConnection};
+use newborg_core::gridtransfer::{
+    self, DisplayCatalog, GridTransfer, ImportPlan, UndoGrid, inactive_displays, pixel_mismatch_message,
+    plan_import,
+};
 use newborg_core::hotkeys::HotkeyAction;
 use newborg_core::ipc::{StartupView, TrayCommand};
 use newborg_core::keymap::{
     self, Caps2CtrlState, HelperExit, HelperRequest, backup_file_name, backup_json, caps2ctrl_state_of,
 };
-use newborg_core::layout::LayoutDocument;
+use newborg_core::layout::{LayoutDocument, LayoutId, ZoneLayout};
 use newborg_core::library::LayoutLibrary;
 use newborg_core::settings::AppSettings;
 use newborg_core::store::{JsonFileStore, Persisted, StdFs};
@@ -17,7 +21,7 @@ use newborg_platform::displayconfig::DisplayConfig;
 use newborg_platform::keyboard::{
     ElevatedOutcome, ScancodeMapLocation, read_scancode_map, run_elevated_and_wait, sign_out,
 };
-use newborg_platform::{Hwnd, conflicts, ipc, monitors, paths, process, startup, theme};
+use newborg_platform::{Hwnd, clipboard, conflicts, ipc, monitors, paths, process, startup, theme};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -86,14 +90,71 @@ impl CapsJob {
     }
 }
 
+/// Where a grid comes from: a connected display (by device) or a saved grid of a display that is
+/// not connected (by its layout id).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GridSource {
+    Connected(String),
+    Saved(LayoutId),
+}
+
+impl GridSource {
+    /// Stable key for the row in the view.
+    pub fn row_key(&self) -> String {
+        match self {
+            Self::Connected(device) => device.clone(),
+            Self::Saved(id) => format!("saved-{id}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DisplayRow {
+    pub source: GridSource,
+    /// GDI device for connected rows, empty for inactive ones.
     pub device: String,
     pub name: String,
     pub size_label: String,
     pub is_primary: bool,
+    /// A saved grid of a display that is not connected.
+    pub inactive: bool,
     pub layout_summary: String,
-    pub copy_targets: Vec<(String, String)>, // (device, name)
+    /// Connected displays with the same pixel size: (device, name).
+    pub copy_targets: Vec<(String, String)>,
+    /// Why this inactive grid can't be copied to any connected screen.
+    pub copy_blocked: Option<String>,
+}
+
+/// A decoded grid waiting for the user to confirm it in the target row.
+#[derive(Clone, Debug)]
+pub struct PendingPaste {
+    pub device: String,
+    pub target_name: String,
+    pub source_name: String,
+    pub source_size: String,
+    pub plan: ImportPlan,
+    /// Name of the target's current grid when the plan replaces it.
+    pub replaces_name: Option<String>,
+}
+
+/// The last applied grid (paste or copy); one-shot, in memory only.
+#[derive(Clone, Debug)]
+pub struct UndoEntry {
+    pub undo: UndoGrid,
+    pub device: String,
+    pub message: String,
+}
+
+/// A short result shown inside one display row.
+#[derive(Clone, Debug)]
+pub struct RowNotice {
+    pub row_key: String,
+    pub text: String,
+    pub is_err: bool,
+}
+
+pub fn zones_label(n: usize) -> String {
+    if n == 1 { "1 zone".into() } else { format!("{n} zones") }
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +192,11 @@ pub struct SettingsModel {
     /// Bumped when a toggle is refused before launching anything, so the switch is rebuilt from
     /// the registry state instead of staying where the user flicked it.
     pub caps_epoch: u32,
+    /// Remembered display names (`display-catalog.json`), refreshed with the hardware.
+    pub catalog: DisplayCatalog,
+    pub pending_paste: Option<PendingPaste>,
+    pub undo: Option<UndoEntry>,
+    pub row_notice: Option<RowNotice>,
 }
 
 impl SettingsModel {
@@ -165,6 +231,10 @@ impl SettingsModel {
             caps_busy: None,
             caps_notice: None,
             caps_epoch: 0,
+            catalog: DisplayCatalog::default(),
+            pending_paste: None,
+            undo: None,
+            row_notice: None,
         };
         model.refresh_keyboard();
         model.refresh_hardware();
@@ -355,11 +425,21 @@ impl SettingsModel {
         self.layouts = Persisted::load(layouts_store, LayoutDocument::default);
         self.library = LayoutLibrary::new(self.layouts.value.clone());
 
+        // Remember the names of connected displays (written only when one is new or renamed).
+        let catalog_store = DisplayCatalog::store(&dir, StdFs);
+        let mut catalog = DisplayCatalog::load(&catalog_store);
+        let changed = catalog.update(self.monitors.iter().map(|m| (&m.key, m.name.as_str())));
+        let saved = if changed { catalog_store.save(&catalog) } else { Ok(()) };
+        if let Err(e) = saved {
+            log::warn!("display-catalog.json not saved: {e}");
+        }
+        self.catalog = catalog;
+
         let mut rows = Vec::with_capacity(self.monitors.len());
         for m in &self.monitors {
             let active = self.library.active_layout(&m.key);
             let layout_summary = match active {
-                Some(l) => format!("{} ({} zones)", l.name, l.zones.len()),
+                Some(l) => format!("{} ({})", l.name, zones_label(l.zones.len())),
                 None => "Default (created on first snap)".into(),
             };
             let copy_targets: Vec<(String, String)> = self
@@ -371,15 +451,59 @@ impl SettingsModel {
                 .map(|other| (other.device.clone(), other.name.clone()))
                 .collect();
             rows.push(DisplayRow {
+                source: GridSource::Connected(m.device.clone()),
                 device: m.device.clone(),
                 name: m.name.clone(),
                 size_label: m.key.size_label(),
                 is_primary: m.is_primary,
+                inactive: false,
                 layout_summary,
                 copy_targets,
+                copy_blocked: None,
+            });
+        }
+        let connected: Vec<_> = self.monitors.iter().map(|m| m.key.clone()).collect();
+        for d in inactive_displays(&self.library, &connected, &self.catalog) {
+            let copy_targets: Vec<(String, String)> = self
+                .monitors
+                .iter()
+                .filter(|m| m.key.is_copy_compatible(d.key))
+                .map(|m| (m.device.clone(), m.name.clone()))
+                .collect();
+            let grid_px = (d.key.pixel_width, d.key.pixel_height);
+            let copy_blocked = match self.monitors.as_slice() {
+                _ if !copy_targets.is_empty() => None,
+                [] => None,
+                [only] => Some(pixel_mismatch_message(
+                    grid_px,
+                    &only.name,
+                    (only.key.pixel_width, only.key.pixel_height),
+                )),
+                _ => Some(format!(
+                    "This grid is for a {} screen, and none of the connected screens has that pixel size. A grid can only be copied to a screen with the same pixel size.",
+                    d.key.pixel_label()
+                )),
+            };
+            rows.push(DisplayRow {
+                source: GridSource::Saved(d.layout.id),
+                device: String::new(),
+                name: d.name,
+                size_label: d.key.pixel_label(),
+                is_primary: false,
+                inactive: true,
+                layout_summary: format!("{} ({})", d.layout.name, zones_label(d.layout.zones.len())),
+                copy_targets,
+                copy_blocked,
             });
         }
         self.display_rows = rows;
+        // A pending paste for a screen that is gone can't be applied any more.
+        let paste_target_gone = self.pending_paste.as_ref().is_some_and(|p| {
+            !self.monitors.iter().any(|m| m.device == p.device && m.key == p.plan.layout.display_key)
+        });
+        if paste_target_gone {
+            self.pending_paste = None;
+        }
 
         self.duo = Self::build_duo_summary(&self.profiles.value, self.settings.value.displays.enabled);
     }
@@ -502,30 +626,234 @@ impl SettingsModel {
         }
     }
 
-    pub fn copy_layout(&mut self, from_device: &str, to_device: &str) {
-        let src = self.monitors.iter().find(|m| m.device == from_device).cloned();
-        let dst = self.monitors.iter().find(|m| m.device == to_device).cloned();
-        if let (Some(src), Some(dst)) = (src, dst) {
-            let (layout_opt, created) = self.library.ensure_layout(&src.key, src.usable_local());
-            if let Some(layout) = layout_opt {
-                match self.library.copy_and_activate(layout.id, &dst.key, Some(dst.usable_local())) {
-                    Ok(_) => {
-                        let doc = self.library.document.clone();
-                        let _ = self.layouts.update(|d| *d = doc);
-                        self.notify_tray(&TrayCommand::Reload);
-                        self.refresh_hardware();
-                        self.notice =
-                            Some((format!("Copied layout from {} to {}.", src.name, dst.name), false));
-                    }
-                    Err(e) => {
-                        if created {
-                            self.library.remove(layout.id);
-                        }
-                        self.notice = Some((e.to_string(), true));
-                    }
-                }
+    fn set_row_notice(&mut self, row_key: String, text: impl Into<String>, is_err: bool) {
+        self.row_notice = Some(RowNotice { row_key, text: text.into(), is_err });
+    }
+
+    /// Owner window for clipboard writes (`SetClipboardData` needs one of ours).
+    fn clipboard_owner() -> Hwnd {
+        process::find_settings_window().unwrap_or(Hwnd::NULL)
+    }
+
+    /// The grid a row shows and its display name. For a connected display the source is its
+    /// active layout (`None` when it has none yet).
+    fn grid_of(&self, source: &GridSource) -> Option<(ZoneLayout, String)> {
+        match source {
+            GridSource::Connected(device) => {
+                let m = self.monitors.iter().find(|m| &m.device == device)?;
+                self.library.active_layout(&m.key).map(|l| (l.clone(), m.name.clone()))
+            }
+            GridSource::Saved(id) => {
+                let l = self.library.layout(*id)?;
+                let name = self.catalog.lookup(&l.display_key).unwrap_or_default().to_string();
+                Some((l.clone(), name))
             }
         }
+    }
+
+    /// "Copy grid": the row's active grid as `newborg-snap-grid` JSON on the clipboard.
+    pub fn copy_grid_to_clipboard(&mut self, source: &GridSource) {
+        self.refresh_hardware();
+        let row_key = source.row_key();
+        let Some((layout, name)) = self.grid_of(source) else {
+            let text = match source {
+                GridSource::Connected(_) => "This screen has no saved grid yet.",
+                GridSource::Saved(_) => "That saved grid no longer exists.",
+            };
+            self.set_row_notice(row_key, text, true);
+            return;
+        };
+        let json = GridTransfer::from_layout(&layout, &name).encode();
+        match clipboard::set_text(Self::clipboard_owner(), &json) {
+            Ok(()) => self.set_row_notice(
+                row_key,
+                format!(
+                    "Copied “{}” ({}). Use “Paste grid” on a screen with the same pixel size, on this PC or in Newborg on a Mac.",
+                    layout.name,
+                    zones_label(layout.zones.len())
+                ),
+                false,
+            ),
+            Err(e) => self.set_row_notice(row_key, format!("Couldn't use the clipboard ({e}). Try again."), true),
+        }
+    }
+
+    /// "Paste grid": reads and checks the clipboard, then shows the confirmation in the row.
+    pub fn paste_grid(&mut self, device: &str) {
+        self.refresh_hardware();
+        self.pending_paste = None;
+        let row_key = device.to_string();
+        let Some(m) = self.monitors.iter().find(|m| m.device == device).cloned() else {
+            self.notice = Some(("That screen is no longer connected.".into(), true));
+            return;
+        };
+        let text = match clipboard::get_text(Self::clipboard_owner(), gridtransfer::MAX_BYTES + 1) {
+            Ok(t) => t.unwrap_or_default(),
+            Err(e) => {
+                self.set_row_notice(row_key, format!("Couldn't read the clipboard ({e}). Try again."), true);
+                return;
+            }
+        };
+        let grid = match gridtransfer::decode(&text) {
+            Ok(g) => g,
+            Err(e) => {
+                self.set_row_notice(row_key, e.to_string(), true);
+                return;
+            }
+        };
+        let active = self.library.active_layout(&m.key);
+        match plan_import(&grid, &m.key, &m.name, &m.usable_local(), active) {
+            Ok(plan) => {
+                self.row_notice = None;
+                self.pending_paste = Some(PendingPaste {
+                    device: m.device.clone(),
+                    target_name: m.name.clone(),
+                    source_name: grid.display_name_or_default().to_string(),
+                    source_size: grid.size_label(),
+                    replaces_name: plan.replaces.then(|| active.map(|l| l.name.clone())).flatten(),
+                    plan,
+                });
+            }
+            Err(e) => self.set_row_notice(row_key, e.to_string(), true),
+        }
+    }
+
+    pub fn cancel_paste(&mut self) {
+        self.pending_paste = None;
+    }
+
+    /// "Apply" on the confirmation card.
+    pub fn apply_paste(&mut self) {
+        let Some(p) = self.pending_paste.take() else { return };
+        self.refresh_hardware();
+        let still_there = self.monitors.iter().any(|m| {
+            m.device == p.device
+                && m.key == p.plan.layout.display_key
+                && m.usable_local() == p.plan.layout.usable_rect
+        });
+        if !still_there {
+            self.set_row_notice(p.device, "The screen changed since you pasted. Paste the grid again.", true);
+            return;
+        }
+        let message = format!("“{}” is now the grid of {}.", p.plan.layout.name, p.target_name);
+        self.apply_grid(p.device, p.plan.layout, message);
+    }
+
+    /// Adds and activates a planned layout, saves `layouts.json`, tells the tray and offers Undo.
+    fn apply_grid(&mut self, device: String, layout: ZoneLayout, message: String) {
+        if self.layouts.load_error().is_some() {
+            self.set_row_notice(
+                device,
+                "Layouts can't be saved until the configuration files are repaired (see the notice above).",
+                true,
+            );
+            return;
+        }
+        let before = self.library.clone();
+        let undo = match UndoGrid::apply(&mut self.library, layout) {
+            Ok(u) => u,
+            Err(e) => {
+                self.set_row_notice(device, e.to_string(), true);
+                return;
+            }
+        };
+        if let Err(e) = self.persist_library() {
+            self.library = before;
+            self.set_row_notice(device, format!("Couldn't save the layouts ({e}). Nothing changed."), true);
+            return;
+        }
+        self.row_notice = None;
+        self.undo = Some(UndoEntry { undo, device, message });
+        self.refresh_hardware();
+    }
+
+    /// Writes the in-memory library to `layouts.json` and asks the tray to reload it.
+    fn persist_library(&mut self) -> Result<(), String> {
+        let doc = self.library.document.clone();
+        self.layouts.update(|d| *d = doc).map_err(|e| e.to_string())?;
+        self.notify_tray(&TrayCommand::Reload);
+        Ok(())
+    }
+
+    /// One-shot undo of the last applied grid.
+    pub fn undo_grid(&mut self) {
+        let Some(entry) = self.undo.take() else { return };
+        self.refresh_hardware(); // Work on what is on disk now.
+        if self.layouts.load_error().is_some() {
+            self.notice =
+                Some(("Layouts can't be saved until the configuration files are repaired.".into(), true));
+            return;
+        }
+        let before = self.library.clone();
+        if !entry.undo.undo(&mut self.library) {
+            self.notice = Some(("Nothing to undo: that grid was already changed or removed.".into(), true));
+            return;
+        }
+        match self.persist_library() {
+            Ok(()) => {
+                self.refresh_hardware();
+                self.set_row_notice(entry.device, "Undone. The previous grid is back.", false);
+            }
+            Err(e) => {
+                self.library = before;
+                self.notice = Some((format!("Couldn't save the layouts ({e}). Nothing changed."), true));
+            }
+        }
+    }
+
+    /// "Copy grid to <screen>": from a connected or inactive row onto a connected display with
+    /// the same pixel size (exact or proportionally fitted, see `docs/snap-grid-format.md`).
+    pub fn copy_layout(&mut self, from: &GridSource, to_device: &str) {
+        self.refresh_hardware();
+        self.pending_paste = None;
+        let Some(dst) = self.monitors.iter().find(|m| m.device == to_device).cloned() else {
+            self.notice = Some(("That screen is no longer connected.".into(), true));
+            return;
+        };
+        let (layout, src_name, created) = match from {
+            GridSource::Connected(device) => {
+                let Some(src) = self.monitors.iter().find(|m| &m.device == device).cloned() else {
+                    self.notice = Some(("That screen is no longer connected.".into(), true));
+                    return;
+                };
+                // A screen without a grid yet copies the default it would get on first snap.
+                let (layout, created) = self.library.ensure_layout(&src.key, src.usable_local());
+                let Some(layout) = layout else {
+                    self.set_row_notice(
+                        from.row_key(),
+                        "This screen's grid doesn't fit its usable area any more. Edit it first.",
+                        true,
+                    );
+                    return;
+                };
+                (layout, src.name, created)
+            }
+            GridSource::Saved(_) => match self.grid_of(from) {
+                Some((l, name)) => (l, name, false),
+                None => {
+                    self.notice = Some(("That saved grid no longer exists.".into(), true));
+                    return;
+                }
+            },
+        };
+        let grid = GridTransfer::from_layout(&layout, &src_name);
+        let active = self.library.active_layout(&dst.key);
+        let plan = match plan_import(&grid, &dst.key, &dst.name, &dst.usable_local(), active) {
+            Ok(p) => p,
+            Err(e) => {
+                if created {
+                    self.library.remove(layout.id);
+                }
+                self.set_row_notice(from.row_key(), e.to_string(), true);
+                return;
+            }
+        };
+        let from_label =
+            if src_name.trim().is_empty() { gridtransfer::SAVED_SCREEN } else { src_name.as_str() };
+        let adjusted =
+            if plan.adjusted { " Zones were adjusted slightly to fit its usable area." } else { "" };
+        let message = format!("Copied “{}” from {from_label} to {}.{adjusted}", plan.layout.name, dst.name);
+        self.apply_grid(dst.device.clone(), plan.layout, message);
     }
 
     pub fn reset_layout(&mut self, device: &str) {

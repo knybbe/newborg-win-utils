@@ -1,15 +1,18 @@
-//! Clipboard image output: writes both `CF_DIBV5` (broad Win32 compatibility) and the `"PNG"`
-//! clipboard format (lossless alpha/PNG for modern apps).
+//! Clipboard access:
+//! * image output: writes both `CF_DIBV5` (broad Win32 compatibility) and the `"PNG"` clipboard
+//!   format (lossless alpha/PNG for modern apps);
+//! * plain text (`CF_UNICODETEXT`) in and out, used for snap grid exchange.
 
 use crate::util::{wide, Hwnd};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{GlobalFree, HANDLE};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::CF_DIBV5;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::{CF_DIBV5, CF_UNICODETEXT};
 
 const LCS_SRGB: u32 = 0x7352_4742; // 'sRGB'
 
@@ -83,18 +86,7 @@ pub fn set_image(
     png_bytes: &[u8],
 ) -> Result<(), String> {
     let dib = build_dibv5(width, height, bgra_top_down)?;
-    let mut opened = false;
-    for _ in 0..8 {
-        // SAFETY: OpenClipboard can transiently fail if another app holds the clipboard; retry briefly.
-        if unsafe { OpenClipboard(owner.opt()) }.is_ok() {
-            opened = true;
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(15));
-    }
-    if !opened {
-        return Err("could not open clipboard".into());
-    }
+    open_clipboard(owner)?;
     let result = (|| {
         // SAFETY: clipboard is open.
         unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
@@ -106,6 +98,74 @@ pub fn set_image(
             set_hglobal(png_fmt, png_bytes)?;
         }
         Ok(())
+    })();
+    // SAFETY: always balance OpenClipboard.
+    let _ = unsafe { CloseClipboard() };
+    result
+}
+
+/// Opens the clipboard, retrying briefly while another app holds it. Every `Ok` must be balanced
+/// with `CloseClipboard`.
+fn open_clipboard(owner: Hwnd) -> Result<(), String> {
+    for _ in 0..8 {
+        // SAFETY: OpenClipboard can transiently fail if another app holds the clipboard; retry briefly.
+        if unsafe { OpenClipboard(owner.opt()) }.is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    Err("could not open clipboard".into())
+}
+
+/// Replaces the clipboard contents with `text` as `CF_UNICODETEXT`. `owner` should be a window of
+/// this process (with a NULL owner, `SetClipboardData` fails after `EmptyClipboard`).
+pub fn set_text(owner: Hwnd, text: &str) -> Result<(), String> {
+    let bytes: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_ne_bytes).collect();
+    open_clipboard(owner)?;
+    let result = (|| {
+        // SAFETY: clipboard is open.
+        unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
+        set_hglobal(u32::from(CF_UNICODETEXT.0), &bytes)
+    })();
+    // SAFETY: always balance OpenClipboard.
+    let _ = unsafe { CloseClipboard() };
+    result
+}
+
+/// Reads `CF_UNICODETEXT` from the clipboard; `Ok(None)` when it holds no text. At most
+/// `max_units` UTF-16 code units are read (longer text is cut there, so a caller enforcing a
+/// size limit still sees that it was exceeded).
+pub fn get_text(owner: Hwnd, max_units: usize) -> Result<Option<String>, String> {
+    // SAFETY: querying availability of a standard format; no clipboard access needed.
+    if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)) }.is_err() {
+        return Ok(None);
+    }
+    open_clipboard(owner)?;
+    let result = (|| {
+        // SAFETY: clipboard is open; the handle stays owned by the clipboard (never freed here).
+        let handle = match unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) } {
+            Ok(h) if !h.is_invalid() => h,
+            _ => return Ok(None),
+        };
+        let hmem = HGLOBAL(handle.0);
+        // SAFETY: `hmem` is the clipboard's CF_UNICODETEXT global memory block.
+        let size = unsafe { GlobalSize(hmem) };
+        // SAFETY: locking the clipboard-owned block for reading while the clipboard is open.
+        let ptr = unsafe { GlobalLock(hmem) } as *const u16;
+        if ptr.is_null() {
+            return Err("GlobalLock failed".to_string());
+        }
+        let units = (size / 2).min(max_units);
+        // SAFETY: `ptr` is valid and u16-aligned (GlobalAlloc memory) for `size` bytes while
+        // locked; we read at most `size / 2` units and stop at the first NUL.
+        let text = unsafe {
+            let slice = std::slice::from_raw_parts(ptr, units);
+            let end = slice.iter().position(|&u| u == 0).unwrap_or(slice.len());
+            String::from_utf16_lossy(&slice[..end])
+        };
+        // SAFETY: balancing the GlobalLock above.
+        let _ = unsafe { GlobalUnlock(hmem) };
+        Ok(Some(text))
     })();
     // SAFETY: always balance OpenClipboard.
     let _ = unsafe { CloseClipboard() };
