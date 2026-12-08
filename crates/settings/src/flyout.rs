@@ -779,19 +779,6 @@ impl FlyoutApp {
                 KeyedView::new(if custom_valid { "apply-on" } else { "apply-off" }, apply_view),
             ]);
 
-        // Reserve a fixed-height row below the custom inputs so "At least 50 px" / "At most 32768 px"
-        // never shifts the card or clips at the bottom of the flyout viewport (N4).
-        let hint_slot: View = if let Some(hint) = custom_hint {
-            Border::new().min_height(18.0).content(
-                TextBlock::new()
-                    .text(hint)
-                    .font_size(11.5)
-                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
-                    .text_wrapping(TextWrapping::Wrap),
-            )
-        } else {
-            Border::new().min_height(18.0).into()
-        };
         let exact_items: Vec<KeyedView> = vec![
             KeyedView::new(
                 "exact-hdr",
@@ -806,7 +793,6 @@ impl FlyoutApp {
             ),
             KeyedView::new("presets", preset_grid),
             KeyedView::new("custom", custom_row),
-            KeyedView::new("custom-hint-slot", hint_slot),
         ];
         let exact_card = flyout_card(StackPanel::new().spacing(6.0).keyed_children(exact_items));
 
@@ -825,6 +811,18 @@ impl FlyoutApp {
     fn view_pinned_bottom(&self, cx: &mut ViewContext<Self>) -> View {
         let mut items: Vec<KeyedView> = Vec::new();
         if self.tab == FlyoutTab::Screenshot && self.settings.value.screenshot.enabled {
+            // The custom-size hint lives in the pinned area (outside the ScrollViewer) so
+            // "At least 50 px" / "At most 32768 px" is never clipped by the scroll viewport (N4).
+            if let Some(hint) = custom_size_hint(&self.custom_w, &self.custom_h) {
+                items.push(KeyedView::new(
+                    "custom-hint",
+                    TextBlock::new()
+                        .text(hint)
+                        .font_size(11.5)
+                        .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                        .text_wrapping(TextWrapping::Wrap),
+                ));
+            }
             if let Some(msg) = &self.status_message {
                 items.push(KeyedView::new(
                     "status",

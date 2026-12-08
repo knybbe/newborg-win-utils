@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const FLYOUT_WIDTH_DIP: f64 = 380.0;
 /// Preferred logical height of the flyout in DIPs (clamped to screen work area; includes space
 /// for the reserved custom-size validation hint row so it never clips).
-pub const FLYOUT_PREFERRED_HEIGHT_DIP: f64 = 664.0;
+pub const FLYOUT_PREFERRED_HEIGHT_DIP: f64 = 688.0;
 /// Minimum logical height of the flyout in DIPs.
 pub const FLYOUT_MIN_HEIGHT_DIP: f64 = 320.0;
 /// Preferred logical client size of the Settings window in DIPs.
