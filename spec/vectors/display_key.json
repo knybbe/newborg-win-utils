@@ -29,13 +29,13 @@
       "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
       "b": {"vendorId": 1, "productId": 2, "pixelWidth": 2560, "pixelHeight": 1440, "scalePercent": 100, "rotationDegrees": 0},
       "compatible": false,
-      "reasonStartsWith": "Different size"
+      "reasonStartsWith": "Different pixel size"
     },
     {
       "a": {"vendorId": 1, "productId": 2, "pixelWidth": 3840, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},
       "b": {"vendorId": 1, "productId": 2, "pixelWidth": 2160, "pixelHeight": 3840, "scalePercent": 100, "rotationDegrees": 90},
       "compatible": false,
-      "reasonStartsWith": "Different size"
+      "reasonStartsWith": "Different pixel size"
     },
     {
       "a": {"vendorId": 1, "productId": 2, "pixelWidth": 2160, "pixelHeight": 2160, "scalePercent": 100, "rotationDegrees": 0},

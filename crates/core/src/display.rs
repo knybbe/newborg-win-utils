@@ -72,7 +72,7 @@ impl DisplayLayoutKey {
     pub fn copy_incompatibility_reason(&self, other: &DisplayLayoutKey) -> Option<String> {
         if self.pixel_width != other.pixel_width || self.pixel_height != other.pixel_height {
             return Some(format!(
-                "Different size: {} × {} vs {} × {} px",
+                "Different pixel size: {} × {} vs {} × {} px",
                 self.pixel_width, self.pixel_height, other.pixel_width, other.pixel_height
             ));
         }
@@ -87,6 +87,17 @@ impl DisplayLayoutKey {
     /// Displays that report no model information must not silently share layouts.
     pub fn is_unknown_model(&self) -> bool {
         self.vendor_id == 0 && self.product_id == 0
+    }
+
+    /// Mac `sizeLabel`: "3840 × 2160 px · looks like 2560 × 1440" (the "looks like" part only
+    /// when scaled).
+    pub fn looks_like_label(&self) -> String {
+        let base = format!("{} × {} px", self.pixel_width, self.pixel_height);
+        if self.logical_width == self.pixel_width && self.logical_height == self.pixel_height {
+            base
+        } else {
+            format!("{base} · looks like {} × {}", self.logical_width, self.logical_height)
+        }
     }
 
     pub fn size_label(&self) -> String {
@@ -209,7 +220,7 @@ mod tests {
         assert!(!a.is_copy_compatible(&key(1, 2, (2160, 3840), 100, 90)));
         assert_eq!(
             a.copy_incompatibility_reason(&key(1, 2, (2560, 1440), 100, 0)).as_deref(),
-            Some("Different size: 3840 × 2160 vs 2560 × 1440 px")
+            Some("Different pixel size: 3840 × 2160 vs 2560 × 1440 px")
         );
     }
 

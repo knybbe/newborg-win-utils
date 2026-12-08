@@ -9,6 +9,18 @@ use crate::layout::{LayoutValidationError, Zone, ZoneLayout};
 
 const MAX_UNDO: usize = 200;
 
+/// Longest layout name typed in the editor.
+pub const MAX_NAME_CHARS: usize = 60;
+/// Placeholder of the empty name field (Mac `TextField("Layout name")`).
+pub const NAME_PLACEHOLDER: &str = "Layout name";
+/// Discard prompt (Mac `LayoutEditorController.requestCancel`).
+pub const DISCARD_TITLE: &str = "Discard your layout changes?";
+pub const DISCARD_TEXT: &str = "The last saved layout stays in place.";
+pub const DISCARD_BUTTON: &str = "Discard";
+pub const KEEP_EDITING_BUTTON: &str = "Keep Editing";
+/// Template menu button (Mac "Start From").
+pub const START_FROM: &str = "Start From ▾";
+
 /// An edge drag in progress.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EdgeDrag {
@@ -99,6 +111,30 @@ impl EditorSession {
         match &self.saved {
             Some(s) => &self.layout != s || self.name != s.name,
             None => true,
+        }
+    }
+
+    /// Types one character into the layout name field (control characters are ignored).
+    /// Returns true when the name changed.
+    pub fn type_name_char(&mut self, c: char) -> bool {
+        if c.is_control() || self.name.chars().count() >= MAX_NAME_CHARS {
+            return false;
+        }
+        self.name.push(c);
+        true
+    }
+
+    /// Backspace in the layout name field.
+    pub fn name_backspace(&mut self) -> bool {
+        self.name.pop().is_some()
+    }
+
+    /// The hint line under the toolbar (Mac `EditorToolbar`, Windows keys).
+    pub fn hint(&self) -> String {
+        match self.selection.len() {
+            0 => "Click a zone to select it, Ctrl-click to select more. Drag edges to resize; hold Alt to turn off magnetic snapping.".into(),
+            1 => "Exact size… sets x, y, width and height in px · arrows nudge the last edge, Shift for 10 px".into(),
+            n => format!("{n} zones selected"),
         }
     }
 
@@ -437,6 +473,28 @@ mod tests {
         assert_eq!(s.selection.len(), 2);
         s.click_zone(PixelPoint::new(1000, 10), true);
         assert_eq!(s.selection.len(), 1);
+    }
+
+    #[test]
+    fn name_field_editing_and_hint() {
+        let mut s = session();
+        s.name = String::new();
+        assert!(s.type_name_char('W'));
+        assert!(!s.type_name_char('\r'));
+        assert!(!s.type_name_char('\u{8}'));
+        assert!(s.type_name_char('ö'));
+        assert_eq!(s.name, "Wö");
+        assert!(s.name_backspace());
+        assert_eq!(s.name, "W");
+        for _ in 0..100 {
+            s.type_name_char('x');
+        }
+        assert_eq!(s.name.chars().count(), MAX_NAME_CHARS);
+        assert!(s.is_dirty());
+        s.selection.clear();
+        assert!(s.hint().starts_with("Click a zone to select it, Ctrl-click"));
+        s.selection = vec!["a".into(), "b".into()];
+        assert_eq!(s.hint(), "2 zones selected");
     }
 
     #[test]

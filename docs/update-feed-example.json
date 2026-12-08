@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "version": "0.1.15",
+  "minimumWindows": "10.0.19041",
+  "releaseNotes": "Aspect-ratio and custom window sizes in the Window menu.\nSnap layouts: Import… and Export All…, thumbnails and Copy to.\nCheck for Updates on About & Updates (manual only).\nSounds and pointer toasts after resizing, capturing and snapping.",
+  "msixbundleURL": "https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/NewborgWinUtils_0.1.15.0_x64_arm64.msixbundle",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

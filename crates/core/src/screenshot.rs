@@ -167,6 +167,16 @@ pub enum DimensionPreservation {
 }
 
 impl DimensionPreservation {
+    pub const ALL: [DimensionPreservation; 2] = [Self::PreserveWidth, Self::PreserveHeight];
+
+    /// Window menu / Settings wording (Mac segmented-control help texts).
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::PreserveWidth => "Keep width, adjust height",
+            Self::PreserveHeight => "Keep height, adjust width",
+        }
+    }
+
     pub fn short_label(self) -> &'static str {
         match self {
             Self::PreserveWidth => "Keep Width (Adjust Height)",
@@ -176,6 +186,30 @@ impl DimensionPreservation {
 }
 
 /// The size a window should get for an aspect ratio, keeping one dimension.
+/// The visible-frame target for resizing `current` to `ratio` inside `work` (aspect kept when
+/// the screen is too small, like the Mac app).
+pub fn aspect_resize_frame(
+    current: &PixelRect,
+    ratio: &AspectRatio,
+    keep: DimensionPreservation,
+    work: &PixelRect,
+) -> PixelRect {
+    let (w, h) = aspect_target_size(f64::from(current.width), f64::from(current.height), ratio, keep);
+    calculate_adjusted_frame(&RectF::from_px(current), w, h, Some(ratio), &RectF::from_px(work)).to_px()
+}
+
+/// The visible-frame target for an exact size inside `work`.
+pub fn exact_resize_frame(current: &PixelRect, width: i32, height: i32, work: &PixelRect) -> PixelRect {
+    calculate_adjusted_frame(
+        &RectF::from_px(current),
+        f64::from(width),
+        f64::from(height),
+        None,
+        &RectF::from_px(work),
+    )
+    .to_px()
+}
+
 pub fn aspect_target_size(
     width: f64,
     height: f64,
@@ -332,6 +366,27 @@ mod tests {
             aspect_target_size(10.0, 1080.0, &a("1:1"), DimensionPreservation::PreserveHeight),
             (1080.0, 1080.0)
         );
+    }
+
+    #[test]
+    fn resize_frames() {
+        let work = PixelRect::new(0, 0, 1920, 1032);
+        let cur = PixelRect::new(100, 100, 1200, 500);
+        assert_eq!(
+            aspect_resize_frame(&cur, &a("16:9"), DimensionPreservation::PreserveWidth, &work),
+            PixelRect::new(100, 100, 1200, 675)
+        );
+        assert_eq!(
+            aspect_resize_frame(&cur, &a("1:1"), DimensionPreservation::PreserveHeight, &work),
+            PixelRect::new(100, 100, 500, 500)
+        );
+        // 9:16 keeping width 1200 would be 2133 high: shrunk proportionally to the work area.
+        let r = aspect_resize_frame(&cur, &a("9:16"), DimensionPreservation::PreserveWidth, &work);
+        assert_eq!((r.y, r.height), (0, 1032));
+        assert_eq!(r.width, 581);
+        assert_eq!(exact_resize_frame(&cur, 1920, 1080, &work), PixelRect::new(0, 0, 1920, 1032));
+        assert_eq!(exact_resize_frame(&cur, 800, 600, &work), PixelRect::new(100, 100, 800, 600));
+        assert_eq!(DimensionPreservation::PreserveWidth.menu_label(), "Keep width, adjust height");
     }
 
     #[test]

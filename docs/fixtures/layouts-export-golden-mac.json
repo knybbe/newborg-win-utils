@@ -1,0 +1,107 @@
+{
+  "assignments" : [
+    {
+      "displayKey" : {
+        "logicalHeight" : 1117,
+        "logicalWidth" : 1728,
+        "pixelHeight" : 2234,
+        "pixelWidth" : 3456,
+        "productId" : 41012,
+        "rotationDegrees" : 0,
+        "vendorId" : 1552
+      },
+      "layoutId" : "5B0C3E3A-1F7E-4C55-9B7A-2D7A1C9E4F10"
+    }
+  ],
+  "coordinateSpace" : "display-mode-pixels-top-left",
+  "layouts" : [
+    {
+      "displayKey" : {
+        "logicalHeight" : 1117,
+        "logicalWidth" : 1728,
+        "pixelHeight" : 2234,
+        "pixelWidth" : 3456,
+        "productId" : 41012,
+        "rotationDegrees" : 0,
+        "vendorId" : 1552
+      },
+      "id" : "5B0C3E3A-1F7E-4C55-9B7A-2D7A1C9E4F10",
+      "name" : "Coding \/ Review",
+      "usableRect" : {
+        "height" : 2160,
+        "width" : 3456,
+        "x" : 0,
+        "y" : 74
+      },
+      "zones" : [
+        {
+          "id" : "zone-1",
+          "rect" : {
+            "height" : 2160,
+            "width" : 2304,
+            "x" : 0,
+            "y" : 74
+          }
+        },
+        {
+          "id" : "zone-2",
+          "rect" : {
+            "height" : 2160,
+            "width" : 1152,
+            "x" : 2304,
+            "y" : 74
+          }
+        }
+      ]
+    },
+    {
+      "displayKey" : {
+        "logicalHeight" : 2160,
+        "logicalWidth" : 3840,
+        "pixelHeight" : 2160,
+        "pixelWidth" : 3840,
+        "productId" : 16624,
+        "rotationDegrees" : 0,
+        "vendorId" : 4268
+      },
+      "id" : "C1D2E3F4-A5B6-4C7D-8E9F-0A1B2C3D4E5F",
+      "name" : "Three columns",
+      "usableRect" : {
+        "height" : 2136,
+        "width" : 3840,
+        "x" : 0,
+        "y" : 24
+      },
+      "zones" : [
+        {
+          "id" : "zone-1",
+          "rect" : {
+            "height" : 2136,
+            "width" : 1280,
+            "x" : 0,
+            "y" : 24
+          }
+        },
+        {
+          "id" : "zone-2",
+          "rect" : {
+            "height" : 2136,
+            "width" : 1280,
+            "x" : 1280,
+            "y" : 24
+          }
+        },
+        {
+          "id" : "zone-3",
+          "rect" : {
+            "height" : 2136,
+            "width" : 1280,
+            "x" : 2560,
+            "y" : 24
+          }
+        }
+      ]
+    }
+  ],
+  "schemaVersion" : 1
+}

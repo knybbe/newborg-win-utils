@@ -5,7 +5,7 @@
 use crate::display::MonitorInfo;
 use crate::geometry::PixelRect;
 use crate::layout::Zone;
-use crate::screenshot::WindowSizePreset;
+use crate::screenshot::{AspectRatio, DimensionPreservation, WindowSizePreset};
 use crate::selection::ZoneSelector;
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,16 @@ pub enum WindowCommand {
     ResizePreset {
         id: String,
     },
+    /// Aspect ratio (`AspectRatio::id`) with the remembered keep-width/height choice.
+    ResizeAspect {
+        id: String,
+    },
+    /// Remember Keep width / Keep height for aspect-ratio resizes (no resize).
+    SetKeep {
+        keep: DimensionPreservation,
+    },
+    /// Ask for a width and height, then resize.
+    CustomSize,
     Center,
     Capture,
 }
@@ -46,9 +56,15 @@ pub enum WindowCommand {
 const BASE_TOPMOST: u32 = 100;
 const BASE_CENTER: u32 = 101;
 const BASE_CAPTURE: u32 = 102;
+const BASE_CUSTOM: u32 = 103;
+const BASE_KEEP: u32 = 110;
+const BASE_ASPECT: u32 = 4_000;
 const BASE_MOVE: u32 = 1_000;
 const BASE_SNAP: u32 = 2_000;
 const BASE_RESIZE: u32 = 3_000;
+/// Title of the exact-size presets (Mac "Exact size (points)"; Windows sizes are physical px).
+pub const EXACT_SIZE_TITLE: &str = "Exact size (pixels)";
+
 /// Keeps the menu usable: at most this many combined-pair entries.
 pub const MAX_COMBINED: usize = 12;
 
@@ -68,6 +84,7 @@ impl WindowMenu {
     /// (monitor-local) are `zones`.
     pub fn build(
         topmost: bool,
+        keep: DimensionPreservation,
         monitors: &[MonitorInfo],
         current: Option<usize>,
         zones: &[Zone],
@@ -133,14 +150,32 @@ impl WindowMenu {
             items: snaps,
         });
 
-        // Resize ▸
+        // Aspect ratio ▸ (Mac chip order), then Keep width / Keep height.
+        let mut ratios = Vec::new();
+        for (i, a) in AspectRatio::standard_presets().into_iter().enumerate() {
+            let id = BASE_ASPECT + i as u32;
+            ratios.push(MenuItem::cmd(id, a.display_label()));
+            commands.push((id, WindowCommand::ResizeAspect { id: a.id }));
+        }
+        ratios.push(MenuItem::Separator);
+        for (i, k) in DimensionPreservation::ALL.into_iter().enumerate() {
+            let id = BASE_KEEP + i as u32;
+            ratios.push(MenuItem::Command { id, label: k.menu_label().into(), checked: k == keep, enabled: true });
+            commands.push((id, WindowCommand::SetKeep { keep: k }));
+        }
+        items.push(MenuItem::Submenu { label: "Aspect ratio".into(), enabled: true, items: ratios });
+
+        // Exact size (pixels) ▸
         let mut sizes = Vec::new();
         for (i, p) in WindowSizePreset::standard_presets().into_iter().enumerate() {
             let id = BASE_RESIZE + i as u32;
             sizes.push(MenuItem::cmd(id, format!("{} — {}", p.size_description(), p.name)));
             commands.push((id, WindowCommand::ResizePreset { id: p.id }));
         }
-        items.push(MenuItem::Submenu { label: "Resize".into(), enabled: true, items: sizes });
+        sizes.push(MenuItem::Separator);
+        sizes.push(MenuItem::cmd(BASE_CUSTOM, "Custom size…"));
+        commands.push((BASE_CUSTOM, WindowCommand::CustomSize));
+        items.push(MenuItem::Submenu { label: EXACT_SIZE_TITLE.into(), enabled: true, items: sizes });
 
         items.push(MenuItem::cmd(BASE_CENTER, "Center on display"));
         commands.push((BASE_CENTER, WindowCommand::Center));
@@ -204,7 +239,7 @@ mod tests {
             Zone::new("c", PixelRect::new(1280, 0, 640, 1032)),
         ];
         let mons = [mon("A", 0), mon("B", 1920)];
-        let m = WindowMenu::build(true, &mons, Some(1), &zones);
+        let m = WindowMenu::build(true, DimensionPreservation::PreserveHeight, &mons, Some(1), &zones);
         assert!(matches!(&m.items[0], MenuItem::Command { checked: true, .. }));
         assert_eq!(m.command(BASE_MOVE), Some(&WindowCommand::MoveToMonitor { index: 0 }));
         assert_eq!(m.command(BASE_MOVE + 1), None);
@@ -225,5 +260,46 @@ mod tests {
         assert_eq!(m.command(BASE_SNAP + 5), None);
         assert_eq!(m.command(BASE_CAPTURE), Some(&WindowCommand::Capture));
         assert_eq!(m.command(BASE_RESIZE), Some(&WindowCommand::ResizePreset { id: "1080p".into() }));
+        assert_eq!(m.command(BASE_CUSTOM), Some(&WindowCommand::CustomSize));
+        assert_eq!(m.command(BASE_ASPECT), Some(&WindowCommand::ResizeAspect { id: "4:9".into() }));
+        assert_eq!(
+            m.command(BASE_ASPECT + 12),
+            Some(&WindowCommand::ResizeAspect { id: "3:2".into() })
+        );
+        assert_eq!(m.command(BASE_ASPECT + 13), None);
+        assert_eq!(
+            m.command(BASE_KEEP + 1),
+            Some(&WindowCommand::SetKeep { keep: DimensionPreservation::PreserveHeight })
+        );
+    }
+
+    #[test]
+    fn aspect_and_exact_size_submenus() {
+        let m = WindowMenu::build(false, DimensionPreservation::PreserveWidth, &[mon("A", 0)], Some(0), &[]);
+        let sub = |title: &str| {
+            m.items.iter().find_map(|i| match i {
+                MenuItem::Submenu { label, items, .. } if label == title => Some(items.clone()),
+                _ => None,
+            })
+        };
+        let ratios = sub("Aspect ratio").unwrap();
+        let labels: Vec<String> = ratios
+            .iter()
+            .filter_map(|i| match i {
+                MenuItem::Command { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "4:9", "8:9", "12:9", "16:9", "24:9", "32:9", "40:9", "21:9", "16:10", "4:3", "1:1", "9:16",
+                "3:2", "Keep width, adjust height", "Keep height, adjust width"
+            ]
+        );
+        assert!(ratios.iter().any(|i| matches!(i, MenuItem::Command { label, checked: true, .. } if label.starts_with("Keep width"))));
+        let sizes = sub("Exact size (pixels)").unwrap();
+        assert!(matches!(sizes.last(), Some(MenuItem::Command { label, .. }) if label == "Custom size…"));
+        assert!(sub("Resize").is_none());
     }
 }

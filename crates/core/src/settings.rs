@@ -1,7 +1,8 @@
 //! `settings.json`. Every field has a default so older/newer files load (unknown keys are
 //! ignored; missing keys take defaults).
 
-use crate::hotkeys::HotkeyAction;
+use crate::feedback::{custom_size_ok, DEFAULT_CUSTOM_SIZE};
+use crate::hotkeys::{HotkeyAction, HotkeyCombo, WindowMenuShortcut};
 use crate::screenshot::DimensionPreservation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -68,8 +69,12 @@ pub struct ScreenshotSettings {
     pub capture_after_resize: bool,
     /// Aspect lock for region capture (`AspectRatio::id`), `None` = free.
     pub region_aspect: Option<String>,
+    /// Keep width / Keep height for aspect-ratio resizes (Window menu ▸ Aspect ratio).
     pub preservation: DimensionPreservation,
     pub show_confirmation: bool,
+    /// Last custom size applied (Window menu ▸ Exact size ▸ Custom size…), default 1920 × 1080.
+    pub custom_width: i32,
+    pub custom_height: i32,
 }
 
 impl Default for ScreenshotSettings {
@@ -81,6 +86,8 @@ impl Default for ScreenshotSettings {
             region_aspect: None,
             preservation: DimensionPreservation::PreserveWidth,
             show_confirmation: true,
+            custom_width: DEFAULT_CUSTOM_SIZE.0,
+            custom_height: DEFAULT_CUSTOM_SIZE.1,
         }
     }
 }
@@ -89,11 +96,25 @@ impl Default for ScreenshotSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct WindowMenuSettings {
     pub enabled: bool,
+    pub shortcut: WindowMenuShortcut,
 }
 
 impl Default for WindowMenuSettings {
     fn default() -> Self {
-        WindowMenuSettings { enabled: true }
+        WindowMenuSettings { enabled: true, shortcut: WindowMenuShortcut::default() }
+    }
+}
+
+/// General › Feedback (Mac `playSounds`, default on).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FeedbackSettings {
+    pub play_sounds: bool,
+}
+
+impl Default for FeedbackSettings {
+    fn default() -> Self {
+        FeedbackSettings { play_sounds: true }
     }
 }
 
@@ -136,6 +157,7 @@ pub struct AppSettings {
     pub window_menu: WindowMenuSettings,
     pub displays: DisplaysSettings,
     pub keyboard: KeyboardSettings,
+    pub feedback: FeedbackSettings,
     /// Hotkey enable toggles (v0.1 combos are fixed; see `hotkeys`).
     pub hotkeys: BTreeMap<HotkeyAction, bool>,
     pub settings_window: Option<WindowPlacement>,
@@ -150,6 +172,7 @@ impl Default for AppSettings {
             window_menu: WindowMenuSettings::default(),
             displays: DisplaysSettings::default(),
             keyboard: KeyboardSettings::default(),
+            feedback: FeedbackSettings::default(),
             hotkeys: HotkeyAction::ALL.iter().map(|a| (*a, true)).collect(),
             settings_window: None,
         }
@@ -166,6 +189,14 @@ impl AppSettings {
         module_on && self.hotkeys.get(&a).copied().unwrap_or(true)
     }
 
+    /// The key combination registered for `action` (the Window Menu one is user-chosen).
+    pub fn hotkey_combo(&self, action: HotkeyAction) -> HotkeyCombo {
+        match action {
+            HotkeyAction::WindowMenu => self.window_menu.shortcut.combo(),
+            other => other.combo(),
+        }
+    }
+
     /// Normalises user-supplied values (from the settings UI) into safe ranges.
     pub fn sanitized(mut self) -> Self {
         self.schema_version = 1;
@@ -174,6 +205,9 @@ impl AppSettings {
             if crate::screenshot::AspectRatio::by_id(id).is_none() {
                 self.screenshot.region_aspect = None;
             }
+        }
+        if !custom_size_ok(self.screenshot.custom_width, self.screenshot.custom_height) {
+            (self.screenshot.custom_width, self.screenshot.custom_height) = DEFAULT_CUSTOM_SIZE;
         }
         if let Some(p) = self.settings_window {
             if p.width < 200 || p.height < 200 || p.width > 20_000 || p.height > 20_000 {
@@ -224,6 +258,27 @@ mod tests {
         let s = s.sanitized();
         assert_eq!(s.snap.band, 48);
         assert_eq!(s.screenshot.region_aspect, None);
+    }
+
+    #[test]
+    fn phase_a_settings_defaults_and_round_trip() {
+        let s = AppSettings::default();
+        assert!(s.feedback.play_sounds);
+        assert_eq!(s.window_menu.shortcut, WindowMenuShortcut::CtrlAltShiftM);
+        assert_eq!(s.hotkey_combo(HotkeyAction::WindowMenu).label(), "Ctrl+Alt+Shift+M");
+        assert_eq!((s.screenshot.custom_width, s.screenshot.custom_height), (1920, 1080));
+        let s: AppSettings = serde_json::from_str(
+            r#"{"feedback":{"playSounds":false},"windowMenu":{"shortcut":"winAltM"},"screenshot":{"preservation":"preserveHeight","customWidth":10}}"#,
+        )
+        .unwrap();
+        assert!(!s.feedback.play_sounds);
+        assert_eq!(s.hotkey_combo(HotkeyAction::WindowMenu).label(), "Win+Alt+M");
+        assert_eq!(s.hotkey_combo(HotkeyAction::RegionCapture).label(), "Ctrl+Alt+Shift+R");
+        assert_eq!(s.screenshot.preservation, DimensionPreservation::PreserveHeight);
+        let s = s.sanitized();
+        assert_eq!((s.screenshot.custom_width, s.screenshot.custom_height), (1920, 1080));
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"playSounds\":false") && json.contains("\"shortcut\":\"winAltM\""));
     }
 
     #[test]

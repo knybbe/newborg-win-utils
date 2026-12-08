@@ -254,7 +254,7 @@ mod tests {
         let before = lib.clone();
         let err = lib.copy(l.id, &qhd(), None).unwrap_err();
         assert!(matches!(err, LayoutLibraryError::IncompatibleDisplay(_)));
-        assert!(err.to_string().contains("Different size: 3840 × 2160 vs 2560 × 1440 px"));
+        assert!(err.to_string().contains("Different pixel size: 3840 × 2160 vs 2560 × 1440 px"));
         assert_eq!(lib, before);
     }
 

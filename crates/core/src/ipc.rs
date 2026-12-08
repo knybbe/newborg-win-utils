@@ -6,6 +6,7 @@
 
 use crate::duo::Arrangement;
 use crate::hotkeys::{HotkeyAction, HotkeyStatus};
+use crate::screenshot::DimensionPreservation;
 use crate::settings::AppSettings;
 use serde::{Deserialize, Serialize};
 
@@ -165,6 +166,13 @@ pub enum TrayCommand {
     CaptureWindow,
     /// Show the native window menu for the foreground window.
     ShowWindowMenu,
+    /// Resize the target window to an aspect ratio (`AspectRatio::id`), keeping width or height.
+    /// The target is the foreground window (the phase-B flyout passes the remembered one).
+    ResizeTargetAspect { id: String, keep: DimensionPreservation },
+    /// Resize the target window to an exact-size preset (`WindowSizePreset::id`).
+    ResizeTargetPreset { id: String },
+    /// Resize the target window to a custom size in px (each side at least 50).
+    ResizeTargetCustom { width: i32, height: i32 },
     /// Open the logs folder in Explorer.
     OpenLogsFolder,
     /// Open the screenshots folder in Explorer.
@@ -226,11 +234,18 @@ mod tests {
             TrayCommand::EditLayout { device: r"\\.\DISPLAY1".into() },
             TrayCommand::ApplyDuoPreset { arrangement: Arrangement::TopStrip },
             TrayCommand::CaptureRegion,
+            TrayCommand::ResizeTargetAspect { id: "16:9".into(), keep: DimensionPreservation::PreserveHeight },
+            TrayCommand::ResizeTargetPreset { id: "1080p".into() },
+            TrayCommand::ResizeTargetCustom { width: 1280, height: 720 },
         ];
         for c in cmds {
             let s = c.to_json().unwrap();
             assert_eq!(TrayCommand::parse(&s), Ok(c));
         }
         assert!(TrayCommand::parse(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
+        assert_eq!(
+            TrayCommand::parse(r#"{"type":"resizeTargetAspect","id":"4:3","keep":"preserveWidth"}"#),
+            Ok(TrayCommand::ResizeTargetAspect { id: "4:3".into(), keep: DimensionPreservation::PreserveWidth })
+        );
     }
 }
