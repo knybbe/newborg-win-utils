@@ -54,10 +54,7 @@ fn main() {
 
     let _com = ComGuard::init_sta().ok();
 
-    let init = ui::SettingsInit {
-        page: launch.page.as_deref().map(ui::Page::from_tag).unwrap_or(ui::Page::General),
-        theme: launch.theme,
-    };
+    let init = ui::SettingsInit { page: launch.page.unwrap_or(ui::Page::General), theme: launch.theme };
 
     if let Err(err) = windows_reactor::App::run_component::<ui::SettingsApp>(init) {
         dialogs::message_box_info(

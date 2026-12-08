@@ -81,10 +81,18 @@ pub fn run_perf_probe(window_secs: f64) -> i32 {
     }
 }
 
+/// Debug builds, or release builds with `--features dev-tools`. Only these trays honour
+/// developer-only IPC commands ([`TrayCommand::is_dev_only`]).
+pub const DEV_BUILD: bool = cfg!(any(debug_assertions, feature = "dev-tools"));
+
 /// `newborg-win-utils.exe --simulate-hang <seconds>`: asks the running tray via IPC to block
-/// its UI thread so the hang watchdog can be verified end to end (dev only, #55).
+/// its UI thread so the hang watchdog can be verified end to end (dev builds only, #55).
 pub fn run_simulate_hang(millis: u32) -> i32 {
     attach_parent_console();
+    if !DEV_BUILD {
+        eprintln!("simulate-hang: only available in dev builds (debug, or built with --features dev-tools)");
+        return 2;
+    }
     match ipc::send_tray_command(&TrayCommand::SimulateHang { millis }) {
         Ok(()) => {
             println!("HANG_SIM requested tray UI block for {:.1} s", f64::from(millis) / 1_000.0);
@@ -150,7 +158,9 @@ pub fn run_show_dialog(kind: Result<DevDialog, String>) -> i32 {
         }
     }
     let outcome = match kind {
-        DevDialog::Keep => format!("{:?}", dialogs::show_keep_revert_dialog(Arrangement::TopStrip.title(), || {})),
+        DevDialog::Keep => {
+            format!("{:?}", dialogs::show_keep_revert_dialog(Arrangement::TopStrip.title(), || {}))
+        }
         DevDialog::Custom => format!("{:?}", dialogs::custom_size_dialog(Hwnd::NULL, (1280, 720))),
         DevDialog::Discard => {
             let discard = dialogs::confirm_discard(

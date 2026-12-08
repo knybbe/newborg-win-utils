@@ -13,6 +13,7 @@ use newborg_core::diagnostics::{
 };
 use newborg_core::drag::ResetReason;
 use newborg_core::duo::Arrangement;
+use newborg_core::flyout::SettingsPage;
 use newborg_core::health::{HealthAction, RecoveryDecision, RecoveryTarget, RecoveryTrigger};
 use newborg_core::hotkeys::HotkeyAction;
 use newborg_core::ipc::TrayCommand;
@@ -167,7 +168,7 @@ fn open_settings(app: &Rc<RefCell<AppState>>) {
     open_settings_page(app, None);
 }
 
-fn open_settings_page(app: &Rc<RefCell<AppState>>, page: Option<&str>) {
+fn open_settings_page(app: &Rc<RefCell<AppState>>, page: Option<SettingsPage>) {
     if let Err(e) = launch_settings_exe_page(page) {
         log::warn!("could not launch settings: {e}");
         let owner = app.borrow().controller;
@@ -350,7 +351,10 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
             st.reload_from_disk();
         }
         TrayCommand::OpenSettings => open_settings(app),
-        TrayCommand::OpenSettingsPage { page } => open_settings_page(app, Some(&page)),
+        TrayCommand::OpenSettingsPage { page } => match SettingsPage::from_tag(&page) {
+            Some(page) => open_settings_page(app, Some(page)),
+            None => log::warn!("IPC: ignored OpenSettingsPage with unknown page tag {page:?}"),
+        },
         TrayCommand::Quit => {
             let hwnd = app.borrow().controller;
             destroy(hwnd);
@@ -493,6 +497,11 @@ impl WindowHandler for IpcWindowHandler {
     fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
         if msg == WM_COPYDATA {
             if let Some(cmd) = decode_copydata(lparam) {
+                if !cmd.allowed_in(crate::cli::DEV_BUILD) {
+                    // Not acknowledged, so the sender reports a failure.
+                    log::warn!("IPC: ignored dev-only command {cmd:?} (release build)");
+                    return Some(0);
+                }
                 if let Ok(mut q) = self.queue.try_borrow_mut() {
                     if q.len() < 64 {
                         q.push_back(cmd);

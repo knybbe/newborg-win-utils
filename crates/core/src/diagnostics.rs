@@ -518,6 +518,53 @@ impl HangDetectorPolicy {
     }
 }
 
+/// What the hang checker thread does after an evaluation ([`hang_check_wait`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HangCheckWait {
+    /// Sleep this many seconds (or until stopped), then evaluate again.
+    After(f64),
+    /// Nothing to watch: sleep until the UI thread starts a message (it wakes the checker).
+    UntilActivity,
+}
+
+/// Check interval while a hang is open or the UI thread was recently active (Mac: 1 s).
+pub const HANG_CHECK_INTERVAL_SECS: f64 = 1.0;
+/// Margin past the threshold, so the check after the wait sees `now - busy > threshold`.
+pub const HANG_CHECK_MARGIN_SECS: f64 = 0.05;
+/// Shortest wait, so a clock quirk can never make the checker spin.
+pub const HANG_CHECK_MIN_WAIT_SECS: f64 = 0.01;
+
+/// When the hang checker must look again, after `policy.evaluate(busy_since, …, now_secs)`.
+///
+/// - A hang is open: every [`HANG_CHECK_INTERVAL_SECS`], to see it end.
+/// - The UI thread is busy: exactly when that message would cross the threshold.
+/// - Idle, but a message started since the previous check (`activity_since_last_check`): one
+///   more interval, so a burst of messages costs ~1 wake-up per second instead of one per
+///   message.
+/// - Idle and quiet: [`HangCheckWait::UntilActivity`]: no wake-ups at all until the next
+///   message. Idle, a hang cannot start without a message starting first, and the start of
+///   that message wakes the checker, so nothing is missed.
+pub fn hang_check_wait(
+    policy: &HangDetectorPolicy,
+    busy_since: Option<f64>,
+    activity_since_last_check: bool,
+    now_secs: f64,
+) -> HangCheckWait {
+    if policy.is_hang_open() {
+        return HangCheckWait::After(HANG_CHECK_INTERVAL_SECS);
+    }
+    if let Some(b) = busy_since.filter(|b| b.is_finite()) {
+        let longest = policy.threshold_secs + HANG_CHECK_MARGIN_SECS;
+        let until_threshold = b + longest - now_secs;
+        let wait = if until_threshold.is_finite() { until_threshold } else { HANG_CHECK_INTERVAL_SECS };
+        return HangCheckWait::After(wait.clamp(HANG_CHECK_MIN_WAIT_SECS, longest));
+    }
+    if activity_since_last_check {
+        return HangCheckWait::After(HANG_CHECK_INTERVAL_SECS);
+    }
+    HangCheckWait::UntilActivity
+}
+
 /// Human-readable Win32 message name for common tray messages recorded in `hang-*.json`.
 pub fn win32_message_name(msg: u32) -> Option<&'static str> {
     match msg {
@@ -1225,6 +1272,116 @@ mod tests {
 
         // Non-finite inputs never panic or corrupt state.
         assert!(p.evaluate(Some(f64::NAN), None, f64::INFINITY).is_empty());
+    }
+
+    /// Runs the hang checker (policy + [`hang_check_wait`]) against a scripted UI thread whose
+    /// messages are `busy` intervals, the way `run_hang_watchdog_loop` does: parked until a
+    /// message starts, otherwise sleeping the scheduled time. Returns `(time, action)` pairs and
+    /// the number of checker wake-ups.
+    fn simulate_checker(busy: &[(f64, f64)], until: f64) -> (Vec<(f64, HangAction)>, usize) {
+        let mut policy = HangDetectorPolicy::new(2.0, 60.0);
+        let mut actions = Vec::new();
+        let mut wakes = 0;
+        let mut prev = 0.0;
+        let mut wait = HangCheckWait::UntilActivity;
+        loop {
+            let now = match wait {
+                HangCheckWait::After(d) => prev + d,
+                // The UI thread's note_message_enter wakes a parked checker.
+                HangCheckWait::UntilActivity => match busy.iter().find(|(s, _)| *s > prev) {
+                    Some((s, _)) => *s,
+                    None => break,
+                },
+            };
+            if now > until {
+                break;
+            }
+            wakes += 1;
+            let busy_since = busy.iter().find(|(s, e)| *s <= now && now < *e).map(|(s, _)| *s);
+            let last_completed =
+                busy.iter().rev().find(|(_, e)| *e <= now).map(|(s, e)| BusyInterval::new(*s, *e));
+            let activity = busy.iter().any(|(s, _)| *s > prev && *s <= now);
+            for a in policy.evaluate(busy_since, last_completed, now) {
+                actions.push((now, a));
+            }
+            wait = hang_check_wait(&policy, busy_since, activity, now);
+            prev = now;
+        }
+        (actions, wakes)
+    }
+
+    #[test]
+    fn hang_checker_parks_when_idle_and_still_reports_simulated_hang() {
+        // Idle for an hour: never wakes (the old loop woke 3 600 times).
+        assert_eq!(simulate_checker(&[], 3_600.0), (vec![], 0));
+
+        // --simulate-hang 3: the IPC drain message blocks the UI thread from 10 s to 13 s.
+        let (actions, wakes) = simulate_checker(&[(10.0, 13.0)], 3_600.0);
+        assert_eq!(actions.len(), 2, "{actions:?}");
+        let (t_start, started) = actions[0];
+        assert!((t_start - 12.05).abs() < 1e-9, "reported right after crossing 2 s: {t_start}");
+        assert!(matches!(started, HangAction::HangStarted { duration_secs, sample: true }
+            if duration_secs > 2.0 && duration_secs < 2.1));
+        let (t_end, ended) = actions[1];
+        assert!(t_end > 13.0 && t_end <= 14.05 + 1e-9);
+        assert_eq!(ended, HangAction::HangEnded { duration_secs: 3.0 });
+        // Wake at the message, at the threshold, once to see the end; then parked again.
+        assert_eq!(wakes, 3);
+
+        // A burst of 100 short messages (1 ms every 20 ms): about one wake-up per second, no
+        // hang, parked afterwards.
+        let burst: Vec<(f64, f64)> =
+            (0..100).map(|i| (100.0 + f64::from(i) * 0.02, 100.001 + f64::from(i) * 0.02)).collect();
+        let (actions, wakes) = simulate_checker(&burst, 3_600.0);
+        assert!(actions.is_empty(), "{actions:?}");
+        assert!(wakes <= 4, "{wakes} wake-ups for a 2 s burst");
+
+        // A hang that starts while the checker is already awake (not parked) is still caught,
+        // as is a second one later on.
+        let (actions, _) = simulate_checker(&[(0.0, 0.001), (0.5, 3.0), (50.0, 54.0)], 3_600.0);
+        let started: Vec<f64> = actions
+            .iter()
+            .filter_map(|(_, a)| match a {
+                HangAction::HangStarted { duration_secs, .. } => Some(*duration_secs),
+                HangAction::HangEnded { .. } => None,
+            })
+            .collect();
+        let ended: Vec<HangAction> =
+            actions.iter().map(|(_, a)| *a).filter(|a| matches!(a, HangAction::HangEnded { .. })).collect();
+        assert_eq!(started.len(), 2, "{actions:?}");
+        assert_eq!(
+            ended,
+            vec![HangAction::HangEnded { duration_secs: 2.5 }, HangAction::HangEnded { duration_secs: 4.0 }]
+        );
+    }
+
+    #[test]
+    fn hang_check_wait_schedule() {
+        let mut p = HangDetectorPolicy::new(2.0, 60.0);
+        assert_eq!(hang_check_wait(&p, None, false, 5.0), HangCheckWait::UntilActivity);
+        assert_eq!(hang_check_wait(&p, None, true, 5.0), HangCheckWait::After(HANG_CHECK_INTERVAL_SECS));
+        // Busy: wait until just past the threshold, never longer, never a spin.
+        assert_eq!(hang_check_wait(&p, Some(5.0), true, 5.0), HangCheckWait::After(2.05));
+        match hang_check_wait(&p, Some(5.0), false, 6.5) {
+            HangCheckWait::After(d) => assert!((d - 0.55).abs() < 1e-9),
+            w => panic!("{w:?}"),
+        }
+        assert_eq!(
+            hang_check_wait(&p, Some(5.0), false, 7.06),
+            HangCheckWait::After(HANG_CHECK_MIN_WAIT_SECS)
+        );
+        assert_eq!(hang_check_wait(&p, Some(f64::NAN), false, 7.0), HangCheckWait::UntilActivity);
+        // Open hang: poll every interval until it ends.
+        assert_eq!(p.evaluate(Some(5.0), None, 7.5).len(), 1);
+        assert!(p.is_hang_open());
+        assert_eq!(
+            hang_check_wait(&p, Some(5.0), false, 7.5),
+            HangCheckWait::After(HANG_CHECK_INTERVAL_SECS)
+        );
+        assert_eq!(
+            hang_check_wait(&p, None, false, f64::INFINITY),
+            HangCheckWait::After(HANG_CHECK_INTERVAL_SECS)
+        );
     }
 
     #[test]

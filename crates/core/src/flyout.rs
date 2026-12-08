@@ -407,6 +407,46 @@ pub fn render_arrangement_diagram(
     c
 }
 
+/// The six pages of the Settings window (navigation order), identified by the tags used for the
+/// `--page <tag>` argument and `TrayCommand::OpenSettingsPage`. This is the single list of valid
+/// tags: anything else is rejected before it reaches a command line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SettingsPage {
+    General,
+    Screenshot,
+    WindowMenu,
+    Snap,
+    Displays,
+    About,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 6] = [
+        SettingsPage::General,
+        SettingsPage::Screenshot,
+        SettingsPage::WindowMenu,
+        SettingsPage::Snap,
+        SettingsPage::Displays,
+        SettingsPage::About,
+    ];
+
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Screenshot => "screenshot",
+            Self::WindowMenu => "window_menu",
+            Self::Snap => "snap",
+            Self::Displays => "displays",
+            Self::About => "about",
+        }
+    }
+
+    /// The page with exactly this tag (case-sensitive), or `None`.
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.tag() == tag)
+    }
+}
+
 /// Optional CLI theme override for `newborg-settings.exe`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThemeOverride {
@@ -420,7 +460,8 @@ pub struct SettingsLaunchArgs {
     pub flyout: bool,
     pub icon_rect: Option<PixelRect>,
     pub target_hwnd: Option<u64>,
-    pub page: Option<String>,
+    /// `--page <tag>`; unknown tags are ignored (`None`).
+    pub page: Option<SettingsPage>,
     pub theme: Option<ThemeOverride>,
 }
 
@@ -446,7 +487,7 @@ impl SettingsLaunchArgs {
                 }
                 "--page" => {
                     if let Some(val) = args.get(i + 1) {
-                        out.page = Some(val.as_ref().to_string());
+                        out.page = SettingsPage::from_tag(val.as_ref());
                         i += 1;
                     }
                 }
@@ -598,11 +639,24 @@ mod tests {
 
         let settings_args = SettingsLaunchArgs::parse(&["--page", "snap", "--theme", "dark"]);
         assert!(!settings_args.flyout);
-        assert_eq!(settings_args.page.as_deref(), Some("snap"));
+        assert_eq!(settings_args.page, Some(SettingsPage::Snap));
+        assert_eq!(SettingsLaunchArgs::parse(&["--page", "snap --flyout"]).page, None);
         assert_eq!(settings_args.theme, Some(ThemeOverride::Dark));
 
         assert_eq!(parse_icon_rect("10,20,10,20"), None); // zero size
         assert_eq!(parse_icon_rect("1,2,3"), None);
+    }
+
+    #[test]
+    fn settings_page_tags_are_the_six_pages() {
+        let tags: Vec<&str> = SettingsPage::ALL.iter().map(|p| p.tag()).collect();
+        assert_eq!(tags, ["general", "screenshot", "window_menu", "snap", "displays", "about"]);
+        for p in SettingsPage::ALL {
+            assert_eq!(SettingsPage::from_tag(p.tag()), Some(p));
+        }
+        for bad in ["", "Snap", " snap", "snap ", "snap --flyout", "snap\"x", "../about", "window-menu"] {
+            assert_eq!(SettingsPage::from_tag(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

@@ -8,7 +8,9 @@ Only when the user opens **Settings → About & Updates** and presses **Check fo
 https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/version.json
 ```
 
-Nothing is downloaded automatically. When a newer version is available, Settings shows the version, release notes preview (up to 4 lines), expected SHA-256 checksum, and a **Download** button that opens the `msixbundleURL` in the user's browser.
+The whole check has one 15 s deadline (connect, send, every read and every redirect together). Only `https://knybbe.github.io/…` (port 443) is ever requested: WinHTTP's automatic redirects are off, and a 301/302/303/307/308 is followed at most 3 times and only to another `https://knybbe.github.io/…` URL. Any other redirect is refused and shown as "The update information is not valid."
+
+Nothing is downloaded automatically. When a newer version is available, Settings shows the version, release notes preview (up to 4 lines), the expected SHA-256 checksum labelled "not verified by the app; compare with Get-FileHash after downloading" (the browser downloads the file, so the app never sees it), and a **Download** button that opens the `msixbundleURL` in the user's browser.
 
 ## Schema
 
@@ -31,5 +33,5 @@ Example: [`docs/update-feed-example.json`](update-feed-example.json)
 - `version`: strict SemVer 2.0 (`major.minor.patch[-prerelease][+build]`).
 - `minimumWindows`: 1 to 3 dot-separated unsigned integers (`major.minor.build`, e.g. `10.0.19041`). Compared against the running Windows version from `RtlGetVersion`.
 - `releaseNotes`: plain text; up to 4 lines are shown in Settings.
-- `msixbundleURL`: must be a valid `https://` URL without whitespace, control characters, or embedded credentials.
+- `msixbundleURL`: must be a valid `https://` URL on `knybbe.github.io` (default port) without whitespace, control characters, or embedded credentials.
 - `sha256`: 64 lowercase hexadecimal characters.

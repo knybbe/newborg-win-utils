@@ -23,39 +23,9 @@ use newborg_platform::paths;
 use newborg_platform::process::SETTINGS_WINDOW_TITLE;
 use windows_reactor::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page {
-    General,
-    Snap,
-    Screenshot,
-    WindowMenu,
-    Displays,
-    About,
-}
-
-impl Page {
-    fn tag(self) -> &'static str {
-        match self {
-            Self::General => "general",
-            Self::Snap => "snap",
-            Self::Screenshot => "screenshot",
-            Self::WindowMenu => "window_menu",
-            Self::Displays => "displays",
-            Self::About => "about",
-        }
-    }
-
-    pub fn from_tag(tag: &str) -> Self {
-        match tag {
-            "snap" => Self::Snap,
-            "screenshot" => Self::Screenshot,
-            "window_menu" => Self::WindowMenu,
-            "displays" => Self::Displays,
-            "about" => Self::About,
-            _ => Self::General,
-        }
-    }
-}
+/// The Settings pages; the tags (`--page`, navigation item tags) live in core so the tray can
+/// validate them too.
+pub use newborg_core::flyout::SettingsPage as Page;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingsInit {
@@ -166,7 +136,7 @@ impl Component for SettingsApp {
     fn update(&mut self, msg: Msg, context: &ComponentContext<Self>) {
         match msg {
             Msg::SelectPage(Some(tag)) => {
-                self.page = Page::from_tag(&tag);
+                self.page = Page::from_tag(&tag).unwrap_or(Page::General);
                 self.model.refresh_hardware();
                 match self.page {
                     Page::Snap => self.model.refresh_conflicts(),

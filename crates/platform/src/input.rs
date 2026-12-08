@@ -312,7 +312,36 @@ impl Drop for InputThread {
     }
 }
 
-fn install_win_event() -> Option<HWINEVENTHOOK> {
+/// A `SetWinEventHook` handle owned by the input thread; dropping it unhooks it exactly once.
+/// (`HWINEVENTHOOK` is not `Send`, so it cannot leave the thread that installed it.)
+struct EventHook(HWINEVENTHOOK);
+
+impl Drop for EventHook {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from SetWinEventHook on this thread and is released only here.
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+/// A `WH_MOUSE_LL` hook owned by the input thread; dropping it unhooks it exactly once.
+struct MouseHook(HHOOK);
+
+impl MouseHook {
+    fn install() -> Option<MouseHook> {
+        // SAFETY: global LL hook with a valid callback; LL hooks need no DLL (hmod may be None)
+        // and run on this thread's message loop.
+        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), None, 0) }.ok().map(MouseHook)
+    }
+}
+
+impl Drop for MouseHook {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from SetWindowsHookExW on this thread and is released only here.
+        let _ = unsafe { UnhookWindowsHookEx(self.0) };
+    }
+}
+
+fn install_win_event() -> Option<EventHook> {
     // SAFETY: out-of-context hook with a valid `extern "system"` callback; no module handle needed.
     let h = unsafe {
         SetWinEventHook(
@@ -325,10 +354,10 @@ fn install_win_event() -> Option<HWINEVENTHOOK> {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNTHREAD,
         )
     };
-    (!h.is_invalid()).then_some(h)
+    (!h.is_invalid()).then_some(EventHook(h))
 }
 
-fn install_fg_event() -> Option<HWINEVENTHOOK> {
+fn install_fg_event() -> Option<EventHook> {
     // SAFETY: out-of-context hook with a valid `extern "system"` callback; skips our own process
     // and wakes the input thread only when foreground changes (zero idle CPU / no polling).
     let h = unsafe {
@@ -342,9 +371,20 @@ fn install_fg_event() -> Option<HWINEVENTHOOK> {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         )
     };
-    (!h.is_invalid()).then_some(h)
+    (!h.is_invalid()).then_some(EventHook(h))
 }
 
+/// The input thread's hooks. Each slot owns its handle, so a hook is unhooked exactly once:
+/// when its slot is cleared or when the struct is dropped (fields drop in declaration order:
+/// LL mouse, foreground, move/size), on every path out of [`thread_main`].
+struct Hooks {
+    mouse_ll: Option<MouseHook>,
+    foreground: Option<EventHook>,
+    move_size: Option<EventHook>,
+}
+
+/// Input thread body. Hooks live in [`Hooks`], so a failed `CMD_REHOOK` (which used to unhook
+/// the old move/size hook a second time on exit) can no longer release a handle twice.
 fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
     let mut msg = MSG::default();
     // Force creation of this thread's message queue before reporting the id.
@@ -352,31 +392,17 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
     unsafe {
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
     }
-    let Some(mut win_hook) = install_win_event() else {
+    let Some(move_size) = install_win_event() else {
         let _ = tx.send(Err("SetWinEventHook failed".into()));
         return;
     };
-    let mut fg_hook = install_fg_event();
+    let mut hooks = Hooks { mouse_ll: None, foreground: install_fg_event(), move_size: Some(move_size) };
     // SAFETY: no preconditions.
     if tx.send(Ok(unsafe { GetCurrentThreadId() })).is_err() {
         // `spawn` gave up waiting (start took > 3 s) and nobody knows this thread's id, so it
-        // could never be told to quit: remove the hooks and exit instead of lingering.
-        if let Some(fh) = fg_hook.take() {
-            // SAFETY: `fh` was returned by SetWinEventHook on this thread.
-            let _ = unsafe { UnhookWinEvent(fh) };
-        }
-        // SAFETY: `win_hook` was returned by SetWinEventHook on this thread.
-        let _ = unsafe { UnhookWinEvent(win_hook) };
+        // could never be told to quit: exit (dropping the hooks) instead of lingering.
         return;
     }
-    let mut ll: Option<HHOOK> = None;
-
-    let remove_ll = |ll: &mut Option<HHOOK>| {
-        if let Some(h) = ll.take() {
-            // SAFETY: `h` was returned by SetWindowsHookExW on this thread.
-            let _ = unsafe { UnhookWindowsHookEx(h) };
-        }
-    };
 
     loop {
         // SAFETY: valid out-pointer; 0 = WM_QUIT, -1 = error.
@@ -387,15 +413,13 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
         if msg.hwnd.0.is_null() {
             match msg.message {
                 CMD_LL_INSTALL => {
-                    remove_ll(&mut ll);
-                    // SAFETY: global LL hook with a valid callback; LL hooks need no DLL (hmod may
-                    // be None) and run on this thread's message loop.
-                    ll = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), None, 0) }.ok();
-                    post_target(WM_NB_LL_STATUS, usize::from(ll.is_some()), 0);
+                    hooks.mouse_ll = None; // unhook the old one first
+                    hooks.mouse_ll = MouseHook::install();
+                    post_target(WM_NB_LL_STATUS, usize::from(hooks.mouse_ll.is_some()), 0);
                     continue;
                 }
                 CMD_LL_UNINSTALL => {
-                    remove_ll(&mut ll);
+                    hooks.mouse_ll = None;
                     continue;
                 }
                 CMD_PING => {
@@ -403,22 +427,20 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
                     continue;
                 }
                 CMD_REHOOK => {
-                    // SAFETY: `win_hook` was returned by SetWinEventHook on this thread.
-                    let _ = unsafe { UnhookWinEvent(win_hook) };
-                    if let Some(fh) = fg_hook.take() {
-                        // SAFETY: `fh` was returned by SetWinEventHook on this thread.
-                        let _ = unsafe { UnhookWinEvent(fh) };
+                    // Remove the old event hooks, then install fresh ones. If the move/size hook
+                    // cannot be installed the thread exits (the watchdog restarts it); the old
+                    // hooks are already gone and nothing is unhooked twice.
+                    hooks.move_size = None;
+                    hooks.foreground = None;
+                    hooks.move_size = install_win_event();
+                    if hooks.move_size.is_none() {
+                        break;
                     }
-                    match install_win_event() {
-                        Some(h) => win_hook = h,
-                        None => break,
-                    }
-                    fg_hook = install_fg_event();
-                    if ll.is_some() {
-                        remove_ll(&mut ll);
-                        // SAFETY: as above.
-                        ll = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_proc), None, 0) }.ok();
-                        post_target(WM_NB_LL_STATUS, usize::from(ll.is_some()), 0);
+                    hooks.foreground = install_fg_event();
+                    if hooks.mouse_ll.is_some() {
+                        hooks.mouse_ll = None;
+                        hooks.mouse_ll = MouseHook::install();
+                        post_target(WM_NB_LL_STATUS, usize::from(hooks.mouse_ll.is_some()), 0);
                     }
                     continue;
                 }
@@ -431,11 +453,6 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
             DispatchMessageW(&msg);
         }
     }
-    remove_ll(&mut ll);
-    if let Some(fh) = fg_hook.take() {
-        // SAFETY: `fh` was returned by SetWinEventHook on this thread.
-        let _ = unsafe { UnhookWinEvent(fh) };
-    }
-    // SAFETY: as above.
-    let _ = unsafe { UnhookWinEvent(win_hook) };
+    // `hooks` drops here: every hook still installed is unhooked once.
+    drop(hooks);
 }

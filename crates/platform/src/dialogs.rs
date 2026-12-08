@@ -52,17 +52,17 @@ use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, GetClientRect, GetSystemMetrics, GetWindowRect,
-    GetWindowTextW, IsDialogMessageW, IsWindowVisible, MessageBoxW, PostQuitMessage, SendMessageW,
-    SetForegroundWindow, SetWindowPos, SetWindowTextW, TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
-    ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
-    MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, NONCLIENTMETRICSW, SM_CXSCREEN, SM_CYSCREEN,
+    CreateWindowExW, DispatchMessageW, GetClientRect, GetSystemMetrics, GetWindowRect, GetWindowTextW,
+    IsDialogMessageW, IsWindowVisible, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW,
+    PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, TranslateMessage,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR,
+    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG,
+    MWMO_INPUTAVAILABLE, NONCLIENTMETRICSW, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETDPISCALEDSIZE, WM_SETFONT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WS_CAPTION, WS_CHILD,
-    WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
-    MsgWaitForMultipleObjectsEx, PeekMessageW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_ENDSESSION,
-    WM_QUIT,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ENDSESSION,
+    WM_ERASEBKGND, WM_GETDPISCALEDSIZE, WM_QUIT, WM_SETFONT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER,
+    WS_CAPTION, WS_CHILD, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 pub fn message_box_info(owner: Hwnd, title: &str, text: &str) {
@@ -664,11 +664,10 @@ impl DialogHost {
         if self.logic.done() || !crate::window::is_window(hwnd) {
             return None;
         }
-        match next {
-            Some(ms) => {
-                set_timer(hwnd, TIMER_POLL, u32::try_from(ms.max(1)).unwrap_or(u32::MAX));
-            }
-            None => kill_timer(hwnd, TIMER_POLL),
+        // Dialogs without a deadline never arm the timer; a finished one is destroyed (and the
+        // Keep dialog kills it in `finish`).
+        if let Some(ms) = next {
+            set_timer(hwnd, TIMER_POLL, u32::try_from(ms.max(1)).unwrap_or(u32::MAX));
         }
         next
     }
@@ -946,7 +945,10 @@ impl DialogLogic for KeepRevertLogic {
 /// If the session ends (sign-out, restart, shutdown) while it is open, `on_session_end` runs
 /// synchronously inside `WM_ENDSESSION`, before Windows may terminate the process, and the result
 /// is [`KeepRevertChoice::SessionEnded`].
-pub fn show_keep_revert_dialog(preset_title: &str, on_session_end: impl FnOnce() + 'static) -> KeepRevertChoice {
+pub fn show_keep_revert_dialog(
+    preset_title: &str,
+    on_session_end: impl FnOnce() + 'static,
+) -> KeepRevertChoice {
     let _modal = crate::diagnostics::ModalScope::enter();
     let heading = keep_dialog_title(preset_title);
     let initial = format!("{heading}\n{}", keep_dialog_countdown(KeepCountdown::SECONDS));

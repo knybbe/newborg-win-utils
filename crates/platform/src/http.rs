@@ -1,5 +1,6 @@
-//! Minimal HTTPS GET via WinHTTP for manual "Check for Updates" (Settings process only;
-//! never called by the tray; allowlisted URLs, own redirect handling, whole-fetch deadline), plus the running Windows version (`RtlGetVersion`).
+//! Minimal HTTPS GET via WinHTTP for manual "Check for Updates" (Settings process only; never
+//! called by the tray; allowlisted URLs only, own redirect handling, one deadline for the whole
+//! fetch), plus the running Windows version (`RtlGetVersion`).
 
 use crate::util::wide;
 use newborg_core::update::{

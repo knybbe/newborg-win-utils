@@ -12,7 +12,8 @@ use newborg_core::features::Module;
 use newborg_core::feedback::{CUSTOM_SIZE_INVALID, parse_custom_size};
 use newborg_core::flyout::{
     self, CAPTURING_LABEL, COPY_SCREENSHOT_LABEL, FLYOUT_MARGIN_DIP, FLYOUT_STATE_FILE, FLYOUT_WIDTH_DIP,
-    FlyoutStateFile, FlyoutTab, NO_WINDOW_SUBTITLE, NO_WINDOW_TITLE, TargetWindowInfo, ThemeOverride,
+    FlyoutStateFile, FlyoutTab, NO_WINDOW_SUBTITLE, NO_WINDOW_TITLE, SettingsPage, TargetWindowInfo,
+    ThemeOverride,
 };
 use newborg_core::geometry::{PixelRect, scale_px};
 use newborg_core::gridtransfer::DisplayCatalog;
@@ -39,7 +40,7 @@ pub struct FlyoutInit {
 
 #[derive(Clone, Debug)]
 pub enum FlyoutMsg {
-    OpenSettings(Option<&'static str>),
+    OpenSettings(Option<SettingsPage>),
     ToggleWindowMenu(bool),
     SelectTab(FlyoutTab),
     EnableModule(Module),
@@ -306,7 +307,7 @@ impl Component for FlyoutApp {
         match msg {
             FlyoutMsg::OpenSettings(page) => {
                 let cmd = match page {
-                    Some(p) => TrayCommand::OpenSettingsPage { page: p.into() },
+                    Some(p) => TrayCommand::OpenSettingsPage { page: p.tag().into() },
                     None => TrayCommand::OpenSettings,
                 };
                 let _ = ipc::send_tray_command(&cmd);
@@ -935,7 +936,7 @@ impl FlyoutApp {
             Button::new()
                 .style(ButtonStyle::Subtle)
                 .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(cx.message(FlyoutMsg::OpenSettings(Some("snap"))))
+                .on_click(cx.message(FlyoutMsg::OpenSettings(Some(SettingsPage::Snap))))
                 .content("Layouts & Options…"),
         ));
 
@@ -1089,7 +1090,7 @@ impl FlyoutApp {
                     .automation_name("Set Up Duo Screens")
                     .style(ButtonStyle::Accent)
                     .horizontal_alignment(HorizontalAlignment::Left)
-                    .on_click(cx.message(FlyoutMsg::OpenSettings(Some("displays"))))
+                    .on_click(cx.message(FlyoutMsg::OpenSettings(Some(SettingsPage::Displays))))
                     .content("Set Up Duo Screens…"),
             ));
         }

@@ -207,6 +207,17 @@ impl TrayCommand {
     pub fn to_json(&self) -> Result<String, String> {
         serde_json::to_string(self).map_err(|e| e.to_string())
     }
+
+    /// Developer-only commands (`SimulateHang` freezes the tray UI thread on request). A release
+    /// tray rejects them, so no other local process can use them to hang the tray.
+    pub fn is_dev_only(&self) -> bool {
+        matches!(self, TrayCommand::SimulateHang { .. })
+    }
+
+    /// Whether a tray built as a dev build (`dev_build`) or a release build may run this command.
+    pub fn allowed_in(&self, dev_build: bool) -> bool {
+        dev_build || !self.is_dev_only()
+    }
 }
 
 #[cfg(test)]
@@ -239,6 +250,26 @@ mod tests {
         assert!(js.contains("\\u2028"));
         assert!(js.starts_with("window.newborg"));
         assert!(js.contains("\"isError\":false"));
+    }
+
+    #[test]
+    fn dev_only_commands_are_rejected_by_release_builds() {
+        let hang = TrayCommand::SimulateHang { millis: 3_000 };
+        assert!(hang.is_dev_only());
+        assert!(hang.allowed_in(true));
+        assert!(!hang.allowed_in(false));
+        // Parsed from the wire, it is still recognised as dev-only.
+        let wire = TrayCommand::parse(r#"{"type":"simulateHang","millis":30000}"#).unwrap();
+        assert!(!wire.allowed_in(false));
+        for c in [
+            TrayCommand::Reload,
+            TrayCommand::Quit,
+            TrayCommand::OpenSettingsPage { page: "snap".into() },
+            TrayCommand::SetFlyoutTab { tab: FlyoutTab::Displays },
+        ] {
+            assert!(!c.is_dev_only());
+            assert!(c.allowed_in(false) && c.allowed_in(true));
+        }
     }
 
     #[test]

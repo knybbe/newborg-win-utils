@@ -13,6 +13,11 @@ build = "build.rs"
 name = "newborg-win-utils"
 path = "src/main.rs"
 
+[features]
+# Developer tools in a release build (debug builds always have them): the tray honours the
+# `SimulateHang` IPC command used by `--simulate-hang`.
+dev-tools = []
+
 [dependencies]
 newborg-core.workspace = true
 newborg-platform.workspace = true

@@ -1,6 +1,7 @@
 //! Process-level helpers: DPI awareness, elevation checks, single instance, packaging identity.
 
 use crate::util::{wide, Hwnd};
+use newborg_core::flyout::SettingsPage;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -209,8 +210,9 @@ pub fn launch_settings_exe() -> Result<(), String> {
     launch_settings_exe_page(None)
 }
 
-/// Launches `newborg-settings.exe`, optionally selecting a starting page (`--page <tag>`).
-pub fn launch_settings_exe_page(page: Option<&str>) -> Result<(), String> {
+/// Launches `newborg-settings.exe`, optionally selecting a starting page (`--page <tag>`). Only
+/// a [`SettingsPage`] can be passed, so the command line only ever carries one of its six tags.
+pub fn launch_settings_exe_page(page: Option<SettingsPage>) -> Result<(), String> {
     // If settings is already open, just bring it to front without spawning a process.
     let title = wide(SETTINGS_WINDOW_TITLE);
     // SAFETY: NUL-terminated window title.
@@ -229,7 +231,7 @@ pub fn launch_settings_exe_page(page: Option<&str>) -> Result<(), String> {
     if !exe.exists() {
         return Err(format!("settings executable not found at {}", exe.display()));
     }
-    let args = page.filter(|p| !p.is_empty()).map(|p| format!("--page {p}")).unwrap_or_default();
+    let args = page.map(|p| format!("--page {}", p.tag())).unwrap_or_default();
     spawn_exe_with_args(&exe, &args).map_err(|e| format!("failed to launch {}: {e}", exe.display()))
 }
 
