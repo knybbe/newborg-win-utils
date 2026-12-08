@@ -438,12 +438,18 @@ impl DisplayCatalog {
 
     /// The store for `display-catalog.json` in `dir` (the directory of `layouts.json`).
     pub fn store<F: FileSystem>(dir: &Path, fs: F) -> JsonFileStore<DisplayCatalog, F> {
-        JsonFileStore::new(dir.join(Self::FILE_NAME), fs).with_validator(|c: &DisplayCatalog| {
-            if c.schema_version != Self::SCHEMA {
-                return Err(format!("unsupported schemaVersion {}", c.schema_version));
-            }
-            Ok(())
-        })
+        JsonFileStore::new(dir.join(Self::FILE_NAME), fs)
+            // Tolerate a UTF-8 byte-order mark (Windows editors and PowerShell 5 add one).
+            .with_decoder(|d| {
+                let d = d.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(d);
+                serde_json::from_slice(d).map_err(|e| e.to_string())
+            })
+            .with_validator(|c: &DisplayCatalog| {
+                if c.schema_version != Self::SCHEMA {
+                    return Err(format!("unsupported schemaVersion {}", c.schema_version));
+                }
+                Ok(())
+            })
     }
 
     /// Missing or corrupt file = empty catalog (a corrupt file is never fatal).
@@ -874,6 +880,14 @@ mod tests {
         assert_eq!(DisplayCatalog::load(&store), DisplayCatalog::default());
         store.fs().put("/state/display-catalog.json", br#"{"schemaVersion": 9, "displays": []}"#);
         assert_eq!(DisplayCatalog::load(&store), DisplayCatalog::default());
+        // A UTF-8 BOM in front of valid JSON is tolerated.
+        let mut bom = vec![0xEF, 0xBB, 0xBF];
+        bom.extend_from_slice(
+            br#"{"schemaVersion": 1, "displays": [{"key": {"vendorId": 4268, "productId": 41120, "pixelWidth": 3840, "pixelHeight": 2160, "logicalWidth": 2560, "logicalHeight": 1440, "rotationDegrees": 0, "scalePercent": 150}, "name": "Bom Screen"}]}"#,
+        );
+        store.fs().put("/state/display-catalog.json", &bom);
+        assert_eq!(DisplayCatalog::load(&store).lookup(&dell()), Some("Bom Screen"));
+        store.fs().put("/state/display-catalog.json", br#"{"schemaVersion": 9, "displays": []}"#);
         // The corrupt file is left alone until a real update replaces it.
         let k = dell();
         assert!(!DisplayCatalog::record_connected(&store, [(&k, "   ")]).unwrap());
