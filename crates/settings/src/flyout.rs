@@ -495,6 +495,7 @@ impl FlyoutApp {
 
     fn view_top_controls(&self, cx: &mut ViewContext<Self>) -> View {
         let window_menu_row = Grid::new()
+            .horizontal_alignment(HorizontalAlignment::Stretch)
             .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
             .column_spacing(8.0)
             .children((
@@ -507,11 +508,18 @@ impl FlyoutApp {
                     .text("Window Menu")
                     .font_size(13.0)
                     .vertical_alignment(VerticalAlignment::Center),
-                ToggleSwitch::new()
+                Border::new()
                     .grid_column(2)
-                    .automation_name("Window Menu")
-                    .is_on(self.settings.value.window_menu.enabled)
-                    .on_toggled(cx.callback(FlyoutMsg::ToggleWindowMenu)),
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(
+                        ToggleSwitch::new()
+                            .min_width(0.0)
+                            .horizontal_alignment(HorizontalAlignment::Right)
+                            .automation_name("Window Menu")
+                            .is_on(self.settings.value.window_menu.enabled)
+                            .on_toggled(cx.callback(FlyoutMsg::ToggleWindowMenu)),
+                    ),
             ));
 
         let tab_btn = |col: i32, tab: FlyoutTab, symbol: Symbol, cx: &mut ViewContext<Self>| {
@@ -964,21 +972,23 @@ impl FlyoutApp {
             card_items.push(KeyedView::new("thumb", thumb_view));
         }
 
-        card_items.push(KeyedView::new(
-            "status",
-            if row.needs_adjusting {
-                TextBlock::new()
-                    .text(row.layout_summary.clone())
-                    .font_size(11.5)
-                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
-                    .text_wrapping(TextWrapping::Wrap)
-            } else {
-                TextBlock::new()
-                    .text(row.layout_summary.clone())
-                    .font_size(11.5)
-                    .text_wrapping(TextWrapping::Wrap)
-            },
-        ));
+        if row.has_layout || row.thumbnail.is_none() {
+            card_items.push(KeyedView::new(
+                "status",
+                if row.needs_adjusting {
+                    TextBlock::new()
+                        .text(row.layout_summary.clone())
+                        .font_size(11.5)
+                        .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                        .text_wrapping(TextWrapping::Wrap)
+                } else {
+                    TextBlock::new()
+                        .text(row.layout_summary.clone())
+                        .font_size(11.5)
+                        .text_wrapping(TextWrapping::Wrap)
+                },
+            ));
+        }
 
         let edit_label = if row.has_layout { "Edit Layout" } else { "Create Layout" };
         let mut actions: Vec<KeyedView> = vec![KeyedView::new(

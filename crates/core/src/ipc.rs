@@ -187,6 +187,9 @@ pub enum TrayCommand {
     OpenScreenshotsFolder,
     /// Repair corrupt settings/layouts files.
     RepairStores,
+    /// Developer flag (`--simulate-hang`): block the tray UI thread for `millis` ms to test
+    /// the hang watchdog end-to-end.
+    SimulateHang { millis: u32 },
 }
 
 impl TrayCommand {
@@ -252,6 +255,7 @@ mod tests {
             },
             TrayCommand::ResizeTargetPreset { id: "1080p".into() },
             TrayCommand::ResizeTargetCustom { width: 1280, height: 720 },
+            TrayCommand::SimulateHang { millis: 3_000 },
         ];
         for c in cmds {
             let s = c.to_json().unwrap();

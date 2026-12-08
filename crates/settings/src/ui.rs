@@ -1372,7 +1372,6 @@ impl SettingsApp {
             ),
             KeyedView::new("setup_hdr", section_heading_icon("Your Duo screens", Symbol::Video)),
             KeyedView::new("setup_card", card(StackPanel::new().spacing(10.0).keyed_children(setup_items))),
-            KeyedView::new("presets_hdr", section_heading_icon("Zenbook Duo", Symbol::DockBottom)),
             KeyedView::new("duo_status", card(StackPanel::new().spacing(6.0).keyed_children(duo_card_items))),
             KeyedView::new("duo_tiles", tiles),
             KeyedView::new("auto_hdr", section_heading_icon("Automatic restore", Symbol::Sync)),
@@ -1860,35 +1859,36 @@ pub(crate) fn duo_tiles_grid(
 
         let mut stack_items: Vec<KeyedView> = Vec::new();
         if let Some(png_bytes) = duo.diagram(arr) {
-            stack_items.push(KeyedView::new(
-                "diagram",
-                Image::new()
-                    .source_data(EncodedImage::new(png_bytes.clone()))
-                    .width(80.0)
-                    .height(44.0)
-                    .stretch(Stretch::Uniform)
-                    .horizontal_alignment(HorizontalAlignment::Center),
-            ));
+            let mut img = Image::new()
+                .source_data(EncodedImage::new(png_bytes.clone()))
+                .width(80.0)
+                .height(44.0)
+                .stretch(Stretch::Uniform)
+                .horizontal_alignment(HorizontalAlignment::Center);
+            if !enabled {
+                img = img.opacity(0.55);
+            }
+            stack_items.push(KeyedView::new("diagram", img));
         }
-        stack_items.push(KeyedView::new(
-            "title",
-            TextBlock::new()
-                .text(arr.title())
-                .font_size(13.0)
-                .font_weight(FontWeight::SEMI_BOLD)
-                .horizontal_alignment(HorizontalAlignment::Center),
-        ));
-        stack_items.push(KeyedView::new(
-            "sub",
-            TextBlock::new()
-                .text(subtitle)
-                .font_size(11.0)
-                .max_lines(2)
-                .text_wrapping(TextWrapping::Wrap)
-                .horizontal_alignment(HorizontalAlignment::Center),
-        ));
+        let mut title_tb = TextBlock::new()
+            .text(arr.title())
+            .font_size(13.0)
+            .font_weight(FontWeight::SEMI_BOLD)
+            .horizontal_alignment(HorizontalAlignment::Center);
+        let mut sub_tb = TextBlock::new()
+            .text(subtitle)
+            .font_size(11.0)
+            .max_lines(2)
+            .text_wrapping(TextWrapping::Wrap)
+            .horizontal_alignment(HorizontalAlignment::Center);
+        if !enabled {
+            title_tb = title_tb.foreground(Brush::Theme(ThemeBrush::PrimaryText)).opacity(0.78);
+            sub_tb = sub_tb.foreground(Brush::Theme(ThemeBrush::PrimaryText)).opacity(0.72);
+        }
+        stack_items.push(KeyedView::new("title", title_tb));
+        stack_items.push(KeyedView::new("sub", sub_tb));
 
-        let mut btn = Button::new()
+        let btn = Button::new()
             .automation_name(format!("{}: {subtitle}", arr.title()))
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .vertical_alignment(VerticalAlignment::Stretch)
@@ -1896,9 +1896,6 @@ pub(crate) fn duo_tiles_grid(
             .min_height(112.0)
             .is_enabled(enabled)
             .on_click(on_apply(arr));
-        if !enabled {
-            btn = btn.opacity(0.5);
-        }
 
         let border_brush = if remembered { ThemeBrush::Accent } else { ThemeBrush::CardStroke };
         let border_thick = if remembered { 2.0 } else { 1.0 };

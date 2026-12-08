@@ -1,0 +1,1075 @@
+//! Local crash, panic, hang, and WER diagnostic reports, plus pure policy/formatting helpers
+//! (`HangDetectorPolicy`, rotation, WER parsing, perf probe math, and window dump formatting).
+//!
+//! All reports stay strictly local under `logs/reports/` as `<kind>-<UTC basic>.json`
+//! (e.g. `hang-20261208T171530.123Z.json`). Rotation keeps the newest 30 files and at most 5 MB.
+
+use crate::geometry::PixelRect;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Maximum number of JSON diagnostic reports kept after rotation (mirrors Mac `DiagnosticsLog`).
+pub const MAX_REPORT_FILES: usize = 30;
+
+/// Maximum combined byte size of JSON diagnostic reports kept after rotation (5 MB).
+pub const MAX_REPORT_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Maximum bytes read from a single Windows Error Reporting `Report.wer` file (256 KB).
+pub const WER_MAX_REPORT_BYTES: usize = 256 * 1024;
+
+/// One-shot delay (ms) after tray start before harvesting WER reports (60 s, no polling).
+pub const WER_HARVEST_DELAY_MS: u32 = 60_000;
+
+/// State file tracking previously harvested WER archive folder names.
+pub const WER_STATE_FILE: &str = "wer-harvest-state.json";
+
+/// Executable names belonging to Newborg Win Utils for WER filtering.
+pub const OUR_EXE_NAMES: [&str; 2] = ["newborg-win-utils.exe", "newborg-settings.exe"];
+
+/// Default perf-probe measurement window (seconds), matching Mac `PerfProbe.swift`.
+pub const DEFAULT_PERF_PROBE_SECS: f64 = 30.0;
+
+/// Default simulated hang duration (seconds), matching Mac `PerfProbe.swift`.
+pub const DEFAULT_SIMULATE_HANG_SECS: f64 = 3.0;
+
+/// Bounds for simulated UI hangs (ms).
+pub const MIN_SIMULATE_HANG_MS: u32 = 100;
+pub const MAX_SIMULATE_HANG_MS: u32 = 30_000;
+
+/// UTC calendar timestamp with millisecond precision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UtcTimestamp {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    pub millis: u16,
+}
+
+impl UtcTimestamp {
+    pub const EPOCH: UtcTimestamp =
+        UtcTimestamp { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, millis: 0 };
+
+    pub fn now() -> Self {
+        Self::from_system_time(SystemTime::now())
+    }
+
+    pub fn from_system_time(t: SystemTime) -> Self {
+        match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => Self::from_unix_millis(i64::try_from(d.as_millis()).unwrap_or(0)),
+            Err(_) => Self::EPOCH,
+        }
+    }
+
+    /// Converts Unix epoch milliseconds to a UTC calendar timestamp (Howard Hinnant's algorithm).
+    pub fn from_unix_millis(ms: i64) -> Self {
+        if ms < 0 || ms > 253_402_300_799_999 {
+            return Self::EPOCH;
+        }
+        let total_secs = ms / 1_000;
+        let millis = (ms % 1_000) as u16;
+        let days = total_secs.div_euclid(86_400);
+        let sod = total_secs.rem_euclid(86_400);
+        let hour = (sod / 3_600) as u8;
+        let minute = ((sod % 3_600) / 60) as u8;
+        let second = (sod % 60) as u8;
+
+        // Civil from days since 1970-01-01.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097) as u64; // [0, 146096]
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+        let mp = (5 * doy + 2) / 153; // [0, 11]
+        let day = (doy - (153 * mp + 2) / 5 + 1) as u8; // [1, 31]
+        let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8; // [1, 12]
+        let year = (y + if month <= 2 { 1 } else { 0 }) as u16;
+
+        UtcTimestamp { year, month, day, hour, minute, second, millis }
+    }
+
+    /// ISO 8601 basic UTC format safe for Windows filenames: `20261208T171530.123Z`.
+    pub fn basic_utc(self) -> String {
+        format!(
+            "{:04}{:02}{:02}T{:02}{:02}{:02}.{:03}Z",
+            self.year, self.month, self.day, self.hour, self.minute, self.second, self.millis
+        )
+    }
+
+    /// ISO 8601 extended UTC format for JSON bodies: `2026-12-08T17:15:30.123Z`.
+    pub fn iso_utc(self) -> String {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+            self.year, self.month, self.day, self.hour, self.minute, self.second, self.millis
+        )
+    }
+}
+
+/// Reduces `kind` to ASCII `[A-Za-z0-9_-]` (mirrors Mac `DiagnosticsLog.fileName`).
+pub fn sanitize_kind(kind: &str) -> String {
+    let safe: String = kind
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if safe.is_empty() { "report".to_string() } else { safe }
+}
+
+/// Base filename stem `<kind>-<UTC basic>` (without `.json`).
+pub fn report_file_stem(kind: &str, ts: UtcTimestamp) -> String {
+    format!("{}-{}", sanitize_kind(kind), ts.basic_utc())
+}
+
+/// Full report filename `<kind>-<UTC basic>.json`.
+pub fn report_file_name(kind: &str, ts: UtcTimestamp) -> String {
+    format!("{}.json", report_file_stem(kind, ts))
+}
+
+/// Human-readable count line for Settings › About & Updates › Diagnostics (#47).
+pub fn report_count_label(count: usize) -> String {
+    match count {
+        0 => "No crash or hang reports.".to_string(),
+        1 => "1 report saved.".to_string(),
+        n => format!("{n} reports saved."),
+    }
+}
+
+/// Metadata for one JSON report used by [`rotation_victims`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportFile {
+    pub name: String,
+    pub size: u64,
+    pub modified_ms: u64,
+}
+
+/// Pure rotation policy (mirrors Mac `DiagnosticsLog.rotationVictims`):
+/// keeps the newest `max_files` files and at most `max_bytes` total; the newest file is always
+/// kept even if it alone exceeds `max_bytes`. Returns files to delete.
+pub fn rotation_victims(files: &[ReportFile], max_files: usize, max_bytes: u64) -> Vec<ReportFile> {
+    let mut sorted = files.to_vec();
+    sorted.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| b.name.cmp(&a.name)));
+    let mut kept = 0usize;
+    let mut bytes = 0u64;
+    let mut victims = Vec::new();
+    for f in sorted {
+        if kept == 0 || (kept < max_files && bytes.saturating_add(f.size) <= max_bytes) {
+            kept += 1;
+            bytes = bytes.saturating_add(f.size);
+        } else {
+            victims.push(f);
+        }
+    }
+    victims
+}
+
+/// Common fields included in every JSON diagnostic report.
+pub fn base_report(
+    kind: &str,
+    process_name: &str,
+    pid: u32,
+    ts: UtcTimestamp,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("kind".into(), serde_json::Value::String(kind.to_string()));
+    m.insert("time".into(), serde_json::Value::String(ts.iso_utc()));
+    m.insert("appVersion".into(), serde_json::Value::String(crate::VERSION.to_string()));
+    m.insert("process".into(), serde_json::Value::String(process_name.to_string()));
+    m.insert("pid".into(), serde_json::Value::from(pid));
+    m
+}
+
+/// JSON diagnostic report writer with atomic write and automatic rotation (30 files / 5 MB).
+#[derive(Clone, Debug)]
+pub struct ReportWriter {
+    dir: PathBuf,
+    max_files: usize,
+    max_bytes: u64,
+}
+
+impl ReportWriter {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into(), max_files: MAX_REPORT_FILES, max_bytes: MAX_REPORT_BYTES }
+    }
+
+    pub fn with_limits(dir: impl Into<PathBuf>, max_files: usize, max_bytes: u64) -> Self {
+        Self { dir: dir.into(), max_files: max_files.max(1), max_bytes }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Writes `value` as pretty JSON to `<kind>-<UTC basic>.json` (appending `-1..99` on
+    /// collision), then rotates old reports.
+    pub fn write_json(&self, kind: &str, value: &serde_json::Value, ts: UtcTimestamp) -> io::Result<PathBuf> {
+        fs::create_dir_all(&self.dir)?;
+        let stem = report_file_stem(kind, ts);
+        let mut path = self.dir.join(format!("{stem}.json"));
+        let mut n = 1u32;
+        while path.exists() && n < 100 {
+            path = self.dir.join(format!("{stem}-{n}.json"));
+            n += 1;
+        }
+        let bytes = serde_json::to_vec_pretty(value)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let tmp = self.dir.join(format!(".{stem}-{}.tmp", std::process::id()));
+        if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, &path).is_ok() {
+            // Atomic replacement succeeded.
+        } else {
+            let _ = fs::remove_file(&tmp);
+            fs::write(&path, &bytes)?;
+        }
+        self.rotate();
+        Ok(path)
+    }
+
+    /// Removes excess `.json` reports according to `max_files` and `max_bytes`.
+    pub fn rotate(&self) -> usize {
+        let Ok(rd) = fs::read_dir(&self.dir) else { return 0 };
+        let mut files = Vec::new();
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|s| s.to_str()).map(String::from) else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else { continue };
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+                .unwrap_or(0);
+            files.push(ReportFile { name, size: meta.len(), modified_ms });
+        }
+        let victims = rotation_victims(&files, self.max_files, self.max_bytes);
+        let mut removed = 0;
+        for v in victims {
+            if fs::remove_file(self.dir.join(&v.name)).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    /// Counts `.json` diagnostic report files currently present in `self.dir`.
+    pub fn count_reports(&self) -> usize {
+        let Ok(rd) = fs::read_dir(&self.dir) else { return 0 };
+        rd.flatten()
+            .filter(|e| {
+                let p = e.path();
+                p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            })
+            .count()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HangDetectorPolicy (ported 1:1 from Mac HangDetectorPolicy.swift)
+// ---------------------------------------------------------------------------
+
+/// A completed UI-thread busy interval in monotonic seconds (excluding sleep).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BusyInterval {
+    pub start_secs: f64,
+    pub end_secs: f64,
+}
+
+impl BusyInterval {
+    pub fn new(start_secs: f64, end_secs: f64) -> Self {
+        Self { start_secs, end_secs }
+    }
+
+    pub fn duration(self) -> f64 {
+        self.end_secs - self.start_secs
+    }
+}
+
+/// Output actions emitted by [`HangDetectorPolicy::evaluate`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HangAction {
+    /// UI thread has been busy longer than the threshold (emitted once per busy period).
+    /// `sample` indicates whether the rate-limited detailed capture budget is available.
+    HangStarted { duration_secs: f64, sample: bool },
+    /// A hang ended (or a hang shorter than one check interval completed between checks).
+    HangEnded { duration_secs: f64 },
+}
+
+/// Pure hang-detection state machine ported from Mac `HangDetectorPolicy.swift`.
+///
+/// Times are monotonic seconds that pause while the PC sleeps (`QueryUnbiasedInterruptTime`),
+/// so sleep is never reported as a hang.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HangDetectorPolicy {
+    /// Busy longer than this is a hang (default 2 s).
+    pub threshold_secs: f64,
+    /// Minimum seconds between detailed samples (default 30 min).
+    pub sample_cooldown_secs: f64,
+    reported_start: Option<f64>,
+    handled_completed_start: Option<f64>,
+    last_sample_at: Option<f64>,
+}
+
+impl Default for HangDetectorPolicy {
+    fn default() -> Self {
+        Self::new(2.0, 30.0 * 60.0)
+    }
+}
+
+impl HangDetectorPolicy {
+    pub fn new(threshold_secs: f64, sample_cooldown_secs: f64) -> Self {
+        let threshold = if threshold_secs.is_finite() && threshold_secs > 0.0 { threshold_secs } else { 2.0 };
+        let cooldown = if sample_cooldown_secs.is_finite() && sample_cooldown_secs >= 0.0 {
+            sample_cooldown_secs
+        } else {
+            30.0 * 60.0
+        };
+        Self {
+            threshold_secs: threshold,
+            sample_cooldown_secs: cooldown,
+            reported_start: None,
+            handled_completed_start: None,
+            last_sample_at: None,
+        }
+    }
+
+    pub fn reported_start(&self) -> Option<f64> {
+        self.reported_start
+    }
+
+    pub fn is_hang_open(&self) -> bool {
+        self.reported_start.is_some()
+    }
+
+    /// Evaluates one check tick. Returns the actions to record, in order.
+    pub fn evaluate(
+        &mut self,
+        busy_since: Option<f64>,
+        last_completed: Option<BusyInterval>,
+        now_secs: f64,
+    ) -> Vec<HangAction> {
+        if !now_secs.is_finite() {
+            return Vec::new();
+        }
+        let busy = busy_since.filter(|v| v.is_finite());
+        let mut actions = Vec::new();
+
+        // 1. A reported hang is over once UI is idle or busy with a newer period.
+        if let Some(r) = self.reported_start {
+            if busy != Some(r) {
+                let duration = match last_completed {
+                    Some(c) if c.start_secs == r && c.end_secs.is_finite() => c.duration(),
+                    _ => now_secs - r,
+                };
+                actions.push(HangAction::HangEnded { duration_secs: duration.max(0.0) });
+                self.reported_start = None;
+                self.handled_completed_start = Some(r);
+            }
+        }
+
+        // 2. A hang that started and ended between two checks: report it after the fact.
+        if let Some(c) = last_completed {
+            if c.start_secs.is_finite()
+                && c.end_secs.is_finite()
+                && self.handled_completed_start != Some(c.start_secs)
+                && self.reported_start != Some(c.start_secs)
+            {
+                self.handled_completed_start = Some(c.start_secs);
+                if c.duration() > self.threshold_secs {
+                    actions.push(HangAction::HangEnded { duration_secs: c.duration() });
+                }
+            }
+        }
+
+        // 3. UI busy past the threshold right now: report once per busy period.
+        if let Some(b) = busy {
+            if self.reported_start != Some(b) && now_secs - b > self.threshold_secs {
+                let sample = match self.last_sample_at {
+                    Some(last) => now_secs - last >= self.sample_cooldown_secs || now_secs < last,
+                    None => true,
+                };
+                if sample {
+                    self.last_sample_at = Some(now_secs);
+                }
+                actions.push(HangAction::HangStarted { duration_secs: now_secs - b, sample });
+                self.reported_start = Some(b);
+            }
+        }
+
+        actions
+    }
+}
+
+/// Human-readable Win32 message name for common tray messages recorded in `hang-*.json`.
+pub fn win32_message_name(msg: u32) -> Option<&'static str> {
+    match msg {
+        0x0002 => Some("WM_DESTROY"),
+        0x000F => Some("WM_PAINT"),
+        0x0010 => Some("WM_CLOSE"),
+        0x001A => Some("WM_SETTINGCHANGE"),
+        0x004A => Some("WM_COPYDATA"),
+        0x007E => Some("WM_DISPLAYCHANGE"),
+        0x0113 => Some("WM_TIMER"),
+        0x0218 => Some("WM_POWERBROADCAST"),
+        0x02B1 => Some("WM_WTSSESSION_CHANGE"),
+        0x02E0 => Some("WM_DPICHANGED"),
+        0x0312 => Some("WM_HOTKEY"),
+        0x8001 => Some("WM_NB_MOVESIZE"),
+        0x8002 => Some("WM_NB_POINTER"),
+        0x8003 => Some("WM_NB_PONG"),
+        0x8004 => Some("WM_NB_LL_STATUS"),
+        0x8005 => Some("WM_NB_TRAY"),
+        0x8006 => Some("WM_NB_OPEN_SETTINGS"),
+        0x800B => Some("WM_NB_FOREGROUND"),
+        0x800C => Some("WM_NB_FLYOUT_CLOSED"),
+        0x800D => Some("WM_NB_UNDO_DUO"),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WER (Windows Error Reporting) ReportArchive parsing & deduplication
+// ---------------------------------------------------------------------------
+
+/// Persisted state so WER archives are imported at most once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WerHarvestState {
+    #[serde(default)]
+    pub harvested: Vec<String>,
+}
+
+impl WerHarvestState {
+    pub const MAX_REMEMBERED: usize = 200;
+
+    pub fn already_harvested(&self, folder_name: &str) -> bool {
+        self.harvested.iter().any(|n| n.eq_ignore_ascii_case(folder_name))
+    }
+
+    pub fn mark_harvested(&mut self, folder_name: String) {
+        if !self.already_harvested(&folder_name) {
+            self.harvested.push(folder_name);
+            if self.harvested.len() > Self::MAX_REMEMBERED {
+                let excess = self.harvested.len() - Self::MAX_REMEMBERED;
+                self.harvested.drain(0..excess);
+            }
+        }
+    }
+}
+
+/// Fast directory-name pre-filter for `%LOCALAPPDATA%\Microsoft\Windows\WER\ReportArchive`.
+/// Windows WER truncates exe names in folder names (e.g. `AppCrash_newborg-win-util_...`),
+/// so matching `"newborg"` case-insensitively avoids opening unrelated apps' `Report.wer` files.
+pub fn wer_dir_might_match(dir_name: &str) -> bool {
+    dir_name.to_ascii_lowercase().contains("newborg")
+}
+
+/// Decodes a `Report.wer` file (Windows writes UTF-16LE with BOM, though UTF-8 is also supported).
+pub fn decode_wer_bytes(raw: &[u8]) -> String {
+    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+        let units: Vec<u16> =
+            raw[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
+        let units: Vec<u16> =
+            raw[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if raw.len() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+        return String::from_utf8_lossy(&raw[3..]).into_owned();
+    }
+    // Heuristic for BOM-less UTF-16LE: even length and many zero odd bytes in ASCII range.
+    if raw.len() >= 4 && raw.len() % 2 == 0 {
+        let sample = &raw[..raw.len().min(64)];
+        let zeros = sample.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
+        if zeros >= sample.len() / 4 {
+            let units: Vec<u16> =
+                raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            return String::from_utf16_lossy(&units);
+        }
+    }
+    String::from_utf8_lossy(raw).into_owned()
+}
+
+/// Parsed fields from a `Report.wer` file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WerSummary {
+    pub app_name: Option<String>,
+    pub app_path: Option<String>,
+    pub event_type: Option<String>,
+    pub report_id: Option<String>,
+    pub matches_our_exe: bool,
+}
+
+/// Parses key=value lines from `Report.wer` and checks whether the report belongs to one of
+/// [`OUR_EXE_NAMES`].
+pub fn parse_wer_summary(text: &str) -> WerSummary {
+    let mut out = WerSummary::default();
+    let mut sig0_val: Option<String> = None;
+    for raw_line in text.lines() {
+        let line = raw_line.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim();
+        let v = v.trim();
+        if k.eq_ignore_ascii_case("AppName") {
+            out.app_name = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("AppPath") {
+            out.app_path = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("EventType") {
+            out.event_type = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("ReportIdentifier") {
+            out.report_id = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("Sig[0].Value") {
+            sig0_val = Some(v.to_string());
+        }
+    }
+    let exe_match = |candidate: &str| {
+        let base = candidate.rsplit(['\\', '/']).next().unwrap_or(candidate);
+        OUR_EXE_NAMES.iter().any(|our| base.eq_ignore_ascii_case(our))
+    };
+    out.matches_our_exe = out.app_name.as_deref().is_some_and(exe_match)
+        || out.app_path.as_deref().is_some_and(exe_match)
+        || sig0_val.as_deref().is_some_and(exe_match);
+    out
+}
+
+/// Maps a WER `EventType` to our diagnostic report kind (`"system-hang"` or `"crash"`).
+pub fn wer_report_kind(event_type: Option<&str>) -> &'static str {
+    if event_type.is_some_and(|e| e.to_ascii_lowercase().contains("hang")) {
+        "system-hang"
+    } else {
+        "crash"
+    }
+}
+
+/// Harvests new WER `Report.wer` files belonging to Newborg from `wer_archive_dir` into
+/// `reports_dir`, persisting deduplication state in `state_dir/wer-harvest-state.json`.
+/// Returns the number of newly harvested reports.
+pub fn harvest_wer_reports(wer_archive_dir: &Path, reports_dir: &Path, state_dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(wer_archive_dir) else { return 0 };
+    let state_path = state_dir.join(WER_STATE_FILE);
+    let mut state: WerHarvestState = fs::read(&state_path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+
+    let mut candidates: Vec<(String, PathBuf, u64)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
+            continue;
+        };
+        if !wer_dir_might_match(&name) || state.already_harvested(&name) {
+            continue;
+        }
+        let wer_path = path.join("Report.wer");
+        let Ok(meta) = fs::metadata(&wer_path) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let mtime_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(0))
+            .unwrap_or(0);
+        candidates.push((name, wer_path, mtime_ms));
+    }
+    candidates.sort_by_key(|(_, _, ms)| *ms);
+
+    let writer = ReportWriter::new(reports_dir);
+    let mut harvested = 0usize;
+    let mut state_dirty = false;
+
+    for (folder, wer_path, mtime_ms) in candidates {
+        let Ok(mut file) = fs::File::open(&wer_path) else { continue };
+        let mut buf = Vec::new();
+        use std::io::Read;
+        if file.by_ref().take(WER_MAX_REPORT_BYTES as u64).read_to_end(&mut buf).is_err() {
+            continue;
+        }
+        let text = decode_wer_bytes(&buf);
+        let summary = parse_wer_summary(&text);
+        state.mark_harvested(folder.clone());
+        state_dirty = true;
+        if !summary.matches_our_exe {
+            continue;
+        }
+        let kind = wer_report_kind(summary.event_type.as_deref());
+        let ts = UtcTimestamp::from_unix_millis(i64::try_from(mtime_ms).unwrap_or(0));
+        let mut obj = base_report(
+            kind,
+            summary.app_name.as_deref().unwrap_or("newborg-win-utils.exe"),
+            0,
+            ts,
+        );
+        obj.insert("source".into(), serde_json::Value::String(format!("WER/ReportArchive/{folder}/Report.wer")));
+        if let Some(et) = summary.event_type {
+            obj.insert("eventType".into(), serde_json::Value::String(et));
+        }
+        if let Some(rid) = summary.report_id {
+            obj.insert("reportIdentifier".into(), serde_json::Value::String(rid));
+        }
+        obj.insert("report".into(), serde_json::Value::String(text));
+        if writer.write_json(kind, &serde_json::Value::Object(obj), ts).is_ok() {
+            harvested += 1;
+        }
+    }
+
+    if state_dirty {
+        let _ = fs::create_dir_all(state_dir);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&state) {
+            let _ = fs::write(&state_path, bytes);
+        }
+    }
+    harvested
+}
+
+// ---------------------------------------------------------------------------
+// Developer CLI pure helpers (--perf-probe, --simulate-hang, --dump-windows)
+// ---------------------------------------------------------------------------
+
+/// Raw process counters from `GetProcessTimes` + `GetProcessMemoryInfo` + `GetProcessHandleCount`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PerfSample {
+    /// Kernel CPU time in 100-nanosecond ticks.
+    pub kernel_100ns: u64,
+    /// User CPU time in 100-nanosecond ticks.
+    pub user_100ns: u64,
+    pub working_set_bytes: u64,
+    pub private_bytes: u64,
+    pub pagefile_bytes: u64,
+    pub handle_count: u32,
+}
+
+/// JSON output of `newborg-win-utils.exe --perf-probe [seconds]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfProbeReport {
+    pub pid: u32,
+    pub window_seconds: f64,
+    pub elapsed_seconds: f64,
+    pub cpu_ms: f64,
+    pub kernel_ms: f64,
+    pub user_ms: f64,
+    pub cpu_percent: f64,
+    pub working_set_bytes: u64,
+    pub working_set_mb: f64,
+    pub private_bytes: u64,
+    pub private_mb: f64,
+    pub handle_count: u32,
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1_000.0).round() / 1_000.0
+}
+
+/// Computes a [`PerfProbeReport`] from two [`PerfSample`] snapshots separated by `elapsed_secs`.
+pub fn compute_perf_report(
+    pid: u32,
+    start: PerfSample,
+    end: PerfSample,
+    elapsed_secs: f64,
+    window_secs: f64,
+) -> PerfProbeReport {
+    let dk_100ns = end.kernel_100ns.saturating_sub(start.kernel_100ns);
+    let du_100ns = end.user_100ns.saturating_sub(start.user_100ns);
+    let kernel_ms = dk_100ns as f64 / 10_000.0;
+    let user_ms = du_100ns as f64 / 10_000.0;
+    let cpu_ms = kernel_ms + user_ms;
+    let cpu_percent = if elapsed_secs.is_finite() && elapsed_secs > 0.0 {
+        (cpu_ms / 1_000.0) / elapsed_secs * 100.0
+    } else {
+        0.0
+    };
+    const MIB: f64 = 1_048_576.0;
+    PerfProbeReport {
+        pid,
+        window_seconds: round3(window_secs),
+        elapsed_seconds: round3(elapsed_secs),
+        cpu_ms: round3(cpu_ms),
+        kernel_ms: round3(kernel_ms),
+        user_ms: round3(user_ms),
+        cpu_percent: round3(cpu_percent),
+        working_set_bytes: end.working_set_bytes,
+        working_set_mb: round3(end.working_set_bytes as f64 / MIB),
+        private_bytes: end.private_bytes,
+        private_mb: round3(end.private_bytes as f64 / MIB),
+        handle_count: end.handle_count,
+    }
+}
+
+/// Parses `--perf-probe [seconds]`, returning `Some(window_secs)` when the flag is present.
+pub fn parse_perf_probe_arg(args: &[String]) -> Option<f64> {
+    let pos = args.iter().position(|a| a == "--perf-probe")?;
+    let secs = args
+        .get(pos + 1)
+        .filter(|s| !s.starts_with("--"))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(DEFAULT_PERF_PROBE_SECS);
+    Some(secs.clamp(0.0, 600.0))
+}
+
+/// Parses `--simulate-hang <seconds>`, returning `Some(millis)` clamped to `[100, 30_000]`.
+pub fn parse_simulate_hang_arg(args: &[String]) -> Option<u32> {
+    let pos = args.iter().position(|a| a == "--simulate-hang")?;
+    let secs = args
+        .get(pos + 1)
+        .filter(|s| !s.starts_with("--"))
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(DEFAULT_SIMULATE_HANG_SECS);
+    let ms = (secs * 1_000.0).round();
+    let ms = if ms.is_finite() && ms >= 0.0 { ms as u64 } else { 3_000 };
+    Some(ms.clamp(u64::from(MIN_SIMULATE_HANG_MS), u64::from(MAX_SIMULATE_HANG_MS)) as u32)
+}
+
+/// Parses `--dump-windows [path]`, returning `Some(optional_path)` when present.
+pub fn parse_dump_windows_arg(args: &[String]) -> Option<Option<PathBuf>> {
+    let pos = args.iter().position(|a| a == "--dump-windows")?;
+    let path = args.get(pos + 1).filter(|s| !s.is_empty() && !s.starts_with("--")).map(PathBuf::from);
+    Some(path)
+}
+
+/// One top-level window row captured by `EnumWindows` for `--dump-windows`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowDumpEntry {
+    pub hwnd: u64,
+    pub pid: u32,
+    pub exe: Option<String>,
+    pub class: String,
+    pub title: String,
+    pub visible: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub cloaked: bool,
+    pub elevated: bool,
+    pub window_rect: Option<PixelRect>,
+    pub dwm_frame: Option<PixelRect>,
+    pub unsnappable_reason: Option<String>,
+}
+
+fn fmt_opt_rect(r: Option<PixelRect>) -> String {
+    match r {
+        Some(r) => format!("{},{} {}x{}", r.x, r.y, r.width, r.height),
+        None => "none".to_string(),
+    }
+}
+
+/// Formats an `EnumWindows` snapshot into a human-readable diagnostic report (#56).
+pub fn format_window_dump(entries: &[WindowDumpEntry], foreground_hwnd: u64, self_elevated: bool) -> String {
+    let mut lines = Vec::with_capacity(entries.len() * 2 + 8);
+    lines.push(format!("Newborg Win Utils window dump (v{})", crate::VERSION));
+    lines.push(format!("self_elevated={self_elevated} foreground=0x{foreground_hwnd:X}"));
+    lines.push("======= WINDOWS (z-order) =======".to_string());
+
+    let mut visible_count = 0usize;
+    let mut snappable_count = 0usize;
+    let mut cloaked_count = 0usize;
+    let mut elevated_count = 0usize;
+
+    for e in entries {
+        if e.visible {
+            visible_count += 1;
+        }
+        if e.unsnappable_reason.is_none() {
+            snappable_count += 1;
+        }
+        if e.cloaked {
+            cloaked_count += 1;
+        }
+        if e.elevated {
+            elevated_count += 1;
+        }
+        let exe = e.exe.as_deref().unwrap_or("?");
+        let snap = match e.unsnappable_reason.as_deref() {
+            None => "yes".to_string(),
+            Some(reason) => format!("no ({reason})"),
+        };
+        let clean_title = e.title.replace(['\r', '\n'], " ");
+        lines.push(format!(
+            "hwnd=0x{:X} pid={} exe={} class={:?} visible={} min={} max={} cloaked={} elevated={} rect=[{}] dwm=[{}] snappable={} title={:?}",
+            e.hwnd,
+            e.pid,
+            exe,
+            e.class,
+            e.visible,
+            e.minimized,
+            e.maximized,
+            e.cloaked,
+            e.elevated,
+            fmt_opt_rect(e.window_rect),
+            fmt_opt_rect(e.dwm_frame),
+            snap,
+            clean_title,
+        ));
+    }
+
+    lines.push("======= SUMMARY =======".to_string());
+    lines.push(format!(
+        "total={} visible={} snappable={} cloaked={} elevated={}",
+        entries.len(),
+        visible_count,
+        snappable_count,
+        cloaked_count,
+        elevated_count
+    ));
+    lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utc_timestamp_formatting() {
+        assert_eq!(UtcTimestamp::EPOCH.basic_utc(), "19700101T000000.000Z");
+        assert_eq!(UtcTimestamp::EPOCH.iso_utc(), "1970-01-01T00:00:00.000Z");
+        // 2026-12-08T17:15:30.456Z
+        // Days from 1970-01-01 to 2026-12-08: 20795 days.
+        let ms = (20_795i64 * 86_400 + 17 * 3_600 + 15 * 60 + 30) * 1_000 + 456;
+        let ts = UtcTimestamp::from_unix_millis(ms);
+        assert_eq!(ts.basic_utc(), "20261208T171530.456Z");
+        assert_eq!(ts.iso_utc(), "2026-12-08T17:15:30.456Z");
+        assert_eq!(UtcTimestamp::from_unix_millis(-1), UtcTimestamp::EPOCH);
+    }
+
+    #[test]
+    fn report_naming_sanitizes_kind() {
+        let ts = UtcTimestamp { year: 2026, month: 12, day: 8, hour: 10, minute: 5, second: 3, millis: 7 };
+        assert_eq!(report_file_name("hang", ts), "hang-20261208T100503.007Z.json");
+        assert_eq!(report_file_name("system-hang", ts), "system-hang-20261208T100503.007Z.json");
+        assert_eq!(report_file_name("../bad:kind", ts), "___bad_kind-20261208T100503.007Z.json");
+        assert_eq!(report_file_name("", ts), "report-20261208T100503.007Z.json");
+    }
+
+    #[test]
+    fn rotation_limits_count_and_bytes_and_keeps_newest() {
+        let files: Vec<ReportFile> = (0..5)
+            .map(|i| ReportFile {
+                name: format!("hang-{i}.json"),
+                size: 1_000,
+                modified_ms: (i as u64) * 1_000,
+            })
+            .collect();
+        // Keep newest 3 by count.
+        let victims = rotation_victims(&files, 3, 100_000);
+        let names: Vec<&str> = victims.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["hang-1.json", "hang-0.json"]);
+
+        // Keep newest 2 by bytes (2500 B budget).
+        let victims = rotation_victims(&files, 30, 2_500);
+        let names: Vec<&str> = victims.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(names, vec!["hang-2.json", "hang-1.json", "hang-0.json"]);
+
+        // Newest alone exceeds max_bytes: still kept, older deleted.
+        let big = vec![
+            ReportFile { name: "old.json".into(), size: 100, modified_ms: 1 },
+            ReportFile { name: "newest.json".into(), size: 10_000, modified_ms: 2 },
+        ];
+        let victims = rotation_victims(&big, 30, 500);
+        assert_eq!(victims.len(), 1);
+        assert_eq!(victims[0].name, "old.json");
+    }
+
+    #[test]
+    fn report_writer_writes_counts_and_rotates() {
+        let dir = std::env::temp_dir().join(format!("newborg-diag-{}", uuid::Uuid::new_v4().simple()));
+        let writer = ReportWriter::with_limits(&dir, 3, 5 * 1024 * 1024);
+        assert_eq!(writer.count_reports(), 0);
+        let ts = UtcTimestamp { year: 2026, month: 12, day: 8, hour: 12, minute: 0, second: 0, millis: 0 };
+        for i in 0..5u16 {
+            let t = UtcTimestamp { millis: i, ..ts };
+            let obj = serde_json::Value::Object(base_report("panic", "newborg-win-utils", 42, t));
+            let written = writer.write_json("panic", &obj, t).unwrap();
+            assert!(written.exists());
+            // Ensure distinct mtimes aren't required since names sort newest-first on tie.
+        }
+        assert_eq!(writer.count_reports(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hang_detector_policy_lifecycle_and_cooldown() {
+        let mut p = HangDetectorPolicy::new(2.0, 60.0);
+        // Short work: never a hang.
+        assert!(p.evaluate(Some(10.0), None, 11.5).is_empty());
+        assert!(p.evaluate(None, Some(BusyInterval::new(10.0, 11.8)), 12.0).is_empty());
+
+        // Busy > 2 s -> HangStarted with sample=true, emitted only once.
+        assert_eq!(
+            p.evaluate(Some(20.0), None, 22.5),
+            vec![HangAction::HangStarted { duration_secs: 2.5, sample: true }]
+        );
+        assert!(p.is_hang_open());
+        assert!(p.evaluate(Some(20.0), None, 24.0).is_empty());
+
+        // Recovery -> HangEnded with exact completed duration.
+        assert_eq!(
+            p.evaluate(None, Some(BusyInterval::new(20.0, 24.2)), 25.0),
+            vec![HangAction::HangEnded { duration_secs: 4.2 }]
+        );
+        assert!(!p.is_hang_open());
+
+        // Second hang inside cooldown -> sample=false.
+        assert_eq!(
+            p.evaluate(Some(30.0), None, 33.0),
+            vec![HangAction::HangStarted { duration_secs: 3.0, sample: false }]
+        );
+        assert_eq!(
+            p.evaluate(None, Some(BusyInterval::new(30.0, 33.5)), 34.0),
+            vec![HangAction::HangEnded { duration_secs: 3.5 }]
+        );
+
+        // Hang that started and ended between two checks -> reported after the fact.
+        assert_eq!(
+            p.evaluate(None, Some(BusyInterval::new(50.0, 52.6)), 53.0),
+            vec![HangAction::HangEnded { duration_secs: 2.6 }]
+        );
+        // Not reported a second time.
+        assert!(p.evaluate(None, Some(BusyInterval::new(50.0, 52.6)), 54.0).is_empty());
+
+        // Third hang after cooldown (22.5 + 60 = 82.5) -> sample=true again.
+        assert_eq!(
+            p.evaluate(Some(90.0), None, 92.5),
+            vec![HangAction::HangStarted { duration_secs: 2.5, sample: true }]
+        );
+
+        // Non-finite inputs never panic or corrupt state.
+        assert!(p.evaluate(Some(f64::NAN), None, f64::INFINITY).is_empty());
+    }
+
+    #[test]
+    fn wer_decode_parse_and_harvest_dedup() {
+        let text = "Version=1\r\nEventType=APPCRASH\r\nAppName=newborg-win-utils.exe\r\nAppPath=C:\\Program Files\\Newborg\\newborg-win-utils.exe\r\nReportIdentifier=abc-123\r\n";
+        // Encode as UTF-16LE with BOM like Windows WER writes.
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for u in text.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        let decoded = decode_wer_bytes(&utf16);
+        let summary = parse_wer_summary(&decoded);
+        assert!(summary.matches_our_exe);
+        assert_eq!(summary.event_type.as_deref(), Some("APPCRASH"));
+        assert_eq!(wer_report_kind(summary.event_type.as_deref()), "crash");
+        assert_eq!(wer_report_kind(Some("AppHangB1")), "system-hang");
+        assert!(wer_dir_might_match("AppCrash_newborg-win-util_abc123"));
+        assert!(!wer_dir_might_match("AppCrash_notepad.exe_deadbeef"));
+
+        // End-to-end harvest in a temp directory (never touches real %LOCALAPPDATA%).
+        let root = std::env::temp_dir().join(format!("newborg-wer-{}", uuid::Uuid::new_v4().simple()));
+        let archive = root.join("wer");
+        let reports = root.join("reports");
+        let state = root.join("state");
+        let ours = archive.join("AppCrash_newborg-win-util_001");
+        let other = archive.join("AppCrash_notepad.exe_002");
+        fs::create_dir_all(&ours).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(ours.join("Report.wer"), &utf16).unwrap();
+        fs::write(other.join("Report.wer"), b"AppName=notepad.exe\r\nEventType=APPCRASH\r\n").unwrap();
+
+        assert_eq!(harvest_wer_reports(&archive, &reports, &state), 1);
+        assert_eq!(ReportWriter::new(&reports).count_reports(), 1);
+        // Second pass skips already-harvested archive.
+        assert_eq!(harvest_wer_reports(&archive, &reports, &state), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn perf_probe_and_cli_parsing() {
+        let a = PerfSample {
+            kernel_100ns: 100_000,
+            user_100ns: 200_000,
+            working_set_bytes: 10 * 1_048_576,
+            private_bytes: 2 * 1_048_576,
+            pagefile_bytes: 2 * 1_048_576,
+            handle_count: 150,
+        };
+        let b = PerfSample {
+            kernel_100ns: 250_000, // +15 ms
+            user_100ns: 550_000,   // +35 ms -> total 50 ms in 10 s = 0.5%
+            working_set_bytes: 12 * 1_048_576,
+            private_bytes: 3 * 1_048_576,
+            pagefile_bytes: 3 * 1_048_576,
+            handle_count: 155,
+        };
+        let rep = compute_perf_report(1234, a, b, 10.0, 10.0);
+        assert_eq!(rep.pid, 1234);
+        assert_eq!(rep.kernel_ms, 15.0);
+        assert_eq!(rep.user_ms, 35.0);
+        assert_eq!(rep.cpu_ms, 50.0);
+        assert_eq!(rep.cpu_percent, 0.5);
+        assert_eq!(rep.working_set_mb, 12.0);
+        assert_eq!(rep.private_mb, 3.0);
+        assert_eq!(rep.handle_count, 155);
+
+        assert_eq!(parse_perf_probe_arg(&["--perf-probe".into()]), Some(DEFAULT_PERF_PROBE_SECS));
+        assert_eq!(parse_perf_probe_arg(&["--perf-probe".into(), "5".into()]), Some(5.0));
+        assert_eq!(parse_simulate_hang_arg(&["--simulate-hang".into(), "2.5".into()]), Some(2_500));
+        assert_eq!(parse_simulate_hang_arg(&["--simulate-hang".into(), "99".into()]), Some(30_000));
+        assert_eq!(parse_dump_windows_arg(&["--dump-windows".into()]), Some(None));
+        assert_eq!(
+            parse_dump_windows_arg(&["--dump-windows".into(), "out.txt".into()]),
+            Some(Some(PathBuf::from("out.txt")))
+        );
+    }
+
+    #[test]
+    fn window_dump_formatting() {
+        let entries = vec![
+            WindowDumpEntry {
+                hwnd: 0x1234,
+                pid: 42,
+                exe: Some("notepad.exe".into()),
+                class: "Notepad".into(),
+                title: "Untitled".into(),
+                visible: true,
+                minimized: false,
+                maximized: false,
+                cloaked: false,
+                elevated: false,
+                window_rect: Some(PixelRect::new(0, 0, 800, 600)),
+                dwm_frame: Some(PixelRect::new(7, 0, 786, 593)),
+                unsnappable_reason: None,
+            },
+            WindowDumpEntry {
+                hwnd: 0x5678,
+                pid: 99,
+                exe: Some("Taskmgr.exe".into()),
+                class: "TaskManagerWindow".into(),
+                title: "Task Manager".into(),
+                visible: true,
+                minimized: false,
+                maximized: false,
+                cloaked: false,
+                elevated: true,
+                window_rect: Some(PixelRect::new(10, 10, 900, 700)),
+                dwm_frame: Some(PixelRect::new(10, 10, 900, 700)),
+                unsnappable_reason: Some("elevated (run as administrator)".into()),
+            },
+        ];
+        let out = format_window_dump(&entries, 0x1234, false);
+        assert!(out.contains("hwnd=0x1234"));
+        assert!(out.contains("snappable=yes"));
+        assert!(out.contains("snappable=no (elevated (run as administrator))"));
+        assert!(out.contains("total=2 visible=2 snappable=1 cloaked=0 elevated=1"));
+        assert_eq!(report_count_label(0), "No crash or hang reports.");
+        assert_eq!(report_count_label(1), "1 report saved.");
+        assert_eq!(report_count_label(4), "4 reports saved.");
+    }
+}

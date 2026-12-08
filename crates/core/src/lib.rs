@@ -8,6 +8,7 @@
 //! origin, y grows downward.
 
 pub mod conflicts;
+pub mod diagnostics;
 pub mod display;
 pub mod drag;
 pub mod duo;
