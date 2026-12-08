@@ -35,8 +35,9 @@ A crash-resistant, native Rust desktop utility for Windows 10/11 (Windows port o
 - **Native Fluent Settings:** Separate `newborg-settings.exe` WinUI 3 process (`windows-reactor`
   0.100) launched on demand from the tray so idle tray memory stays minimal and settings UI faults
   cannot interrupt snapping.
-- **Privacy:** Zero telemetry, zero network access, no account required. All settings, layouts,
-  and rotating local logs stay under `%LOCALAPPDATA%\NewborgWinUtils`.
+- **Privacy:** Zero telemetry, no account required, and no network access except when you press
+  **Check for Updates** in Settings → About & Updates. All settings, layouts, and rotating local
+  logs stay under `%LOCALAPPDATA%\NewborgWinUtils`.
 
 ## Global Hotkeys (v0.1)
 
@@ -87,7 +88,7 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
 
 ```powershell
 .\scripts\build-msix.ps1 `
-  -Version "0.1.4.0" `
+  -Version "0.1.15.0" `
   -IdentityName "YourPublisher.NewborgWinUtils" `
   -Publisher "CN=YOUR-PARTNER-CENTER-PUBLISHER-GUID" `
   -PublisherDisplayName "Your Publisher Display Name"
@@ -124,6 +125,7 @@ Any value of `NEWBORG_CAPS2CTRL_TEST_KEY` that does not start with `HKCU\` is ig
 - [docs/SPEC.md](docs/SPEC.md) — binding product specification
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — crate architecture, threading, crash resistance, and settings UI evaluation
 - [docs/STORE-CERTIFICATION.md](docs/STORE-CERTIFICATION.md) — WACK checklist, x64/ARM64 test plan, and Partner Center certification notes
+- [docs/update-feed.md](docs/update-feed.md) — manual update feed schema and validation rules
 - [PRIVACY.md](PRIVACY.md) — privacy policy
 - [NOTICE.md](NOTICE.md) — third-party notices and attributions
 

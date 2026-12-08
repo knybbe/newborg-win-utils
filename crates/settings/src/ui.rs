@@ -712,20 +712,16 @@ impl SettingsApp {
         let title_text =
             TextBlock::new().text(title).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap);
         let title_row: View = if row.inactive {
-            Grid::new()
-                .columns([GridLength::Star(1.0), GridLength::Auto])
-                .column_spacing(8.0)
-                .children((
-                    Border::new()
-                        .grid_column(0)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .content(title_text),
-                    Border::new()
-                        .grid_column(1)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .content(inactive_badge()),
-                ))
-                .into()
+            Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(8.0).children((
+                Border::new()
+                    .grid_column(0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(title_text),
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .content(inactive_badge()),
+            ))
         } else {
             title_text.into()
         };
@@ -734,7 +730,10 @@ impl SettingsApp {
             KeyedView::new("title", title_row),
             KeyedView::new(
                 "size",
-                TextBlock::new().text(row.size_label.clone()).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+                TextBlock::new()
+                    .text(row.size_label.clone())
+                    .font_size(12.0)
+                    .text_wrapping(TextWrapping::Wrap),
             ),
             KeyedView::new(
                 "status",
@@ -774,19 +773,12 @@ impl SettingsApp {
             if row.inactive {
                 img = img.opacity(0.55);
             }
-            Grid::new()
-                .columns([GridLength::Auto, GridLength::Star(1.0)])
-                .column_spacing(12.0)
-                .children((
-                    Border::new()
-                        .grid_column(0)
-                        .vertical_alignment(VerticalAlignment::Top)
-                        .content(img),
-                    StackPanel::new().grid_column(1).spacing(2.0).keyed_children(info_lines),
-                ))
-                .into()
+            Grid::new().columns([GridLength::Auto, GridLength::Star(1.0)]).column_spacing(12.0).children((
+                Border::new().grid_column(0).vertical_alignment(VerticalAlignment::Top).content(img),
+                StackPanel::new().grid_column(1).spacing(2.0).keyed_children(info_lines),
+            ))
         } else {
-            StackPanel::new().spacing(2.0).keyed_children(info_lines).into()
+            StackPanel::new().spacing(2.0).keyed_children(info_lines)
         };
         items.push(KeyedView::new("header", header));
 
@@ -836,22 +828,26 @@ impl SettingsApp {
         if !primary_btns.is_empty() {
             items.push(KeyedView::new(
                 "primary-actions",
-                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).keyed_children(primary_btns),
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .keyed_children(primary_btns),
             ));
         }
 
         // Clipboard actions: Copy Grid on every row, Paste Grid… on connected rows.
-        let mut grid_btns: Vec<KeyedView> = vec![KeyedView::new(
-            "copy-grid",
-            Button::new()
-                .automation_name("Copy grid to clipboard")
-                .on_click(cx.message(Msg::CopyGrid(row.source.clone())))
-                .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                    SymbolIcon::new().symbol(Symbol::Copy),
-                    TextBlock::new().text("Copy Grid"),
-                )))
-                .tooltip("Copy this grid to the clipboard as text, to paste on another Mac or PC"),
-        )];
+        let mut grid_btns: Vec<KeyedView> =
+            vec![KeyedView::new(
+                "copy-grid",
+                Button::new()
+                    .automation_name("Copy grid to clipboard")
+                    .on_click(cx.message(Msg::CopyGrid(row.source.clone())))
+                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        SymbolIcon::new().symbol(Symbol::Copy),
+                        TextBlock::new().text("Copy Grid"),
+                    )))
+                    .tooltip("Copy this grid to the clipboard as text, to paste on another Mac or PC"),
+            )];
         if !row.inactive {
             grid_btns.push(KeyedView::new(
                 "paste-grid",
@@ -1025,10 +1021,8 @@ impl SettingsApp {
         let mut card_items: Vec<KeyedView> = vec![
             KeyedView::new(
                 "enabled",
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(16.0)
-                    .children((
+                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(16.0).children(
+                    (
                         TextBlock::new()
                             .grid_column(0)
                             .vertical_alignment(VerticalAlignment::Center)
@@ -1040,14 +1034,13 @@ impl SettingsApp {
                             .automation_name("Enabled")
                             .is_on(wm.enabled)
                             .on_toggled(cx.callback(Msg::ToggleWindowMenu)),
-                    )),
+                    ),
+                ),
             ),
             KeyedView::new(
                 "shortcut",
-                Grid::new()
-                    .columns([GridLength::Star(1.0), GridLength::Auto])
-                    .column_spacing(16.0)
-                    .children((
+                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(16.0).children(
+                    (
                         TextBlock::new()
                             .grid_column(0)
                             .vertical_alignment(VerticalAlignment::Center)
@@ -1060,7 +1053,8 @@ impl SettingsApp {
                             .items_source(sc_labels)
                             .selected_index(sc_idx)
                             .on_selection_changed(cx.callback(Msg::SetWindowMenuShortcut)),
-                    )),
+                    ),
+                ),
             ),
         ];
         if in_use {
@@ -1209,29 +1203,23 @@ impl SettingsApp {
     }
 
     fn view_about(&self, cx: &mut ViewContext<Self>) -> View {
-        let identity_text = StackPanel::new().spacing(2.0).vertical_alignment(VerticalAlignment::Center).children((
-            TextBlock::new()
-                .text("Newborg Win Utils")
-                .font_size(18.0)
-                .font_weight(FontWeight::SEMI_BOLD),
-            TextBlock::new().text(features::version_line(newborg_core::VERSION)).font_size(13.0),
-            TextBlock::new().text(features::LICENCE_LINE).font_size(12.0),
-        ));
+        let identity_text =
+            StackPanel::new().spacing(2.0).vertical_alignment(VerticalAlignment::Center).children((
+                TextBlock::new().text("Newborg Win Utils").font_size(18.0).font_weight(FontWeight::SEMI_BOLD),
+                TextBlock::new().text(features::version_line(newborg_core::VERSION)).font_size(13.0),
+                TextBlock::new().text(features::LICENCE_LINE).font_size(12.0),
+            ));
         let identity_content: View = if let Some(png_bytes) = &self.model.app_glyph {
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(14.0)
-                .children((
-                    Image::new()
-                        .source_data(EncodedImage::new(png_bytes.clone()))
-                        .width(56.0)
-                        .height(56.0)
-                        .stretch(Stretch::Uniform),
-                    identity_text,
-                ))
-                .into()
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(14.0).children((
+                Image::new()
+                    .source_data(EncodedImage::new(png_bytes.clone()))
+                    .width(56.0)
+                    .height(56.0)
+                    .stretch(Stretch::Uniform),
+                identity_text,
+            ))
         } else {
-            identity_text.into()
+            identity_text
         };
 
         let mut update_items: Vec<KeyedView> = Vec::new();
@@ -1334,10 +1322,7 @@ fn update_result_view(result: &UpdateCheckResult, cx: &mut ViewContext<SettingsA
         UpdateCheckResult::Available(m) => {
             let mut rows: Vec<KeyedView> = vec![KeyedView::new(
                 "headline",
-                TextBlock::new()
-                    .text(result.headline())
-                    .font_size(15.0)
-                    .font_weight(FontWeight::SEMI_BOLD),
+                TextBlock::new().text(result.headline()).font_size(15.0).font_weight(FontWeight::SEMI_BOLD),
             )];
             let notes = m.notes_preview();
             if !notes.is_empty() {
@@ -1362,7 +1347,7 @@ fn update_result_view(result: &UpdateCheckResult, cx: &mut ViewContext<SettingsA
                     .on_click(cx.message(Msg::OpenUrl(m.msixbundle_url.clone())))
                     .content("Download"),
             ));
-            StackPanel::new().spacing(6.0).keyed_children(rows).into()
+            StackPanel::new().spacing(6.0).keyed_children(rows)
         }
     }
 }
@@ -1469,21 +1454,19 @@ fn paste_confirmation(p: &PendingPaste, cx: &mut ViewContext<SettingsApp>) -> Vi
     let layout_line = layout_rows::layout_line(l);
     let replace_line = layout_rows::paste_replace_line(p.replaces_name.as_deref());
 
-    let mut rows: Vec<KeyedView> = vec![
-        KeyedView::new(
-            "head",
-            StackPanel::new().spacing(2.0).children((
-                TextBlock::new()
-                    .text(layout_rows::paste_title(&p.target_name))
-                    .font_weight(FontWeight::SEMI_BOLD)
-                    .text_wrapping(TextWrapping::Wrap),
-                TextBlock::new()
-                    .text(layout_rows::PASTE_SUBTITLE)
-                    .font_size(12.0)
-                    .text_wrapping(TextWrapping::Wrap),
-            )),
-        ),
-    ];
+    let mut rows: Vec<KeyedView> = vec![KeyedView::new(
+        "head",
+        StackPanel::new().spacing(2.0).children((
+            TextBlock::new()
+                .text(layout_rows::paste_title(&p.target_name))
+                .font_weight(FontWeight::SEMI_BOLD)
+                .text_wrapping(TextWrapping::Wrap),
+            TextBlock::new()
+                .text(layout_rows::PASTE_SUBTITLE)
+                .font_size(12.0)
+                .text_wrapping(TextWrapping::Wrap),
+        )),
+    )];
     if let Some(png_bytes) = &p.thumbnail {
         rows.push(KeyedView::new(
             "thumb",
@@ -1538,18 +1521,13 @@ fn paste_confirmation(p: &PendingPaste, cx: &mut ViewContext<SettingsApp>) -> Vi
         .corner_radius(CornerRadius::uniform(6.0))
         .padding(Thickness::uniform(12.0))
         .content(StackPanel::new().spacing(8.0).keyed_children(rows))
-        .into()
 }
 
 fn paste_meta_row(label: &str, value: &str) -> View {
-    Grid::new()
-        .columns([GridLength::Pixel(58.0), GridLength::Star(1.0)])
-        .column_spacing(8.0)
-        .children((
-            TextBlock::new().grid_column(0).text(label).font_size(12.0).font_weight(FontWeight::SEMI_BOLD),
-            TextBlock::new().grid_column(1).text(value).font_size(12.0).text_wrapping(TextWrapping::Wrap),
-        ))
-        .into()
+    Grid::new().columns([GridLength::Pixel(58.0), GridLength::Star(1.0)]).column_spacing(8.0).children((
+        TextBlock::new().grid_column(0).text(label).font_size(12.0).font_weight(FontWeight::SEMI_BOLD),
+        TextBlock::new().grid_column(1).text(value).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+    ))
 }
 
 /// Success notice after a grid was applied, with the one-shot Undo.
@@ -1600,7 +1578,6 @@ fn section_heading_icon(title: &str, symbol: Symbol) -> View {
                 .font_weight(FontWeight::SEMI_BOLD)
                 .vertical_alignment(VerticalAlignment::Center),
         ))
-        .into()
 }
 
 fn card(content: impl Into<View>) -> View {

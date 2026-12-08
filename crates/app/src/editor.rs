@@ -248,7 +248,8 @@ impl EditorInner {
 
         // Layout name field (click to type; Enter saves)
         let nr = self.name_rect;
-        let name_bg = if self.editing_name { Color::rgba(22, 24, 30, 255) } else { Color::rgba(28, 30, 38, 240) };
+        let name_bg =
+            if self.editing_name { Color::rgba(22, 24, 30, 255) } else { Color::rgba(28, 30, 38, 240) };
         let name_border = if self.editing_name { self.accent } else { Color::rgba(255, 255, 255, 60) };
         self.canvas.fill_rounded_rect(&nr, 6.0, name_bg);
         self.canvas.stroke_rounded_rect(&nr, 6.0, if self.editing_name { 1.5 } else { 1.0 }, name_border);
@@ -259,7 +260,8 @@ impl EditorInner {
         } else {
             (self.session.name.clone(), Color::WHITE)
         };
-        let name_text_r = PixelRect::new(nr.x + scale_px(8, s), nr.y, (nr.width - scale_px(16, s)).max(1), nr.height);
+        let name_text_r =
+            PixelRect::new(nr.x + scale_px(8, s), nr.y, (nr.width - scale_px(16, s)).max(1), nr.height);
         draw_text_on_canvas(
             &mut self.canvas,
             &name_display,
@@ -272,7 +274,11 @@ impl EditorInner {
 
         let pad = scale_px(10, s);
         let info_x = nr.max_x() + scale_px(12, s);
-        let header = format!("{}  ·  {}  ·  Enter to save, Esc to cancel", self.monitor.name, self.monitor.key.looks_like_label());
+        let header = format!(
+            "{}  ·  {}  ·  Enter to save, Esc to cancel",
+            self.monitor.name,
+            self.monitor.key.looks_like_label()
+        );
         let header_r = PixelRect::new(info_x, tb.y + pad, (tb.max_x() - pad - info_x).max(1), nr.height);
         draw_text_on_canvas(
             &mut self.canvas,

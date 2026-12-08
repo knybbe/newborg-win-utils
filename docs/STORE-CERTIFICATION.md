@@ -72,7 +72,7 @@ When building the submission bundle, pass your Microsoft Partner Center values t
 
 ```powershell
 .\scripts\build-msix.ps1 `
-  -Version "0.1.4.0" `
+  -Version "0.1.15.0" `
   -IdentityName "<PartnerCenter.PackageIdentityName>" `
   -Publisher "<CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX>" `
   -PublisherDisplayName "<Your Partner Center Publisher Display Name>"
@@ -105,9 +105,11 @@ for local sideloading and WACK testing.)
 >    setups (e.g. ASUS Zenbook Duo), applied with a 15-second Keep/Revert confirmation that reverts
 >    automatically if not confirmed.
 >
-> **No account, no network, no telemetry**  
-> The app requires no sign-in, makes zero network connections, and collects zero telemetry or user
-> data. All settings, layouts, and diagnostic logs are stored locally.
+> **No account, no telemetry, manual-only update check**  
+> The app requires no sign-in, collects zero telemetry or user data, and makes no network
+> connections except when the user manually clicks **Check for Updates** in Settings → About &
+> Updates (which fetches the static HTTPS `version.json` feed and never downloads anything
+> automatically). All settings, layouts, and diagnostic logs are stored locally.
 >
 > **Why WinEvent hooks, listen-only mouse tracking, global hotkeys, and `runFullTrust` are required**  
 > - `runFullTrust` is required because desktop window management (`SetWindowPos`,

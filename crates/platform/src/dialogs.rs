@@ -526,13 +526,7 @@ const ID_DISCARD: usize = 3;
 
 /// Topmost modal confirmation with custom button labels (used on Esc in the full-screen layout
 /// editor: "Discard" / "Keep Editing"). Returns `true` only when the user clicks `discard_label`.
-pub fn confirm_discard(
-    owner: Hwnd,
-    title: &str,
-    text: &str,
-    discard_label: &str,
-    keep_label: &str,
-) -> bool {
+pub fn confirm_discard(owner: Hwnd, title: &str, text: &str, discard_label: &str, keep_label: &str) -> bool {
     let handler = Rc::new(DiscardHandler { result: Cell::new(None) });
     // SAFETY: GetSystemMetrics has no preconditions.
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };

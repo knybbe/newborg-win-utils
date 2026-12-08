@@ -1,0 +1,35 @@
+# Update Feed Format — Newborg Win Utils
+
+Newborg Win Utils performs **no automatic update checks**. The tray process (`newborg-win-utils.exe`) never makes network connections.
+
+Only when the user opens **Settings → About & Updates** and presses **Check for Updates** does `newborg-settings.exe` issue a single HTTPS `GET` request (via WinHTTP, 15 s timeout, `Cache-Control: no-cache`, `User-Agent: NewborgWinUtils/<version>`, 256 KB maximum body size) to:
+
+```text
+https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/version.json
+```
+
+Nothing is downloaded automatically. When a newer version is available, Settings shows the version, release notes preview (up to 4 lines), expected SHA-256 checksum, and a **Download** button that opens the `msixbundleURL` in the user's browser.
+
+## Schema
+
+Example: [`docs/update-feed-example.json`](update-feed-example.json)
+
+```json
+{
+  "schemaVersion": 1,
+  "version": "0.1.15",
+  "minimumWindows": "10.0.19041",
+  "releaseNotes": "Aspect-ratio and custom window sizes in the Window menu.\nSnap layouts: Import… and Export All…, thumbnails and Copy to.\nCheck for Updates on About & Updates (manual only).\nSounds and pointer toasts after resizing, capturing and snapping.",
+  "msixbundleURL": "https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/NewborgWinUtils_0.1.15.0_x64_arm64.msixbundle",
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}
+```
+
+### Validation rules (`crates/core/src/update.rs`)
+
+- `schemaVersion`: must be `1`.
+- `version`: strict SemVer 2.0 (`major.minor.patch[-prerelease][+build]`).
+- `minimumWindows`: 1 to 3 dot-separated unsigned integers (`major.minor.build`, e.g. `10.0.19041`). Compared against the running Windows version from `RtlGetVersion`.
+- `releaseNotes`: plain text; up to 4 lines are shown in Settings.
+- `msixbundleURL`: must be a valid `https://` URL without whitespace, control characters, or embedded credentials.
+- `sha256`: 64 lowercase hexadecimal characters.

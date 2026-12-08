@@ -308,10 +308,8 @@ impl SettingsModel {
     /// Reads `hotkeys-status.json` written by the tray (missing or unreadable = empty).
     pub fn refresh_hotkey_status(&mut self) {
         let path = paths::local_state_dir().join(HotkeyStatusFile::FILE_NAME);
-        self.hotkey_status = std::fs::read(&path)
-            .ok()
-            .and_then(|b| HotkeyStatusFile::parse(&b))
-            .unwrap_or_default();
+        self.hotkey_status =
+            std::fs::read(&path).ok().and_then(|b| HotkeyStatusFile::parse(&b)).unwrap_or_default();
     }
 
     /// Re-detects other snapping tools (read-only, one process snapshot).
@@ -551,14 +549,8 @@ impl SettingsModel {
                     }
                 }
             }
-            let thumbnail = encode_thumbnail(
-                active,
-                m.key.pixel_width,
-                m.key.pixel_height,
-                240,
-                140,
-                thumb_active,
-            );
+            let thumbnail =
+                encode_thumbnail(active, m.key.pixel_width, m.key.pixel_height, 240, 140, thumb_active);
             rows.push(DisplayRow {
                 source: GridSource::Connected(m.device.clone()),
                 device: m.device.clone(),
@@ -821,7 +813,8 @@ impl SettingsModel {
         match plan_import(&grid, &m.key, &m.name, &m.usable_local(), active) {
             Ok(plan) => {
                 self.row_notice = None;
-                let style = ThumbStyle { accent: self.accent, dark_theme: !self.system_light, inactive: false };
+                let style =
+                    ThumbStyle { accent: self.accent, dark_theme: !self.system_light, inactive: false };
                 let thumbnail = encode_thumbnail(
                     Some(&plan.layout),
                     m.key.pixel_width,
@@ -1096,8 +1089,7 @@ impl SettingsModel {
     pub fn check_updates_blocking() -> UpdateCheckResult {
         std::panic::catch_unwind(|| {
             let ua = update::user_agent(newborg_core::VERSION);
-            let fetch =
-                http::get_https(update::FEED_URL, &ua, update::TIMEOUT_SECS, update::MAX_FEED_BYTES);
+            let fetch = http::get_https(update::FEED_URL, &ua, update::TIMEOUT_SECS, update::MAX_FEED_BYTES);
             update::interpret(&fetch, newborg_core::VERSION, http::windows_version())
         })
         .unwrap_or_else(|_| UpdateCheckResult::Failed(update::MSG_UNREACHABLE.into()))

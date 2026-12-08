@@ -626,7 +626,9 @@ mod tests {
     fn encode_from_layout_matches_windows_golden() {
         let win = decode(GOLDEN_WIN).unwrap();
         let l = ZoneLayout::new("Home", dell(), win.layout.usable_rect, win.layout.zones.clone());
-        let t = GridTransfer::from_layout(&l, "  DELL U4320Q ");
+        let mut t = GridTransfer::from_layout(&l, "  DELL U4320Q ");
+        assert_eq!(t.app_version.as_deref(), Some(crate::VERSION));
+        t.app_version = win.app_version.clone();
         assert_eq!(json(&t.encode()), json(GOLDEN_WIN));
         // No machine-specific data.
         let text = t.encode();

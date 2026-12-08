@@ -60,7 +60,8 @@ pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usiz
     let _ = unsafe { WinHttpSetTimeouts(session.0, ms, ms, ms, ms) };
 
     // SAFETY: `session.0` is valid and `host_w` is NUL-terminated UTF-16.
-    let Some(connect) = HttpHandle::new(unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) })
+    let Some(connect) =
+        HttpHandle::new(unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) })
     else {
         return FetchOutcome::Unreachable;
     };
@@ -132,12 +133,7 @@ pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usiz
         let mut read: u32 = 0;
         // SAFETY: `body[start..start + to_read]` is valid writable memory for `to_read` bytes.
         if unsafe {
-            WinHttpReadData(
-                request.0,
-                body[start..].as_mut_ptr() as *mut c_void,
-                to_read as u32,
-                &mut read,
-            )
+            WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut c_void, to_read as u32, &mut read)
         }
         .is_err()
         {
@@ -173,7 +169,8 @@ pub fn windows_version() -> WindowsVersion {
         return WindowsVersion::new(10, 0, 19041);
     };
     // SAFETY: NUL-terminated ASCII symbol name in ntdll.dll.
-    let Some(proc) = (unsafe { GetProcAddress(module, PCSTR(c"RtlGetVersion".as_ptr() as *const u8)) }) else {
+    let Some(proc) = (unsafe { GetProcAddress(module, PCSTR(c"RtlGetVersion".as_ptr() as *const u8)) })
+    else {
         return WindowsVersion::new(10, 0, 19041);
     };
     let mut info = OsVersionInfoW {
