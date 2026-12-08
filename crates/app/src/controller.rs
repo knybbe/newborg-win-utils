@@ -126,9 +126,10 @@ fn build_tray_menu(st: &AppState) -> Vec<MenuItem> {
         checked: false,
         enabled: st.settings.value.screenshot.enabled,
     });
+    let wm_shortcut = st.settings.value.hotkey_combo(HotkeyAction::WindowMenu).label();
     items.push(MenuItem::Command {
         id: CMD_WINDOW_MENU,
-        label: "Window menu\tCtrl+Alt+Shift+M".into(),
+        label: format!("Window Menu\t{wm_shortcut}"),
         checked: false,
         enabled: st.settings.value.window_menu.enabled,
     });
@@ -186,10 +187,7 @@ fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
             if !next {
                 snap::reset(&mut st, ResetReason::SettingsChanged);
             }
-            let settings_copy = st.settings.value.clone();
-            if let Some(hk) = st.hotkeys.as_mut() {
-                hk.sync(&settings_copy);
-            }
+            st.sync_hotkeys();
         }
         CMD_REGION_SHOT => screenshot::open_region_capture(app),
         CMD_WINDOW_SHOT => {
@@ -272,6 +270,15 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
         TrayCommand::CaptureRegion => screenshot::open_region_capture(app),
         TrayCommand::CaptureWindow => screenshot::capture_foreground_window(&mut app.borrow_mut()),
         TrayCommand::ShowWindowMenu => window_menu::show_for_foreground(app),
+        TrayCommand::ResizeTargetAspect { id, keep } => {
+            screenshot::resize_foreground_to_aspect(&mut app.borrow_mut(), &id, keep);
+        }
+        TrayCommand::ResizeTargetPreset { id } => {
+            screenshot::resize_foreground_to_preset(&mut app.borrow_mut(), &id);
+        }
+        TrayCommand::ResizeTargetCustom { width, height } => {
+            screenshot::resize_foreground_to_custom(&mut app.borrow_mut(), width, height);
+        }
         TrayCommand::OpenLogsFolder => {
             let _ = paths::open_folder(&paths::logs_dir());
         }
@@ -664,9 +671,8 @@ pub fn run_tray_app() -> i32 {
             }
         }
 
-        let mut hk = HotkeySet::new(ctrl_hwnd);
-        hk.sync(&st.settings.value);
-        st.hotkeys = Some(hk);
+        st.hotkeys = Some(HotkeySet::new(ctrl_hwnd));
+        st.sync_hotkeys();
 
         spawn_input_thread(&mut st);
         set_timer(ctrl_hwnd, TIMER_WATCHDOG, 5_000);

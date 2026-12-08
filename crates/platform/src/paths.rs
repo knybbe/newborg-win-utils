@@ -94,6 +94,31 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Opens an `https://` URL in the default browser via `ShellExecuteW`. Refuses non-HTTPS URLs.
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !newborg_core::update::is_https_url(url) {
+        return Err("refused non-HTTPS URL".into());
+    }
+    let verb = wide("open");
+    let target = wide(url);
+    // SAFETY: NUL-terminated UTF-16 strings; URL validated as https:// above.
+    let h = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (h.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed ({})", h.0 as isize))
+    }
+}
+
 /// Local wall-clock date/time as `(year, month, day, hour, minute, second)`.
 pub fn local_time_ymd_hms() -> (u16, u16, u16, u16, u16, u16) {
     // SAFETY: GetLocalTime writes a SYSTEMTIME value with no preconditions.

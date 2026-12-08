@@ -1,7 +1,7 @@
 //! Global hotkeys via `RegisterHotKey` / `UnregisterHotKey` (no keyboard hook).
 
 use crate::util::Hwnd;
-use newborg_core::hotkeys::{HotkeyAction, HotkeyStatus};
+use newborg_core::hotkeys::{HotkeyAction, HotkeyStatus, HotkeyStatusEntry, HotkeyStatusFile};
 use newborg_core::settings::AppSettings;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
 
@@ -20,6 +20,7 @@ pub struct HotkeySet {
     owner: Hwnd,
     registered: Vec<HotkeyAction>,
     statuses: Vec<(HotkeyAction, HotkeyStatus)>,
+    entries: Vec<HotkeyStatusEntry>,
 }
 
 impl HotkeySet {
@@ -28,6 +29,7 @@ impl HotkeySet {
             owner,
             registered: Vec::new(),
             statuses: HotkeyAction::ALL.into_iter().map(|a| (a, HotkeyStatus::Disabled)).collect(),
+            entries: Vec::new(),
         }
     }
 
@@ -35,22 +37,23 @@ impl HotkeySet {
     pub fn sync(&mut self, settings: &AppSettings) -> &[(HotkeyAction, HotkeyStatus)] {
         self.unregister_all();
         self.statuses.clear();
+        self.entries.clear();
         for action in HotkeyAction::ALL {
+            let combo = settings.hotkey_combo(action);
+            let label = combo.label();
             if !settings.hotkey_enabled(action) {
                 self.statuses.push((action, HotkeyStatus::Disabled));
+                self.entries.push(HotkeyStatusEntry { action, label, status: HotkeyStatus::Disabled });
                 continue;
             }
-            let combo = action.combo();
             if register(self.owner, action.id(), combo.win32_modifiers(), combo.virtual_key()) {
                 self.registered.push(action);
                 self.statuses.push((action, HotkeyStatus::Registered));
+                self.entries.push(HotkeyStatusEntry { action, label, status: HotkeyStatus::Registered });
             } else {
-                log::warn!(
-                    "hotkey {} ({}) is unavailable (owned by another app)",
-                    action.title(),
-                    combo.label()
-                );
+                log::warn!("hotkey {} ({label}) is unavailable (owned by another app)", action.title());
                 self.statuses.push((action, HotkeyStatus::Unavailable));
+                self.entries.push(HotkeyStatusEntry { action, label, status: HotkeyStatus::Unavailable });
             }
         }
         &self.statuses
@@ -58,6 +61,11 @@ impl HotkeySet {
 
     pub fn statuses(&self) -> &[(HotkeyAction, HotkeyStatus)] {
         &self.statuses
+    }
+
+    /// Current registration snapshot in the `hotkeys-status.json` format read by Settings.
+    pub fn status_file(&self) -> HotkeyStatusFile {
+        HotkeyStatusFile { entries: self.entries.clone() }
     }
 
     pub fn unregister_all(&mut self) {

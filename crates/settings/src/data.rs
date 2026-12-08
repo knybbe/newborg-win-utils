@@ -4,25 +4,31 @@
 use newborg_core::conflicts::{FancyZonesConflict, FancyZonesInfo, fancyzones_conflict};
 use newborg_core::display::MonitorInfo;
 use newborg_core::duo::{Arrangement, CombinationKey, DisplayProfiles, DuoConnection};
+use newborg_core::features;
 use newborg_core::gridtransfer::{
-    self, DisplayCatalog, GridTransfer, ImportPlan, UndoGrid, inactive_displays, pixel_mismatch_message,
-    plan_import,
+    self, DisplayCatalog, GridTransfer, ImportPlan, UndoGrid, inactive_displays, plan_import,
 };
-use newborg_core::hotkeys::HotkeyAction;
+use newborg_core::hotkeys::{HotkeyAction, HotkeyStatusFile};
 use newborg_core::ipc::{StartupView, TrayCommand};
 use newborg_core::keymap::{
     self, Caps2CtrlState, HelperExit, HelperRequest, backup_file_name, backup_json, caps2ctrl_state_of,
 };
-use newborg_core::layout::{LayoutDocument, LayoutId, ZoneLayout};
-use newborg_core::library::LayoutLibrary;
+use newborg_core::layout::{LayoutDocument, LayoutDocumentError, LayoutId, ZoneLayout};
+use newborg_core::layout_rows::{self, ThumbStyle};
+use newborg_core::library::{ImportConflict, LayoutLibrary};
+use newborg_core::raster::{Canvas, Color, draw_app_glyph};
 use newborg_core::settings::AppSettings;
 use newborg_core::store::{JsonFileStore, Persisted, StdFs};
+use newborg_core::update::{self, UpdateCheckResult};
 use newborg_platform::displayconfig::DisplayConfig;
 use newborg_platform::keyboard::{
     ElevatedOutcome, ScancodeMapLocation, read_scancode_map, run_elevated_and_wait, sign_out,
 };
-use newborg_platform::{Hwnd, clipboard, conflicts, ipc, monitors, paths, process, startup, theme};
+use newborg_platform::{
+    Hwnd, clipboard, conflicts, dialogs, http, ipc, monitors, paths, png, process, startup, theme,
+};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Caps2Ctrl as read from the registry (the source of truth).
@@ -119,10 +125,18 @@ pub struct DisplayRow {
     /// A saved grid of a display that is not connected.
     pub inactive: bool,
     pub layout_summary: String,
-    /// Connected displays with the same pixel size: (device, name).
+    /// True when the active layout no longer fits the usable work area (taskbar changed).
+    pub needs_adjusting: bool,
+    /// "Shared with … — same model and size." when identical connected displays share this key.
+    pub shared_with: Option<String>,
+    /// Per-screen incompatibility lines ("Can’t copy to X: Different pixel size…").
+    pub incompat_reasons: Vec<String>,
+    /// Connected displays with the same pixel size: (device, unique menu label).
     pub copy_targets: Vec<(String, String)>,
     /// Why this inactive grid can't be copied to any connected screen.
     pub copy_blocked: Option<String>,
+    /// PNG bytes of the 120 × 70 thumbnail (rendered at 2× for crisp HiDPI display).
+    pub thumbnail: Option<Arc<[u8]>>,
 }
 
 /// A decoded grid waiting for the user to confirm it in the target row.
@@ -131,10 +145,21 @@ pub struct PendingPaste {
     pub device: String,
     pub target_name: String,
     pub source_name: String,
+    pub source_platform: Option<String>,
     pub source_size: String,
     pub plan: ImportPlan,
     /// Name of the target's current grid when the plan replaces it.
     pub replaces_name: Option<String>,
+    /// PNG bytes of the preview thumbnail.
+    pub thumbnail: Option<Arc<[u8]>>,
+}
+
+/// An imported layouts document that has id conflicts waiting for Keep Both / Replace / Cancel.
+#[derive(Clone, Debug)]
+pub struct PendingImport {
+    pub doc: LayoutDocument,
+    pub conflicts: usize,
+    pub total: usize,
 }
 
 /// The last applied grid (paste or copy); one-shot, in memory only.
@@ -142,6 +167,8 @@ pub struct PendingPaste {
 pub struct UndoEntry {
     pub undo: UndoGrid,
     pub device: String,
+    pub target_name: String,
+    pub previous_name: Option<String>,
     pub message: String,
 }
 
@@ -153,8 +180,26 @@ pub struct RowNotice {
     pub is_err: bool,
 }
 
-pub fn zones_label(n: usize) -> String {
-    if n == 1 { "1 zone".into() } else { format!("{n} zones") }
+pub fn encode_thumbnail(
+    layout: Option<&ZoneLayout>,
+    pixel_w: i32,
+    pixel_h: i32,
+    out_w: i32,
+    out_h: i32,
+    style: ThumbStyle,
+) -> Option<Arc<[u8]>> {
+    let canvas = layout_rows::render_thumbnail(layout, pixel_w, pixel_h, out_w, out_h, style);
+    let bgra = layout_rows::canvas_to_bgra(&canvas);
+    png::encode_bgra(canvas.width() as u32, canvas.height() as u32, &bgra).ok().map(Arc::from)
+}
+
+pub fn encode_app_glyph(accent: Color, dark_theme: bool) -> Option<Arc<[u8]>> {
+    let size = 112;
+    let mut canvas = Canvas::new(size, size);
+    let secondary = if dark_theme { Color::rgba(240, 244, 248, 255) } else { Color::rgba(32, 32, 36, 255) };
+    draw_app_glyph(&mut canvas, size, accent, secondary);
+    let bgra = layout_rows::canvas_to_bgra(&canvas);
+    png::encode_bgra(size as u32, size as u32, &bgra).ok().map(Arc::from)
 }
 
 #[derive(Clone, Debug)]
@@ -177,8 +222,13 @@ pub struct SettingsModel {
     pub startup: StartupView,
     pub packaged: bool,
     pub system_light: bool,
+    pub accent: Color,
+    pub app_glyph: Option<Arc<[u8]>>,
     pub tray_running: bool,
     pub notice: Option<(String, bool)>,
+    /// Hotkey registration results written by the tray (`hotkeys-status.json`), read on open and
+    /// when the Window Menu or Screenshot page is shown (never polled).
+    pub hotkey_status: HotkeyStatusFile,
     /// PowerToys FancyZones, if running. Detected when the window opens and whenever the Snap
     /// page is shown (never polled); the warning itself is derived from this and the current
     /// modifier, so it updates as soon as the modifier changes.
@@ -195,8 +245,12 @@ pub struct SettingsModel {
     /// Remembered display names (`display-catalog.json`), refreshed with the hardware.
     pub catalog: DisplayCatalog,
     pub pending_paste: Option<PendingPaste>,
+    pub pending_import: Option<PendingImport>,
     pub undo: Option<UndoEntry>,
     pub row_notice: Option<RowNotice>,
+    /// Manual Check for Updates state (About & Updates).
+    pub update_checking: bool,
+    pub update_result: Option<UpdateCheckResult>,
 }
 
 impl SettingsModel {
@@ -212,6 +266,9 @@ impl SettingsModel {
         let layouts = Persisted::load(layouts_store, LayoutDocument::default);
         let profiles = Persisted::load(profiles_store, DisplayProfiles::default);
         let library = LayoutLibrary::new(layouts.value.clone());
+        let system_light = theme::is_app_light_theme();
+        let accent = theme::accent_color();
+        let app_glyph = encode_app_glyph(accent, !system_light);
 
         let mut model = SettingsModel {
             settings,
@@ -223,9 +280,12 @@ impl SettingsModel {
             duo: DuoSummary { available: false, reason: None, upper: None, lower: None, remembered: None },
             startup: startup::query(),
             packaged: process::is_packaged(),
-            system_light: theme::is_app_light_theme(),
+            system_light,
+            accent,
+            app_glyph,
             tray_running: ipc::find_tray_ipc_window().is_some(),
             notice: None,
+            hotkey_status: HotkeyStatusFile::default(),
             fancyzones: conflicts::fancyzones(),
             caps: CapsView::Off,
             caps_busy: None,
@@ -233,12 +293,25 @@ impl SettingsModel {
             caps_epoch: 0,
             catalog: DisplayCatalog::default(),
             pending_paste: None,
+            pending_import: None,
             undo: None,
             row_notice: None,
+            update_checking: false,
+            update_result: None,
         };
+        model.refresh_hotkey_status();
         model.refresh_keyboard();
         model.refresh_hardware();
         model
+    }
+
+    /// Reads `hotkeys-status.json` written by the tray (missing or unreadable = empty).
+    pub fn refresh_hotkey_status(&mut self) {
+        let path = paths::local_state_dir().join(HotkeyStatusFile::FILE_NAME);
+        self.hotkey_status = std::fs::read(&path)
+            .ok()
+            .and_then(|b| HotkeyStatusFile::parse(&b))
+            .unwrap_or_default();
     }
 
     /// Re-detects other snapping tools (read-only, one process snapshot).
@@ -416,6 +489,8 @@ impl SettingsModel {
         self.monitors = monitors::enumerate();
         self.startup = startup::query();
         self.system_light = theme::is_app_light_theme();
+        self.accent = theme::accent_color();
+        self.app_glyph = encode_app_glyph(self.accent, !self.system_light);
         self.tray_running = ipc::find_tray_ipc_window().is_some();
 
         // Reload layouts in case the tray editor just saved a layout.
@@ -435,65 +510,106 @@ impl SettingsModel {
         }
         self.catalog = catalog;
 
+        let dark = !self.system_light;
+        let thumb_active = ThumbStyle { accent: self.accent, dark_theme: dark, inactive: false };
+        let thumb_inactive = ThumbStyle { accent: self.accent, dark_theme: dark, inactive: true };
+
         let mut rows = Vec::with_capacity(self.monitors.len());
         for m in &self.monitors {
             let active = self.library.active_layout(&m.key);
-            let layout_summary = match active {
-                Some(l) => format!("{} ({})", l.name, zones_label(l.zones.len())),
-                None => "Default (created on first snap)".into(),
-            };
-            let copy_targets: Vec<(String, String)> = self
+            let usable = m.usable_local();
+            let layout_summary = layout_rows::layout_status(active, &usable);
+            let needs_adjusting = active.is_some_and(|l| !l.fits(&usable));
+            let shared_names: Vec<String> = self
+                .monitors
+                .iter()
+                .filter(|other| other.device != m.device && other.key == m.key)
+                .map(|other| other.name.clone())
+                .collect();
+            let shared_with = layout_rows::shared_with_note(&shared_names);
+
+            let compat: Vec<&MonitorInfo> = self
                 .monitors
                 .iter()
                 .filter(|other| {
                     other.device != m.device && other.key != m.key && m.key.is_copy_compatible(&other.key)
                 })
-                .map(|other| (other.device.clone(), other.name.clone()))
                 .collect();
+            let compat_names: Vec<String> = compat.iter().map(|o| o.name.clone()).collect();
+            let menu_labels = layout_rows::unique_menu_labels(&compat_names);
+            let copy_targets: Vec<(String, String)> =
+                compat.into_iter().zip(menu_labels).map(|(o, lbl)| (o.device.clone(), lbl)).collect();
+
+            let mut incompat_reasons = Vec::new();
+            if active.is_some() {
+                for other in &self.monitors {
+                    if other.device == m.device || other.key == m.key {
+                        continue;
+                    }
+                    if let Some(line) = layout_rows::cant_copy_line(&other.name, &m.key, &other.key) {
+                        incompat_reasons.push(line);
+                    }
+                }
+            }
+            let thumbnail = encode_thumbnail(
+                active,
+                m.key.pixel_width,
+                m.key.pixel_height,
+                240,
+                140,
+                thumb_active,
+            );
             rows.push(DisplayRow {
                 source: GridSource::Connected(m.device.clone()),
                 device: m.device.clone(),
                 name: m.name.clone(),
-                size_label: m.key.size_label(),
+                size_label: m.key.looks_like_label(),
                 is_primary: m.is_primary,
                 inactive: false,
                 layout_summary,
+                needs_adjusting,
+                shared_with,
+                incompat_reasons,
                 copy_targets,
                 copy_blocked: None,
+                thumbnail,
             });
         }
         let connected: Vec<_> = self.monitors.iter().map(|m| m.key.clone()).collect();
         for d in inactive_displays(&self.library, &connected, &self.catalog) {
-            let copy_targets: Vec<(String, String)> = self
-                .monitors
-                .iter()
-                .filter(|m| m.key.is_copy_compatible(d.key))
-                .map(|m| (m.device.clone(), m.name.clone()))
-                .collect();
-            let grid_px = (d.key.pixel_width, d.key.pixel_height);
-            let copy_blocked = match self.monitors.as_slice() {
-                _ if !copy_targets.is_empty() => None,
-                [] => None,
-                [only] => Some(pixel_mismatch_message(
-                    grid_px,
-                    &only.name,
-                    (only.key.pixel_width, only.key.pixel_height),
-                )),
-                _ => Some(format!(
-                    "This grid is for a {} screen, and none of the connected screens has that pixel size. A grid can only be copied to a screen with the same pixel size.",
-                    d.key.pixel_label()
-                )),
-            };
+            let compat: Vec<&MonitorInfo> =
+                self.monitors.iter().filter(|m| m.key.is_copy_compatible(d.key)).collect();
+            let compat_names: Vec<String> = compat.iter().map(|m| m.name.clone()).collect();
+            let menu_labels = layout_rows::unique_menu_labels(&compat_names);
+            let copy_targets: Vec<(String, String)> =
+                compat.into_iter().zip(menu_labels).map(|(m, lbl)| (m.device.clone(), lbl)).collect();
+            let copy_blocked = layout_rows::inactive_unavailable_reason(
+                !copy_targets.is_empty(),
+                self.monitors.len(),
+                &d.key.pixel_label(),
+            );
+            let thumbnail = encode_thumbnail(
+                Some(d.layout),
+                d.key.pixel_width,
+                d.key.pixel_height,
+                240,
+                140,
+                thumb_inactive,
+            );
             rows.push(DisplayRow {
                 source: GridSource::Saved(d.layout.id),
                 device: String::new(),
                 name: d.name,
-                size_label: d.key.pixel_label(),
+                size_label: d.key.looks_like_label(),
                 is_primary: false,
                 inactive: true,
-                layout_summary: format!("{} ({})", d.layout.name, zones_label(d.layout.zones.len())),
+                layout_summary: layout_rows::layout_line(d.layout),
+                needs_adjusting: false,
+                shared_with: None,
+                incompat_reasons: Vec::new(),
                 copy_targets,
                 copy_blocked,
+                thumbnail,
             });
         }
         self.display_rows = rows;
@@ -668,9 +784,9 @@ impl SettingsModel {
             Ok(()) => self.set_row_notice(
                 row_key,
                 format!(
-                    "Copied “{}” ({}). Use “Paste grid” on a screen with the same pixel size, on this PC or in Newborg on a Mac.",
+                    "Copied “{}” ({}). Use “Paste Grid…” on a screen with the same pixel size, on this PC or in Newborg on a Mac.",
                     layout.name,
-                    zones_label(layout.zones.len())
+                    layout_rows::zones_label(layout.zones.len())
                 ),
                 false,
             ),
@@ -678,7 +794,7 @@ impl SettingsModel {
         }
     }
 
-    /// "Paste grid": reads and checks the clipboard, then shows the confirmation in the row.
+    /// "Paste Grid…": reads and checks the clipboard, then shows the confirmation in the row.
     pub fn paste_grid(&mut self, device: &str) {
         self.refresh_hardware();
         self.pending_paste = None;
@@ -705,13 +821,24 @@ impl SettingsModel {
         match plan_import(&grid, &m.key, &m.name, &m.usable_local(), active) {
             Ok(plan) => {
                 self.row_notice = None;
+                let style = ThumbStyle { accent: self.accent, dark_theme: !self.system_light, inactive: false };
+                let thumbnail = encode_thumbnail(
+                    Some(&plan.layout),
+                    m.key.pixel_width,
+                    m.key.pixel_height,
+                    360,
+                    210,
+                    style,
+                );
                 self.pending_paste = Some(PendingPaste {
                     device: m.device.clone(),
                     target_name: m.name.clone(),
                     source_name: grid.display_name_or_default().to_string(),
+                    source_platform: grid.platform.clone(),
                     source_size: grid.size_label(),
                     replaces_name: plan.replaces.then(|| active.map(|l| l.name.clone())).flatten(),
                     plan,
+                    thumbnail,
                 });
             }
             Err(e) => self.set_row_notice(row_key, e.to_string(), true),
@@ -736,11 +863,11 @@ impl SettingsModel {
             return;
         }
         let message = format!("“{}” is now the grid of {}.", p.plan.layout.name, p.target_name);
-        self.apply_grid(p.device, p.plan.layout, message);
+        self.apply_grid(p.device, p.target_name, p.plan.layout, message);
     }
 
     /// Adds and activates a planned layout, saves `layouts.json`, tells the tray and offers Undo.
-    fn apply_grid(&mut self, device: String, layout: ZoneLayout, message: String) {
+    fn apply_grid(&mut self, device: String, target_name: String, layout: ZoneLayout, message: String) {
         if self.layouts.load_error().is_some() {
             self.set_row_notice(
                 device,
@@ -749,6 +876,7 @@ impl SettingsModel {
             );
             return;
         }
+        let previous_name = self.library.active_layout(&layout.display_key).map(|l| l.name.clone());
         let before = self.library.clone();
         let undo = match UndoGrid::apply(&mut self.library, layout) {
             Ok(u) => u,
@@ -763,7 +891,7 @@ impl SettingsModel {
             return;
         }
         self.row_notice = None;
-        self.undo = Some(UndoEntry { undo, device, message });
+        self.undo = Some(UndoEntry { undo, device, target_name, previous_name, message });
         self.refresh_hardware();
     }
 
@@ -792,7 +920,8 @@ impl SettingsModel {
         match self.persist_library() {
             Ok(()) => {
                 self.refresh_hardware();
-                self.set_row_notice(entry.device, "Undone. The previous grid is back.", false);
+                let msg = layout_rows::undo_message(&entry.target_name, entry.previous_name.as_deref());
+                self.set_row_notice(entry.device, msg, false);
             }
             Err(e) => {
                 self.library = before;
@@ -853,7 +982,131 @@ impl SettingsModel {
         let adjusted =
             if plan.adjusted { " Zones were adjusted slightly to fit its usable area." } else { "" };
         let message = format!("Copied “{}” from {from_label} to {}.{adjusted}", plan.layout.name, dst.name);
-        self.apply_grid(dst.device.clone(), plan.layout, message);
+        self.apply_grid(dst.device.clone(), dst.name.clone(), plan.layout, message);
+    }
+
+    /// "Import…": pick a JSON file (Mac/Windows v1 format, max 5 MB). If any layout ids collide,
+    /// stores `pending_import` so the UI asks Keep Both / Replace / Cancel.
+    pub fn import_layouts(&mut self) {
+        self.refresh_hardware();
+        let owner = Self::clipboard_owner();
+        let Some(path) = dialogs::pick_open_json_file(owner, "Import Layouts") else { return };
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > LayoutDocument::MAX_BYTES as u64 => {
+                self.notice = Some((
+                    format!("{}: {}", layout_rows::IMPORT_ERROR_TITLE, LayoutDocumentError::TooLarge),
+                    true,
+                ));
+                return;
+            }
+            Err(e) => {
+                self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+                return;
+            }
+            Ok(_) => {}
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+                return;
+            }
+        };
+        let doc = match layout_rows::decode_import(&bytes) {
+            Ok(d) => d,
+            Err(e) => {
+                self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+                return;
+            }
+        };
+        let conflicts = layout_rows::import_conflicts(&self.library, &doc);
+        if conflicts > 0 {
+            self.pending_import = Some(PendingImport { total: doc.layouts.len(), conflicts, doc });
+        } else {
+            self.commit_import(doc, ImportConflict::Duplicate);
+        }
+    }
+
+    pub fn resolve_import(&mut self, strategy: Option<ImportConflict>) {
+        let Some(pending) = self.pending_import.take() else { return };
+        if let Some(s) = strategy {
+            self.commit_import(pending.doc, s);
+        }
+    }
+
+    fn commit_import(&mut self, doc: LayoutDocument, strategy: ImportConflict) {
+        if self.layouts.load_error().is_some() {
+            self.notice = Some((
+                format!(
+                    "{}: Layouts can't be saved until the configuration files are repaired.",
+                    layout_rows::IMPORT_ERROR_TITLE
+                ),
+                true,
+            ));
+            return;
+        }
+        let count = doc.layouts.len();
+        let before = self.library.clone();
+        if let Err(e) = self.library.import_document(&doc, strategy) {
+            self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+            return;
+        }
+        if let Err(e) = self.persist_library() {
+            self.library = before;
+            self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+            return;
+        }
+        self.refresh_hardware();
+        self.notice = Some((layout_rows::imported_message(count), false));
+    }
+
+    /// "Export All…": save every layout and assignment in the shared v1 JSON format.
+    pub fn export_all_layouts(&mut self) {
+        self.refresh_hardware();
+        if self.library.document.layouts.is_empty() {
+            return;
+        }
+        let owner = Self::clipboard_owner();
+        let Some(path) =
+            dialogs::pick_save_json_file(owner, "Export All Layouts", layout_rows::EXPORT_FILE_NAME)
+        else {
+            return;
+        };
+        let doc = layout_rows::export_all(&self.library);
+        let count = doc.layouts.len();
+        let bytes = match doc.encode() {
+            Ok(b) => b,
+            Err(e) => {
+                self.notice = Some((format!("Couldn't export layouts: {e}"), true));
+                return;
+            }
+        };
+        if let Err(e) = write_file_atomic(&path, &bytes) {
+            self.notice = Some((format!("Couldn't export layouts: {e}"), true));
+            return;
+        }
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| layout_rows::EXPORT_FILE_NAME.to_string());
+        self.notice = Some((layout_rows::exported_message(count, &file_name), false));
+    }
+
+    /// Runs on a background thread when the user presses "Check for Updates".
+    pub fn check_updates_blocking() -> UpdateCheckResult {
+        std::panic::catch_unwind(|| {
+            let ua = update::user_agent(newborg_core::VERSION);
+            let fetch =
+                http::get_https(update::FEED_URL, &ua, update::TIMEOUT_SECS, update::MAX_FEED_BYTES);
+            update::interpret(&fetch, newborg_core::VERSION, http::windows_version())
+        })
+        .unwrap_or_else(|_| UpdateCheckResult::Failed(update::MSG_UNREACHABLE.into()))
+    }
+
+    pub fn open_update_url(&mut self, url: &str) {
+        if let Err(e) = paths::open_url(url) {
+            self.notice = Some((format!("Couldn't open browser ({e})."), true));
+        }
     }
 
     pub fn reset_layout(&mut self, device: &str) {
@@ -870,13 +1123,28 @@ impl SettingsModel {
         self.notice = Some(("Configuration files repaired.".into(), false));
     }
 
-    pub fn store_error(&self) -> Option<String> {
-        self.settings
-            .load_error()
-            .or_else(|| self.layouts.load_error())
-            .or_else(|| self.profiles.load_error())
-            .map(str::to_string)
+    /// Mac-worded load error banner when settings, layouts, or profiles could not be read.
+    pub fn load_error_banner(&self) -> Option<&'static str> {
+        if self.settings.load_error().is_some() {
+            Some(features::SETTINGS_LOAD_ERROR)
+        } else if self.layouts.load_error().is_some() {
+            Some(features::LAYOUTS_LOAD_ERROR)
+        } else if self.profiles.load_error().is_some() {
+            Some(features::PROFILES_LOAD_ERROR)
+        } else {
+            None
+        }
     }
+}
+
+fn write_file_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(path, bytes)?;
+    }
+    Ok(())
 }
 
 /// Writes `%LOCALAPPDATA%\NewborgWinUtils\backups\scancode-map-YYYYMMDD-HHMMSS.json` before the

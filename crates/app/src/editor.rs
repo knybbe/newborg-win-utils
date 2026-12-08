@@ -6,7 +6,10 @@
 use crate::state::AppState;
 use newborg_core::display::MonitorInfo;
 use newborg_core::editing::{Axis, LayoutTemplate, ZoneEdge};
-use newborg_core::editor_session::EditorSession;
+use newborg_core::editor_session::{
+    EditorSession, DISCARD_BUTTON, DISCARD_TEXT, DISCARD_TITLE, KEEP_EDITING_BUTTON, NAME_PLACEHOLDER,
+    START_FROM,
+};
 use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::layout::ZoneLayout;
 use newborg_core::raster::{Canvas, Color};
@@ -15,8 +18,8 @@ use newborg_platform::gdi::{draw_text_on_canvas, paint_canvas_to_window, TextAli
 use newborg_platform::input::{modifier_down, ModifierKey};
 use newborg_platform::util::lparam_point;
 use newborg_platform::window::wm::{
-    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_SETCURSOR, WS_POPUP, WS_VISIBLE,
+    SW_SHOW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WS_POPUP, WS_VISIBLE,
 };
 use newborg_platform::window::{
     create_window, destroy, invalidate, release_capture, set_capture, set_cursor, set_focus, show, vk,
@@ -56,6 +59,8 @@ struct EditorInner {
     accent: Color,
     canvas: Canvas,
     toolbar_rect: PixelRect,
+    name_rect: PixelRect,
+    editing_name: bool,
     buttons: Vec<ToolBtn>,
     hovered_btn: Option<ToolAction>,
     hovered_edge: Option<(String, ZoneEdge)>,
@@ -88,6 +93,8 @@ impl EditorInner {
             session,
             accent,
             toolbar_rect: PixelRect::default(),
+            name_rect: PixelRect::default(),
+            editing_name: false,
             buttons: Vec::new(),
             hovered_btn: None,
             hovered_edge: None,
@@ -100,35 +107,39 @@ impl EditorInner {
     fn layout_toolbar(&mut self) {
         let s = self.monitor.scale_percent;
         let items: [(ToolAction, &'static str, i32, bool); 13] = [
-            (ToolAction::SplitV, "Split ↔", 70, false),
-            (ToolAction::SplitH, "Split ↕", 70, false),
-            (ToolAction::Merge, "Merge", 60, false),
-            (ToolAction::EqW, "Equal widths", 98, false),
-            (ToolAction::EqH, "Equal heights", 104, false),
-            (ToolAction::Size, "Exact size…", 90, false),
-            (ToolAction::Delete, "Delete", 62, false),
-            (ToolAction::Undo, "Undo", 54, false),
-            (ToolAction::Redo, "Redo", 54, false),
-            (ToolAction::Template, "Template ▾", 86, false),
-            (ToolAction::Reset, "Reset", 56, false),
-            (ToolAction::Save, "Save", 62, true),
-            (ToolAction::Cancel, "Cancel", 64, false),
+            (ToolAction::Template, START_FROM, 96, false),
+            (ToolAction::SplitV, "Split ↔", 68, false),
+            (ToolAction::SplitH, "Split ↕", 68, false),
+            (ToolAction::Merge, "Merge", 58, false),
+            (ToolAction::EqW, "Equal widths", 96, false),
+            (ToolAction::EqH, "Equal heights", 102, false),
+            (ToolAction::Size, "Exact size…", 88, false),
+            (ToolAction::Delete, "Delete", 60, false),
+            (ToolAction::Undo, "Undo", 52, false),
+            (ToolAction::Redo, "Redo", 52, false),
+            (ToolAction::Reset, "Reset", 54, false),
+            (ToolAction::Cancel, "Cancel", 62, false),
+            (ToolAction::Save, "Save", 60, true),
         ];
         let pad = scale_px(10, s);
         let gap = scale_px(6, s);
         let btn_h = scale_px(30, s);
-        let header_h = scale_px(24, s);
+        let header_h = scale_px(28, s);
+        let hint_h = scale_px(20, s);
+        let row_gap = scale_px(8, s);
         let total_btn_w: i32 =
             items.iter().map(|(_, _, w, _)| scale_px(*w, s)).sum::<i32>() + gap * (items.len() as i32 - 1);
         let tb_w = (total_btn_w + 2 * pad).min(self.monitor.bounds.width - 24);
-        let tb_h = pad + header_h + scale_px(8, s) + btn_h + pad;
+        let tb_h = pad + header_h + row_gap + btn_h + scale_px(6, s) + hint_h + pad;
         let tb_x = (self.monitor.bounds.width - tb_w) / 2;
         let tb_y = self.monitor.usable_local().min_y() + scale_px(16, s);
         self.toolbar_rect = PixelRect::new(tb_x, tb_y, tb_w, tb_h);
+        let name_w = scale_px(210, s).min((tb_w - 2 * pad) / 2);
+        self.name_rect = PixelRect::new(tb_x + pad, tb_y + pad, name_w, header_h);
 
         self.buttons.clear();
         let mut bx = tb_x + pad;
-        let by = tb_y + pad + header_h + scale_px(8, s);
+        let by = tb_y + pad + header_h + row_gap;
         for (action, label, w_epx, primary) in items {
             let bw = scale_px(w_epx, s);
             self.buttons.push(ToolBtn { action, label, rect: PixelRect::new(bx, by, bw, btn_h), primary });
@@ -235,13 +246,34 @@ impl EditorInner {
         self.canvas.fill_rounded_rect(&tb, 10.0, Color::rgba(36, 38, 46, 245));
         self.canvas.stroke_rounded_rect(&tb, 10.0, 1.5, Color::rgba(255, 255, 255, 50));
 
-        let header = format!(
-            "{}  ·  {}  ·  Drag borders to resize (Alt disables snap) · Click/Ctrl+Click to select",
-            self.monitor.name,
-            self.monitor.key.size_label()
+        // Layout name field (click to type; Enter saves)
+        let nr = self.name_rect;
+        let name_bg = if self.editing_name { Color::rgba(22, 24, 30, 255) } else { Color::rgba(28, 30, 38, 240) };
+        let name_border = if self.editing_name { self.accent } else { Color::rgba(255, 255, 255, 60) };
+        self.canvas.fill_rounded_rect(&nr, 6.0, name_bg);
+        self.canvas.stroke_rounded_rect(&nr, 6.0, if self.editing_name { 1.5 } else { 1.0 }, name_border);
+        let (name_display, name_color) = if self.session.name.is_empty() && !self.editing_name {
+            (NAME_PLACEHOLDER.to_string(), Color::rgba(155, 162, 178, 210))
+        } else if self.editing_name {
+            (format!("{}|", self.session.name), Color::WHITE)
+        } else {
+            (self.session.name.clone(), Color::WHITE)
+        };
+        let name_text_r = PixelRect::new(nr.x + scale_px(8, s), nr.y, (nr.width - scale_px(16, s)).max(1), nr.height);
+        draw_text_on_canvas(
+            &mut self.canvas,
+            &name_display,
+            &name_text_r,
+            scale_px(13, s),
+            false,
+            TextAlign::Left,
+            name_color,
         );
+
         let pad = scale_px(10, s);
-        let header_r = PixelRect::new(tb.x + pad, tb.y + pad, tb.width - 2 * pad, scale_px(22, s));
+        let info_x = nr.max_x() + scale_px(12, s);
+        let header = format!("{}  ·  {}  ·  Enter to save, Esc to cancel", self.monitor.name, self.monitor.key.looks_like_label());
+        let header_r = PixelRect::new(info_x, tb.y + pad, (tb.max_x() - pad - info_x).max(1), nr.height);
         draw_text_on_canvas(
             &mut self.canvas,
             &header,
@@ -249,7 +281,7 @@ impl EditorInner {
             scale_px(13, s),
             true,
             TextAlign::Left,
-            Color::rgba(235, 240, 248, 240),
+            Color::rgba(215, 222, 234, 230),
         );
 
         for b in &self.buttons {
@@ -277,6 +309,19 @@ impl EditorInner {
                 Color::WHITE,
             );
         }
+
+        // Hint line under buttons (Mac EditorToolbar wording)
+        let hint_y = tb.max_y() - pad - scale_px(20, s);
+        let hint_r = PixelRect::new(tb.x + pad, hint_y, (tb.width - 2 * pad).max(1), scale_px(20, s));
+        draw_text_on_canvas(
+            &mut self.canvas,
+            &self.session.hint(),
+            &hint_r,
+            scale_px(12, s),
+            false,
+            TextAlign::Left,
+            Color::rgba(190, 198, 212, 215),
+        );
 
         // Optional status / error pill below toolbar
         if let Some(msg) = &self.session.message {
@@ -334,7 +379,7 @@ impl EditorModals for NativeModals {
     }
 
     fn confirm_discard(&self, owner: Hwnd) -> bool {
-        dialogs::confirm_yes_no(owner, "Discard changes?", "You have unsaved layout edits. Discard them?")
+        dialogs::confirm_discard(owner, DISCARD_TITLE, DISCARD_TEXT, DISCARD_BUTTON, KEEP_EDITING_BUTTON)
     }
 }
 
@@ -504,7 +549,13 @@ impl WindowHandler for EditorHandler {
                 if g.toolbar_rect.contains_point(p) {
                     g.hovered_btn = g.hit_button(p);
                     g.hovered_edge = None;
-                    g.cursor = if g.hovered_btn.is_some() { CursorKind::Hand } else { CursorKind::Arrow };
+                    g.cursor = if g.name_rect.contains_point(p) {
+                        CursorKind::IBeam
+                    } else if g.hovered_btn.is_some() {
+                        CursorKind::Hand
+                    } else {
+                        CursorKind::Arrow
+                    };
                 } else {
                     g.hovered_btn = None;
                     let tol = scale_px(8, g.monitor.scale_percent).max(5);
@@ -525,17 +576,36 @@ impl WindowHandler for EditorHandler {
             }
             WM_LBUTTONDOWN => {
                 let p = lparam_point(lparam);
+                // Clicking the layout name field focuses inline text editing.
+                let hit_name = self.inner.borrow().name_rect.contains_point(p);
+                if hit_name {
+                    let mut g = self.inner.borrow_mut();
+                    g.editing_name = true;
+                    g.render();
+                    drop(g);
+                    invalidate(hwnd);
+                    return Some(0);
+                }
                 // Bind first: an `if let` on `self.inner.borrow()...` would keep the shared
                 // borrow alive for the whole `run_action` (edition 2021 scrutinee temporaries),
                 // so every action's `borrow_mut` - and every WM_MOUSEMOVE dispatched by the
                 // Size dialog / Template menu modal loop - would panic.
-                let hit = self.inner.borrow().hit_button(p);
+                let hit = {
+                    let mut g = self.inner.borrow_mut();
+                    if g.editing_name {
+                        g.editing_name = false;
+                        g.render();
+                    }
+                    g.hit_button(p)
+                };
                 if let Some(action) = hit {
                     self.run_action(hwnd, action);
                     return Some(0);
                 }
                 let mut g = self.inner.borrow_mut();
                 if g.toolbar_rect.contains_point(p) {
+                    drop(g);
+                    invalidate(hwnd);
                     return Some(0);
                 }
                 let tol = scale_px(8, g.monitor.scale_percent).max(5);
@@ -565,9 +635,49 @@ impl WindowHandler for EditorHandler {
                 }
                 Some(0)
             }
+            WM_CHAR => {
+                if let Some(ch) = char::from_u32(wparam as u32) {
+                    let mut g = self.inner.borrow_mut();
+                    if g.editing_name && g.session.type_name_char(ch) {
+                        g.render();
+                        drop(g);
+                        invalidate(hwnd);
+                    }
+                }
+                Some(0)
+            }
             WM_KEYDOWN => {
                 let ctrl = modifier_down(ModifierKey::Ctrl);
                 let shift = modifier_down(ModifierKey::Shift);
+                let editing_name = self.inner.borrow().editing_name;
+                if wparam == vk::RETURN {
+                    self.run_action(hwnd, ToolAction::Save);
+                    return Some(0);
+                }
+                if editing_name {
+                    match wparam {
+                        vk::ESCAPE => {
+                            let mut g = self.inner.borrow_mut();
+                            g.editing_name = false;
+                            g.render();
+                            drop(g);
+                            invalidate(hwnd);
+                        }
+                        vk::BACK => {
+                            let mut g = self.inner.borrow_mut();
+                            if g.session.name_backspace() {
+                                g.render();
+                                drop(g);
+                                invalidate(hwnd);
+                            }
+                        }
+                        vk::KEY_S if ctrl => {
+                            self.run_action(hwnd, ToolAction::Save);
+                        }
+                        _ => {}
+                    }
+                    return Some(0);
+                }
                 let step = if shift { 10 } else { 1 };
                 match wparam {
                     vk::ESCAPE => {
@@ -576,6 +686,10 @@ impl WindowHandler for EditorHandler {
                     }
                     vk::KEY_S if ctrl => {
                         self.run_action(hwnd, ToolAction::Save);
+                        return Some(0);
+                    }
+                    vk::KEY_Z if ctrl && shift => {
+                        self.run_action(hwnd, ToolAction::Redo);
                         return Some(0);
                     }
                     vk::KEY_Z if ctrl => {
@@ -959,5 +1073,24 @@ mod tests {
         f.click_button(ToolAction::Cancel);
         assert_eq!(f.modal_calls.get(), 2);
         assert!(!f.handler.closing.get());
+    }
+
+    #[test]
+    fn name_field_editing_and_enter_saves() {
+        let f = fixture(false, None, None);
+        let name_center = f.handler.inner.borrow().name_rect.center();
+        f.click(name_center);
+        assert!(f.handler.inner.borrow().editing_name);
+        // Clear existing name "My Layout" with backspaces, then type "Work".
+        for _ in 0..12 {
+            f.send(WM_KEYDOWN, vk::BACK, PixelPoint::new(0, 0));
+        }
+        for ch in "Work".chars() {
+            f.send(WM_CHAR, ch as usize, PixelPoint::new(0, 0));
+        }
+        assert_eq!(f.handler.inner.borrow().session.name, "Work");
+        // Enter saves and closes.
+        f.send(WM_KEYDOWN, vk::RETURN, PixelPoint::new(0, 0));
+        assert!(f.handler.closing.get());
     }
 }

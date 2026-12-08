@@ -1,11 +1,14 @@
 //! Central application state: persisted stores, detected monitors, snap session, and hooks.
 
 use crate::overlay::{SnapOverlays, ToastFlyout};
-use newborg_core::display::MonitorInfo;
+use newborg_core::display::{monitor_at, MonitorInfo};
 use newborg_core::drag::DragMachine;
 use newborg_core::duo::{DisplayProfiles, TopologySettler};
+use newborg_core::feedback::{PlacementFeedback, Sound};
+use newborg_core::geometry::PixelPoint;
 use newborg_core::gridtransfer::DisplayCatalog;
 use newborg_core::health::HookHealth;
+use newborg_core::hotkeys::HotkeyStatusFile;
 use newborg_core::layout::LayoutDocument;
 use newborg_core::library::LayoutLibrary;
 use newborg_core::placement::PlacementJob;
@@ -16,11 +19,13 @@ use newborg_core::store::{JsonFileStore, Persisted, StdFs};
 use newborg_platform::hotkey::HotkeySet;
 use newborg_platform::input::{InputThread, ModifierKey};
 use newborg_platform::tray::TrayIcon;
-use newborg_platform::{monitors, paths, theme, Hwnd};
+use newborg_platform::{monitors, paths, sound, theme, Hwnd};
 
 pub struct PendingPlacement {
     pub hwnd: Hwnd,
     pub job: PlacementJob,
+    pub feedback: PlacementFeedback,
+    pub pointer: Option<PixelPoint>,
 }
 
 pub struct AppState {
@@ -40,10 +45,12 @@ pub struct AppState {
     pub input_thread: Option<InputThread>,
     pub fallback_poll_active: bool,
     pub hotkeys: Option<HotkeySet>,
+    pub last_hotkey_status: Option<HotkeyStatusFile>,
     pub tray: Option<TrayIcon>,
     pub overlays: SnapOverlays,
     pub toast: ToastFlyout,
     pub pending_placement: Option<PendingPlacement>,
+    pub elevated_drag: Option<Hwnd>,
     pub topology_settler: TopologySettler,
     pub editor_open: bool,
     pub region_open: bool,
@@ -101,10 +108,12 @@ impl AppState {
             input_thread: None,
             fallback_poll_active: false,
             hotkeys: None,
+            last_hotkey_status: None,
             tray: None,
             overlays: SnapOverlays::new(),
             toast: ToastFlyout::new(),
             pending_placement: None,
+            elevated_drag: None,
             topology_settler: TopologySettler::default(),
             editor_open: false,
             region_open: false,
@@ -135,8 +144,53 @@ impl AppState {
         self.profiles = p;
 
         self.selector.band = self.settings.value.snap.clamped_band();
-        if let Some(hk) = self.hotkeys.as_mut() {
+        self.sync_hotkeys();
+    }
+
+    /// Synchronises registered hotkeys with `self.settings` and writes `hotkeys-status.json`
+    /// only when the registration result changed.
+    pub fn sync_hotkeys(&mut self) {
+        let status = {
+            let Some(hk) = self.hotkeys.as_mut() else { return };
             hk.sync(&self.settings.value);
+            hk.status_file()
+        };
+        if self.last_hotkey_status.as_ref() == Some(&status) {
+            return;
+        }
+        self.last_hotkey_status = Some(status.clone());
+        if !self.settings.persist {
+            return;
+        }
+        let store = JsonFileStore::new(paths::local_state_dir().join(HotkeyStatusFile::FILE_NAME), StdFs);
+        if let Err(e) = store.save(&status) {
+            log::warn!("hotkeys-status.json not saved: {e}");
+        }
+    }
+
+    /// Plays a feedback sound when `settings.feedback.play_sounds` is enabled.
+    pub fn play_sound(&self, s: Sound) {
+        if self.settings.value.feedback.play_sounds {
+            sound::play(s);
+        }
+    }
+
+    /// Shows a non-activating toast either near `anchor` (Snap failure) or bottom-right of the
+    /// primary monitor.
+    pub fn show_toast(&mut self, text: &str, anchor: Option<PixelPoint>) {
+        if self.monitors.is_empty() {
+            self.refresh_monitors();
+        }
+        let mon = anchor
+            .and_then(|pt| monitor_at(&self.monitors, pt))
+            .or_else(|| self.monitors.iter().find(|m| m.is_primary))
+            .or_else(|| self.monitors.first())
+            .cloned();
+        let Some(mon) = mon else { return };
+        let timer = crate::screenshot::TIMER_TOAST_HIDE;
+        match anchor {
+            Some(pt) => self.toast.show_near_point(text, pt, &mon, self.accent, self.controller, timer),
+            None => self.toast.show(text, &mon, self.accent, self.controller, timer),
         }
     }
 

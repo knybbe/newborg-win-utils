@@ -4,15 +4,19 @@
 
 use crate::data::{
     CAPS_UNRECOGNISED, CapsDone, CapsNotice, CapsView, DisplayRow, GridSource, PendingPaste, SettingsModel,
-    zones_label,
 };
 use newborg_core::conflicts::FancyZonesConflict;
 use newborg_core::duo::Arrangement;
+use newborg_core::features::{self, Module};
 use newborg_core::gridtransfer::ADJUSTED_NOTE;
-use newborg_core::hotkeys::HotkeyAction;
+use newborg_core::hotkeys::{self, HotkeyAction, WindowMenuShortcut};
 use newborg_core::ipc::TrayCommand;
+use newborg_core::layout_rows;
+use newborg_core::library::ImportConflict;
 use newborg_core::screenshot::{AspectRatio, WindowSizePreset};
 use newborg_core::settings::SnapModifier;
+use newborg_core::update::UpdateCheckResult;
+use newborg_core::window_menu::EXACT_SIZE_TITLE;
 use newborg_platform::paths;
 use newborg_platform::process::SETTINGS_WINDOW_TITLE;
 use windows_reactor::*;
@@ -57,6 +61,8 @@ pub enum Msg {
     Refresh,
     DismissNotice,
     // General
+    ToggleModule(Module, bool),
+    TogglePlaySounds(bool),
     ToggleStartup(bool),
     OpenLogs,
     RepairStores,
@@ -79,15 +85,18 @@ pub enum Msg {
         from: GridSource,
         to: String,
     },
-    /// "Copy grid": the row's grid as JSON on the clipboard.
+    /// "Copy Grid": the row's grid as JSON on the clipboard.
     CopyGrid(GridSource),
-    /// "Paste grid" on a connected row (device).
+    /// "Paste Grid…" on a connected row (device).
     PasteGrid(String),
     ApplyPaste,
     CancelPaste,
     UndoGrid,
     DismissUndo,
     DismissRowNotice,
+    ImportLayouts,
+    ImportConflictChoice(ContentDialogResult),
+    ExportAllLayouts,
     // Screenshot
     ToggleScreenshot(bool),
     ToggleSaveToPictures(bool),
@@ -96,12 +105,18 @@ pub enum Msg {
     SetRegionAspect(Option<usize>),
     OpenScreenshots,
     ToggleHotkey(HotkeyAction, bool),
-    // Window menu
+    // Window Menu
     ToggleWindowMenu(bool),
+    SetWindowMenuShortcut(Option<usize>),
+    RefreshHotkeyStatus,
     // Displays
     ToggleDisplays(bool),
     ApplyDuo(Arrangement),
     SwapDuo,
+    // About & Updates
+    CheckForUpdates,
+    UpdatesChecked(UpdateCheckResult),
+    OpenUrl(String),
 }
 
 pub struct SettingsApp {
@@ -125,12 +140,23 @@ impl Component for SettingsApp {
                 match self.page {
                     Page::Snap => self.model.refresh_conflicts(),
                     Page::General => self.model.refresh_keyboard(),
+                    Page::WindowMenu | Page::Screenshot => self.model.refresh_hotkey_status(),
                     _ => {}
                 }
             }
             Msg::SelectPage(None) => {}
             Msg::Refresh => self.model.refresh_hardware(),
             Msg::DismissNotice => self.model.notice = None,
+            Msg::ToggleModule(module, on) => {
+                self.model.save_and_notify(|s| module.set_enabled(s, on));
+                if module == Module::Displays {
+                    self.model.refresh_hardware();
+                }
+                if matches!(module, Module::WindowMenu | Module::Screenshot | Module::Snap) {
+                    schedule_hotkey_status_refresh(context);
+                }
+            }
+            Msg::TogglePlaySounds(on) => self.model.save_and_notify(|s| s.feedback.play_sounds = on),
             Msg::ToggleStartup(on) => self.model.toggle_startup(on),
             Msg::OpenLogs => self.model.open_logs(),
             Msg::RepairStores => self.model.repair_stores(),
@@ -153,7 +179,10 @@ impl Component for SettingsApp {
             Msg::Caps2CtrlDone(done) => self.model.finish_caps2ctrl(done),
             Msg::DismissCapsNotice => self.model.caps_notice = None,
             Msg::SignOut => self.model.sign_out(),
-            Msg::ToggleSnap(on) => self.model.save_and_notify(|s| s.snap.enabled = on),
+            Msg::ToggleSnap(on) => {
+                self.model.save_and_notify(|s| s.snap.enabled = on);
+                schedule_hotkey_status_refresh(context);
+            }
             Msg::SetModifier(Some(idx)) => {
                 if let Some(&m) = SnapModifier::ALL.get(idx) {
                     self.model.save_and_notify(|s| s.snap.modifier = m);
@@ -174,7 +203,20 @@ impl Component for SettingsApp {
             Msg::UndoGrid => self.model.undo_grid(),
             Msg::DismissUndo => self.model.undo = None,
             Msg::DismissRowNotice => self.model.row_notice = None,
-            Msg::ToggleScreenshot(on) => self.model.save_and_notify(|s| s.screenshot.enabled = on),
+            Msg::ImportLayouts => self.model.import_layouts(),
+            Msg::ImportConflictChoice(res) => {
+                let strategy = match res {
+                    ContentDialogResult::Primary => Some(ImportConflict::Duplicate),
+                    ContentDialogResult::Secondary => Some(ImportConflict::Replace),
+                    _ => None,
+                };
+                self.model.resolve_import(strategy);
+            }
+            Msg::ExportAllLayouts => self.model.export_all_layouts(),
+            Msg::ToggleScreenshot(on) => {
+                self.model.save_and_notify(|s| s.screenshot.enabled = on);
+                schedule_hotkey_status_refresh(context);
+            }
             Msg::ToggleSaveToPictures(on) => {
                 self.model.save_and_notify(|s| s.screenshot.save_to_pictures = on)
             }
@@ -192,8 +234,22 @@ impl Component for SettingsApp {
             }
             Msg::SetRegionAspect(None) => {}
             Msg::OpenScreenshots => self.model.open_screenshots(),
-            Msg::ToggleHotkey(action, on) => self.model.set_hotkey_enabled(action, on),
-            Msg::ToggleWindowMenu(on) => self.model.save_and_notify(|s| s.window_menu.enabled = on),
+            Msg::ToggleHotkey(action, on) => {
+                self.model.set_hotkey_enabled(action, on);
+                schedule_hotkey_status_refresh(context);
+            }
+            Msg::ToggleWindowMenu(on) => {
+                self.model.save_and_notify(|s| s.window_menu.enabled = on);
+                schedule_hotkey_status_refresh(context);
+            }
+            Msg::SetWindowMenuShortcut(Some(idx)) => {
+                if let Some(&sc) = WindowMenuShortcut::ALL.get(idx) {
+                    self.model.save_and_notify(|s| s.window_menu.shortcut = sc);
+                    schedule_hotkey_status_refresh(context);
+                }
+            }
+            Msg::SetWindowMenuShortcut(None) => {}
+            Msg::RefreshHotkeyStatus => self.model.refresh_hotkey_status(),
             Msg::ToggleDisplays(on) => {
                 self.model.save_and_notify(|s| s.displays.enabled = on);
                 self.model.refresh_hardware();
@@ -203,6 +259,21 @@ impl Component for SettingsApp {
                 self.model.notify_tray(&TrayCommand::SwapDuoScreens);
                 self.model.refresh_hardware();
             }
+            Msg::CheckForUpdates => {
+                if !self.model.update_checking {
+                    self.model.update_checking = true;
+                    let fallback = UpdateCheckResult::Failed(newborg_core::update::MSG_UNREACHABLE.into());
+                    context.spawn_background_with_rejection(
+                        move |_cancel| Msg::UpdatesChecked(SettingsModel::check_updates_blocking()),
+                        Msg::UpdatesChecked(fallback),
+                    );
+                }
+            }
+            Msg::UpdatesChecked(res) => {
+                self.model.update_checking = false;
+                self.model.update_result = Some(res);
+            }
+            Msg::OpenUrl(url) => self.model.open_update_url(&url),
         }
     }
 
@@ -222,12 +293,12 @@ impl Component for SettingsApp {
         );
 
         let nav_items = [
-            nav_item(Page::General, "General", Symbol::Setting, self.page),
-            nav_item(Page::Snap, "Snap", Symbol::TwoPage, self.page),
-            nav_item(Page::Screenshot, "Screenshot", Symbol::Camera, self.page),
-            nav_item(Page::WindowMenu, "Window menu", Symbol::More, self.page),
-            nav_item(Page::Displays, "Displays", Symbol::Video, self.page),
-            nav_item(Page::About, "About", Symbol::Help, self.page),
+            nav_item(Page::General, features::NAV_LABELS[0], Symbol::Setting, self.page),
+            nav_item(Page::Screenshot, features::NAV_LABELS[1], Symbol::Camera, self.page),
+            nav_item(Page::WindowMenu, features::NAV_LABELS[2], Symbol::More, self.page),
+            nav_item(Page::Snap, features::NAV_LABELS[3], Symbol::TwoPage, self.page),
+            nav_item(Page::Displays, features::NAV_LABELS[4], Symbol::Video, self.page),
+            nav_item(Page::About, features::NAV_LABELS[5], Symbol::Help, self.page),
         ];
 
         let page_content = match self.page {
@@ -252,7 +323,7 @@ impl Component for SettingsApp {
                     .on_closed(cx.message(Msg::DismissNotice)),
             ));
         }
-        if let Some(err) = self.model.store_error() {
+        if let Some(err) = self.model.load_error_banner() {
             body_items.push(KeyedView::new(
                 "store_err",
                 card(
@@ -260,24 +331,38 @@ impl Component for SettingsApp {
                         .columns([GridLength::Star(1.0), GridLength::Auto])
                         .column_spacing(16.0)
                         .children((
-                            StackPanel::new().spacing(4.0).grid_column(0).children((
-                                TextBlock::new()
-                                    .text("Configuration file could not be read")
-                                    .font_weight(FontWeight::SEMI_BOLD),
-                                TextBlock::new()
-                                    .text(format!("Running on backup/defaults ({err})."))
-                                    .text_wrapping(TextWrapping::Wrap),
-                            )),
+                            TextBlock::new()
+                                .grid_column(0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text(err)
+                                .text_wrapping(TextWrapping::Wrap),
                             Button::new()
                                 .grid_column(1)
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .on_click(cx.message(Msg::RepairStores))
-                                .content("Repair files"),
+                                .content(features::USE_THESE_SETTINGS),
                         )),
                 ),
             ));
         }
         body_items.push(KeyedView::new("page", page_content));
+        if let Some(pending) = &self.model.pending_import {
+            body_items.push(KeyedView::new(
+                "import-conflict-dialog",
+                ContentDialog::new()
+                    .is_open(true)
+                    .title(layout_rows::IMPORT_CONFLICT_TITLE)
+                    .primary_button_text(layout_rows::IMPORT_KEEP_BOTH)
+                    .secondary_button_text(layout_rows::IMPORT_REPLACE)
+                    .close_button_text(layout_rows::IMPORT_CANCEL)
+                    .on_closed(cx.callback(Msg::ImportConflictChoice))
+                    .content(
+                        TextBlock::new()
+                            .text(layout_rows::import_conflict_message(pending.conflicts, pending.total))
+                            .text_wrapping(TextWrapping::Wrap),
+                    ),
+            ));
+        }
 
         let scroller = ScrollViewer::new()
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
@@ -319,8 +404,68 @@ impl SettingsApp {
             if self.model.system_light { "Light (follows Windows)" } else { "Dark (follows Windows)" };
         let tray_label = if self.model.tray_running { "Running" } else { "Not detected" };
 
+        let modifier = self.model.settings.value.snap.modifier;
+        let feature_rows: Vec<KeyedView> = Module::ALL
+            .into_iter()
+            .map(|module| {
+                let sym = match module {
+                    Module::Screenshot => Symbol::Camera,
+                    Module::WindowMenu => Symbol::More,
+                    Module::Snap => Symbol::TwoPage,
+                    Module::Displays => Symbol::Video,
+                };
+                let enabled = module.is_enabled(&self.model.settings.value);
+                KeyedView::new(
+                    format!("feat-{module:?}"),
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
+                        .column_spacing(12.0)
+                        .children((
+                            SymbolIcon::new()
+                                .grid_column(0)
+                                .symbol(sym)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            StackPanel::new()
+                                .spacing(2.0)
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .children((
+                                    TextBlock::new()
+                                        .text(module.title())
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .text_wrapping(TextWrapping::Wrap),
+                                    TextBlock::new()
+                                        .text(module.summary(modifier))
+                                        .font_size(12.0)
+                                        .text_wrapping(TextWrapping::Wrap),
+                                )),
+                            ToggleSwitch::new()
+                                .grid_column(2)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .automation_name(module.title())
+                                .is_on(enabled)
+                                .on_toggled(cx.callback(move |on| Msg::ToggleModule(module, on))),
+                        )),
+                )
+            })
+            .collect();
+
         StackPanel::new().spacing(8.0).children((
-            page_header("General", "Startup, appearance, and local diagnostics."),
+            page_header("General", "Features, keyboard, feedback, and Windows startup."),
+            section_heading_icon("Features", Symbol::AllApps),
+            card(StackPanel::new().spacing(12.0).keyed_children(feature_rows)),
+            section_heading_icon("Keyboard", Symbol::Keyboard),
+            self.view_keyboard(cx),
+            section_heading_icon("Feedback", Symbol::Volume),
+            setting_row(
+                features::PLAY_SOUNDS_LABEL,
+                "Play subtle Windows sounds on successful window resizes and captures.",
+                ToggleSwitch::new()
+                    .automation_name(features::PLAY_SOUNDS_LABEL)
+                    .is_on(self.model.settings.value.feedback.play_sounds)
+                    .on_toggled(cx.callback(Msg::TogglePlaySounds)),
+            ),
+            section_heading_icon("Windows", Symbol::Setting),
             setting_row(
                 "Start at login",
                 startup_desc,
@@ -347,11 +492,6 @@ impl SettingsApp {
                     .font_weight(FontWeight::SEMI_BOLD),
             ),
             setting_row(
-                "Diagnostic logs",
-                &format!("Stored locally in {}", paths::logs_dir().display()),
-                Button::new().on_click(cx.message(Msg::OpenLogs)).content("Open logs folder"),
-            ),
-            setting_row(
                 "Version",
                 if self.model.packaged { "Packaged (MSIX)" } else { "Unpackaged desktop build" },
                 TextBlock::new()
@@ -359,8 +499,6 @@ impl SettingsApp {
                     .vertical_alignment(VerticalAlignment::Center)
                     .font_weight(FontWeight::SEMI_BOLD),
             ),
-            section_heading("Keyboard"),
-            self.view_keyboard(cx),
         ))
     }
 
@@ -491,7 +629,27 @@ impl SettingsApp {
         display_cards: Vec<KeyedView>,
     ) -> View {
         let snap = &self.model.settings.value.snap;
+        let has_layouts = !self.model.library.document.layouts.is_empty();
         StackPanel::new().spacing(8.0).children((
+            section_heading_icon("Snapping", Symbol::TwoPage),
+            setting_row(
+                "Hold while dragging",
+                "Hold this key while dragging a window to show the zones.",
+                ComboBox::new()
+                    .automation_name("Hold while dragging")
+                    .width(140.0)
+                    .items_source(mod_labels)
+                    .selected_index(mod_idx)
+                    .on_selection_changed(cx.callback(Msg::SetModifier)),
+            ),
+            setting_row(
+                "Show the size of the target zone",
+                "Render zone numbers and dimensions in pixels on the drag overlay.",
+                ToggleSwitch::new()
+                    .automation_name("Show the size of the target zone")
+                    .is_on(snap.show_zone_numbers)
+                    .on_toggled(cx.callback(Msg::ToggleZoneNumbers)),
+            ),
             setting_row(
                 "Enable Snap",
                 "Snap windows into zones when you release them while holding the snap key.",
@@ -501,30 +659,12 @@ impl SettingsApp {
                     .on_toggled(cx.callback(Msg::ToggleSnap)),
             ),
             setting_row(
-                "Snap key",
-                "Hold this key while dragging a window to show the zones.",
-                ComboBox::new()
-                    .automation_name("Snap key")
-                    .width(140.0)
-                    .items_source(mod_labels)
-                    .selected_index(mod_idx)
-                    .on_selection_changed(cx.callback(Msg::SetModifier)),
-            ),
-            setting_row(
                 "Show zone overlay",
                 "Display translucent zone rectangles on the monitor under the pointer.",
                 ToggleSwitch::new()
                     .automation_name("Show zone overlay")
                     .is_on(snap.show_overlay)
                     .on_toggled(cx.callback(Msg::ToggleOverlay)),
-            ),
-            setting_row(
-                "Show zone numbers",
-                "Render zone numbers and dimensions on the drag overlay.",
-                ToggleSwitch::new()
-                    .automation_name("Show zone numbers")
-                    .is_on(snap.show_zone_numbers)
-                    .on_toggled(cx.callback(Msg::ToggleZoneNumbers)),
             ),
             setting_row(
                 "Combine zones near a border",
@@ -540,13 +680,29 @@ impl SettingsApp {
                     .value(f64::from(snap.clamped_band()))
                     .on_value_changed(cx.callback(Msg::SetBand)),
             ),
-            section_heading("Display layouts"),
+            section_heading_icon("Layouts", Symbol::ViewAll),
             StackPanel::new().spacing(8.0).keyed_children(display_cards),
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
+                .children((
+                    Button::new()
+                        .automation_name("Import layouts")
+                        .on_click(cx.message(Msg::ImportLayouts))
+                        .content("Import…"),
+                    Button::new()
+                        .automation_name("Export all layouts")
+                        .is_enabled(has_layouts)
+                        .on_click(cx.message(Msg::ExportAllLayouts))
+                        .content("Export All…"),
+                )),
         ))
     }
 
-    /// One display row on the Snap page: connected (edit / reset / copy / paste) or inactive
-    /// (a saved grid of a screen that isn't connected: copy only).
+    /// One display row on the Snap page: connected (thumbnail, status, Edit Layout / Reset /
+    /// Copy to ▾ / Copy Grid / Paste Grid…) or inactive (greyed thumbnail, Inactive badge,
+    /// Copy to ▾ / Copy Grid / reason).
     fn display_card(&self, row: &DisplayRow, cx: &mut ViewContext<Self>) -> View {
         let m = &self.model;
         let row_key = row.source.row_key();
@@ -555,75 +711,158 @@ impl SettingsApp {
         let title = if row.is_primary { format!("{} (Primary)", row.name) } else { row.name.clone() };
         let title_text =
             TextBlock::new().text(title).font_weight(FontWeight::SEMI_BOLD).text_wrapping(TextWrapping::Wrap);
-        if row.inactive {
-            items.push(KeyedView::new(
-                "title",
-                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(8.0).children(
-                    (
-                        Border::new()
-                            .grid_column(0)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .content(title_text),
-                        Border::new()
-                            .grid_column(1)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .content(inactive_badge()),
-                    ),
-                ),
-            ));
+        let title_row: View = if row.inactive {
+            Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(8.0)
+                .children((
+                    Border::new()
+                        .grid_column(0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content(title_text),
+                    Border::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content(inactive_badge()),
+                ))
+                .into()
         } else {
-            items.push(KeyedView::new("title", title_text));
-        }
-        let subtitle = if row.inactive {
-            format!("Not connected · {} · {}", row.size_label, row.layout_summary)
-        } else {
-            format!("{} · {}", row.size_label, row.layout_summary)
+            title_text.into()
         };
-        items.push(KeyedView::new(
-            "subtitle",
-            TextBlock::new().text(subtitle).font_size(12.0).text_wrapping(TextWrapping::Wrap),
-        ));
 
-        // Edit / Reset only for connected screens.
-        if !row.inactive {
-            items.push(KeyedView::new(
-                "layout-actions",
-                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                    Button::new()
-                        .automation_name(format!("Edit layout of {}", row.name))
-                        .style(ButtonStyle::Accent)
-                        .on_click(cx.message(Msg::EditLayout(row.device.clone())))
-                        .content("Edit layout"),
-                    Button::new()
-                        .automation_name(format!("Reset layout of {}", row.name))
-                        .on_click(cx.message(Msg::ResetLayout(row.device.clone())))
-                        .content("Reset"),
-                )),
+        let mut info_lines: Vec<KeyedView> = vec![
+            KeyedView::new("title", title_row),
+            KeyedView::new(
+                "size",
+                TextBlock::new().text(row.size_label.clone()).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+            ),
+            KeyedView::new(
+                "status",
+                if row.needs_adjusting {
+                    TextBlock::new()
+                        .text(row.layout_summary.clone())
+                        .font_size(12.0)
+                        .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                        .text_wrapping(TextWrapping::Wrap)
+                } else {
+                    TextBlock::new()
+                        .text(row.layout_summary.clone())
+                        .font_size(12.0)
+                        .text_wrapping(TextWrapping::Wrap)
+                },
+            ),
+        ];
+        if let Some(shared) = &row.shared_with {
+            info_lines.push(KeyedView::new(
+                "shared",
+                TextBlock::new().text(shared.clone()).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        for (i, why) in row.incompat_reasons.iter().enumerate() {
+            info_lines.push(KeyedView::new(
+                format!("incompat-{i}"),
+                TextBlock::new().text(why.clone()).font_size(11.0).text_wrapping(TextWrapping::Wrap),
             ));
         }
 
-        // Clipboard: Copy grid on every row, Paste grid on connected rows.
-        let mut grid_btns: Vec<KeyedView> =
-            vec![KeyedView::new(
-                "copy-grid",
+        let header: View = if let Some(png_bytes) = &row.thumbnail {
+            let mut img = Image::new()
+                .source_data(EncodedImage::new(png_bytes.clone()))
+                .width(120.0)
+                .height(70.0)
+                .stretch(Stretch::Uniform);
+            if row.inactive {
+                img = img.opacity(0.55);
+            }
+            Grid::new()
+                .columns([GridLength::Auto, GridLength::Star(1.0)])
+                .column_spacing(12.0)
+                .children((
+                    Border::new()
+                        .grid_column(0)
+                        .vertical_alignment(VerticalAlignment::Top)
+                        .content(img),
+                    StackPanel::new().grid_column(1).spacing(2.0).keyed_children(info_lines),
+                ))
+                .into()
+        } else {
+            StackPanel::new().spacing(2.0).keyed_children(info_lines).into()
+        };
+        items.push(KeyedView::new("header", header));
+
+        // Primary row actions: Edit Layout, Reset (Windows extra), Copy to ▾
+        let mut primary_btns: Vec<KeyedView> = Vec::new();
+        if !row.inactive {
+            primary_btns.push(KeyedView::new(
+                "edit",
                 Button::new()
-                    .automation_name("Copy grid")
-                    .on_click(cx.message(Msg::CopyGrid(row.source.clone())))
-                    .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        SymbolIcon::new().symbol(Symbol::Copy),
-                        TextBlock::new().text("Copy grid"),
-                    ))),
-            )];
+                    .automation_name(format!("Edit Layout of {}", row.name))
+                    .style(ButtonStyle::Accent)
+                    .on_click(cx.message(Msg::EditLayout(row.device.clone())))
+                    .content("Edit Layout"),
+            ));
+            primary_btns.push(KeyedView::new(
+                "reset",
+                Button::new()
+                    .automation_name(format!("Reset layout of {}", row.name))
+                    .on_click(cx.message(Msg::ResetLayout(row.device.clone())))
+                    .content("Reset"),
+            ));
+        }
+        if !row.copy_targets.is_empty() {
+            let targets = row.copy_targets.clone();
+            let from = row.source.clone();
+            let menu_items: Vec<MenuItem> =
+                targets.iter().map(|(dev, label)| MenuItem::item(dev.clone(), label.clone())).collect();
+            let copy_menu = Menu::new(
+                menu_items,
+                cx.callback(move |chosen_label: String| {
+                    let dev = targets
+                        .iter()
+                        .find(|(_, lbl)| *lbl == chosen_label)
+                        .map(|(d, _)| d.clone())
+                        .unwrap_or_default();
+                    Msg::CopyLayout { from: from.clone(), to: dev }
+                }),
+            );
+            primary_btns.push(KeyedView::new(
+                "copy-to",
+                DropDownButton::new()
+                    .automation_name("Copy grid to another screen")
+                    .content("Copy to")
+                    .menu(copy_menu),
+            ));
+        }
+        if !primary_btns.is_empty() {
+            items.push(KeyedView::new(
+                "primary-actions",
+                StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).keyed_children(primary_btns),
+            ));
+        }
+
+        // Clipboard actions: Copy Grid on every row, Paste Grid… on connected rows.
+        let mut grid_btns: Vec<KeyedView> = vec![KeyedView::new(
+            "copy-grid",
+            Button::new()
+                .automation_name("Copy grid to clipboard")
+                .on_click(cx.message(Msg::CopyGrid(row.source.clone())))
+                .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                    SymbolIcon::new().symbol(Symbol::Copy),
+                    TextBlock::new().text("Copy Grid"),
+                )))
+                .tooltip("Copy this grid to the clipboard as text, to paste on another Mac or PC"),
+        )];
         if !row.inactive {
             grid_btns.push(KeyedView::new(
                 "paste-grid",
                 Button::new()
-                    .automation_name("Paste grid")
+                    .automation_name("Paste grid from clipboard")
                     .on_click(cx.message(Msg::PasteGrid(row.device.clone())))
                     .content(StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                         SymbolIcon::new().symbol(Symbol::Paste),
-                        TextBlock::new().text("Paste grid"),
-                    ))),
+                        TextBlock::new().text("Paste Grid…"),
+                    )))
+                    .tooltip("Use a grid copied in Newborg Mac Utils or Newborg Win Utils on this screen"),
             ));
         }
         items.push(KeyedView::new(
@@ -631,27 +870,6 @@ impl SettingsApp {
             StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).keyed_children(grid_btns),
         ));
 
-        // Copy to connected screens with the same pixel size: one per line so long names wrap.
-        if !row.copy_targets.is_empty() {
-            let copy_btns: Vec<KeyedView> = row
-                .copy_targets
-                .iter()
-                .map(|(dev, name)| {
-                    let label = format!("Copy grid to {name}");
-                    KeyedView::new(
-                        format!("copy-to-{dev}"),
-                        Button::new()
-                            .automation_name(label.clone())
-                            .horizontal_alignment(HorizontalAlignment::Left)
-                            .on_click(
-                                cx.message(Msg::CopyLayout { from: row.source.clone(), to: dev.clone() }),
-                            )
-                            .content(TextBlock::new().text(label).text_wrapping(TextWrapping::Wrap)),
-                    )
-                })
-                .collect();
-            items.push(KeyedView::new("copy-to", StackPanel::new().spacing(8.0).keyed_children(copy_btns)));
-        }
         if let Some(reason) = &row.copy_blocked {
             items.push(KeyedView::new(
                 "copy-blocked",
@@ -713,14 +931,18 @@ impl SettingsApp {
             .into_iter()
             .map(|action| {
                 let enabled = self.model.settings.value.hotkeys.get(&action).copied().unwrap_or(true);
-                let combo = action.combo().label();
+                let combo = self.model.settings.value.hotkey_combo(action).label();
+                let in_use = self.model.hotkey_status.in_use(action, &combo);
+                let desc = if in_use {
+                    format!("Shortcut: {combo} — {}", hotkeys::SHORTCUT_IN_USE)
+                } else {
+                    format!("Shortcut: {combo}")
+                };
                 KeyedView::new(
                     format!("{action:?}"),
                     setting_row(
                         action.title(),
-                        &format!(
-                            "Shortcut: {combo} (if taken by another app, the conflict is logged safely)"
-                        ),
+                        &desc,
                         ToggleSwitch::new()
                             .automation_name(action.title())
                             .is_on(enabled)
@@ -786,7 +1008,7 @@ impl SettingsApp {
                     .selected_index(aspect_idx)
                     .on_selection_changed(cx.callback(Msg::SetRegionAspect)),
             ),
-            section_heading("Window resize presets"),
+            section_heading(EXACT_SIZE_TITLE),
             card(StackPanel::new().spacing(4.0).keyed_children(preset_views)),
             section_heading("Global hotkeys"),
             StackPanel::new().spacing(8.0).keyed_children(hotkey_cards),
@@ -794,17 +1016,68 @@ impl SettingsApp {
     }
 
     fn view_window_menu(&self, cx: &mut ViewContext<Self>) -> View {
-        let enabled = self.model.settings.value.window_menu.enabled;
-        StackPanel::new().spacing(8.0).children((
-            page_header("Window menu", "Compact action menu anchored at the foreground window's title bar."),
-            setting_row(
-                "Enable Window menu",
-                "Open with Ctrl+Alt+Shift+M or from the system tray menu.",
-                ToggleSwitch::new()
-                    .automation_name("Enable Window menu")
-                    .is_on(enabled)
-                    .on_toggled(cx.callback(Msg::ToggleWindowMenu)),
+        let wm = &self.model.settings.value.window_menu;
+        let sc_idx = WindowMenuShortcut::ALL.iter().position(|&s| s == wm.shortcut).unwrap_or(0);
+        let sc_labels: Vec<String> = WindowMenuShortcut::ALL.iter().map(|s| s.label()).collect();
+        let active_label = wm.shortcut.label();
+        let in_use = wm.enabled && self.model.hotkey_status.in_use(HotkeyAction::WindowMenu, &active_label);
+
+        let mut card_items: Vec<KeyedView> = vec![
+            KeyedView::new(
+                "enabled",
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(16.0)
+                    .children((
+                        TextBlock::new()
+                            .grid_column(0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text("Enabled")
+                            .font_weight(FontWeight::SEMI_BOLD),
+                        ToggleSwitch::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .automation_name("Enabled")
+                            .is_on(wm.enabled)
+                            .on_toggled(cx.callback(Msg::ToggleWindowMenu)),
+                    )),
             ),
+            KeyedView::new(
+                "shortcut",
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(16.0)
+                    .children((
+                        TextBlock::new()
+                            .grid_column(0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text("Shortcut")
+                            .font_weight(FontWeight::SEMI_BOLD),
+                        ComboBox::new()
+                            .grid_column(1)
+                            .automation_name("Shortcut")
+                            .width(200.0)
+                            .items_source(sc_labels)
+                            .selected_index(sc_idx)
+                            .on_selection_changed(cx.callback(Msg::SetWindowMenuShortcut)),
+                    )),
+            ),
+        ];
+        if in_use {
+            card_items.push(KeyedView::new(
+                "in-use",
+                TextBlock::new()
+                    .text(hotkeys::SHORTCUT_IN_USE)
+                    .font_size(12.0)
+                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+
+        StackPanel::new().spacing(8.0).children((
+            page_header("Window Menu", "Compact action menu anchored at the foreground window's title bar."),
+            section_heading_icon("Window Menu", Symbol::More),
+            card(StackPanel::new().spacing(12.0).keyed_children(card_items)),
             card(
                 StackPanel::new().spacing(6.0).children((
                     TextBlock::new().text("Available actions").font_weight(FontWeight::SEMI_BOLD),
@@ -818,7 +1091,10 @@ impl SettingsApp {
                         .text("• Snap to zone (single zones and adjacent combined halves)")
                         .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new()
-                        .text("• Resize to standard presets (720p, 1080p, 1440p, 4K, 1:1, 4:3, 16:10)")
+                        .text("• Aspect ratio (13 presets, keep width or keep height)")
+                        .text_wrapping(TextWrapping::Wrap),
+                    TextBlock::new()
+                        .text("• Exact size (pixels) and Custom size… (min 50 px)")
                         .text_wrapping(TextWrapping::Wrap),
                     TextBlock::new().text("• Center on current display").text_wrapping(TextWrapping::Wrap),
                     TextBlock::new()
@@ -933,17 +1209,69 @@ impl SettingsApp {
     }
 
     fn view_about(&self, cx: &mut ViewContext<Self>) -> View {
+        let identity_text = StackPanel::new().spacing(2.0).vertical_alignment(VerticalAlignment::Center).children((
+            TextBlock::new()
+                .text("Newborg Win Utils")
+                .font_size(18.0)
+                .font_weight(FontWeight::SEMI_BOLD),
+            TextBlock::new().text(features::version_line(newborg_core::VERSION)).font_size(13.0),
+            TextBlock::new().text(features::LICENCE_LINE).font_size(12.0),
+        ));
+        let identity_content: View = if let Some(png_bytes) = &self.model.app_glyph {
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(14.0)
+                .children((
+                    Image::new()
+                        .source_data(EncodedImage::new(png_bytes.clone()))
+                        .width(56.0)
+                        .height(56.0)
+                        .stretch(Stretch::Uniform),
+                    identity_text,
+                ))
+                .into()
+        } else {
+            identity_text.into()
+        };
+
+        let mut update_items: Vec<KeyedView> = Vec::new();
+        let mut btn_row: Vec<KeyedView> = vec![KeyedView::new(
+            "check-btn",
+            Button::new()
+                .automation_name("Check for Updates")
+                .is_enabled(!self.model.update_checking)
+                .on_click(cx.message(Msg::CheckForUpdates))
+                .content(if self.model.update_checking { "Checking…" } else { "Check for Updates" }),
+        )];
+        if self.model.update_checking {
+            btn_row.push(KeyedView::new(
+                "spinner",
+                ProgressRing::new().width(18.0).height(18.0).is_active(true).is_indeterminate(true),
+            ));
+        }
+        update_items.push(KeyedView::new(
+            "controls",
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(10.0).keyed_children(btn_row),
+        ));
+        if let Some(res) = &self.model.update_result {
+            update_items.push(KeyedView::new("result", update_result_view(res, cx)));
+        }
+
         StackPanel::new().spacing(8.0).children((
-            page_header("About", "Newborg Win Utils — native Rust desktop utility for Windows."),
+            page_header("About & Updates", "Newborg Win Utils — native Rust desktop utility for Windows."),
+            card(identity_content),
+            section_heading_icon("Updates", Symbol::Download),
+            card(StackPanel::new().spacing(10.0).keyed_children(update_items)),
+            section_heading_icon("Diagnostics", Symbol::Repair),
             card(
                 StackPanel::new().spacing(8.0).children((
+                    Button::new()
+                        .horizontal_alignment(HorizontalAlignment::Left)
+                        .on_click(cx.message(Msg::OpenLogs))
+                        .content("Open Logs Folder"),
                     TextBlock::new()
-                        .text(format!("Newborg Win Utils v{}", newborg_core::VERSION))
-                        .font_size(18.0)
-                        .font_weight(FontWeight::SEMI_BOLD),
-                    TextBlock::new().text("Copyright (c) 2026 Kim Nyberg · MIT License"),
-                    TextBlock::new()
-                        .text("Snap windows into exact zones, take pixel-perfect screenshots and arrange your displays. Small, fast and private.")
+                        .text(features::DIAGNOSTICS_NOTE)
+                        .font_size(12.0)
                         .text_wrapping(TextWrapping::Wrap),
                 )),
             ),
@@ -951,7 +1279,7 @@ impl SettingsApp {
                 StackPanel::new().spacing(6.0).children((
                     TextBlock::new().text("Privacy").font_weight(FontWeight::SEMI_BOLD),
                     TextBlock::new()
-                        .text("Zero telemetry, zero analytics, zero network connections, and no account required. All settings, layouts, display profiles, screenshots, and diagnostic logs stay exclusively on this device.")
+                        .text("Zero telemetry, zero analytics, and no account required. Newborg makes no network connections except when you press Check for Updates. All settings, layouts, display profiles, screenshots, and diagnostic logs stay on this device.")
                         .text_wrapping(TextWrapping::Wrap),
                 )),
             ),
@@ -961,10 +1289,81 @@ impl SettingsApp {
                     TextBlock::new()
                         .text("Screenshot aspect-ratio presets and frame math adapted from MacScreenshot (MIT). All dependencies use permissive open-source licences (MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0, BSL-1.0, CC0-1.0).")
                         .text_wrapping(TextWrapping::Wrap),
-                    Button::new().on_click(cx.message(Msg::OpenLogs)).content("Open logs folder"),
                 )),
             ),
         ))
+    }
+}
+
+/// Schedules a one-shot delayed read of `hotkeys-status.json` after sending `Reload` to the tray.
+/// No continuous polling: waits briefly for the tray's IPC drain and registration pass, then reads once.
+fn schedule_hotkey_status_refresh(context: &ComponentContext<SettingsApp>) {
+    context.spawn_background_with_rejection(
+        |_cancel| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            Msg::RefreshHotkeyStatus
+        },
+        Msg::RefreshHotkeyStatus,
+    );
+}
+
+fn update_result_view(result: &UpdateCheckResult, cx: &mut ViewContext<SettingsApp>) -> View {
+    match result {
+        UpdateCheckResult::UpToDate { .. } => InfoBar::new()
+            .automation_name("Up to date")
+            .message(result.headline())
+            .severity(InfoBarSeverity::Success)
+            .is_open(true)
+            .is_closable(false)
+            .into(),
+        UpdateCheckResult::NeedsNewerWindows(_) => InfoBar::new()
+            .automation_name("Newer Windows required")
+            .message(result.headline())
+            .severity(InfoBarSeverity::Informational)
+            .is_open(true)
+            .is_closable(false)
+            .into(),
+        UpdateCheckResult::Failed(detail) => InfoBar::new()
+            .automation_name("Update check failed")
+            .title(result.headline())
+            .message(detail.clone())
+            .severity(InfoBarSeverity::Warning)
+            .is_open(true)
+            .is_closable(false)
+            .into(),
+        UpdateCheckResult::Available(m) => {
+            let mut rows: Vec<KeyedView> = vec![KeyedView::new(
+                "headline",
+                TextBlock::new()
+                    .text(result.headline())
+                    .font_size(15.0)
+                    .font_weight(FontWeight::SEMI_BOLD),
+            )];
+            let notes = m.notes_preview();
+            if !notes.is_empty() {
+                rows.push(KeyedView::new(
+                    "notes",
+                    TextBlock::new().text(notes).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+                ));
+            }
+            rows.push(KeyedView::new(
+                "sha",
+                TextBlock::new()
+                    .text(format!("SHA-256: {}", m.sha256))
+                    .font_size(11.0)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+            rows.push(KeyedView::new(
+                "download",
+                Button::new()
+                    .automation_name("Download update")
+                    .style(ButtonStyle::Accent)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(cx.message(Msg::OpenUrl(m.msixbundle_url.clone())))
+                    .content("Download"),
+            ));
+            StackPanel::new().spacing(6.0).keyed_children(rows).into()
+        }
     }
 }
 
@@ -1062,34 +1461,67 @@ fn inactive_badge() -> View {
         .content(TextBlock::new().text("Inactive").font_size(12.0).font_weight(FontWeight::SEMI_BOLD))
 }
 
-/// Inline confirmation for a pasted grid (in the target row; never modal, so the tray and the
-/// rest of the window stay usable). Like the other notices, the buttons sit under the bar
-/// because windows-reactor 0.100's `InfoBar` has no `ActionButton`.
+/// Inline confirmation for a pasted grid (Mac PasteGridSheet rows & preview, kept inline so the
+/// tray and the rest of the window stay usable).
 fn paste_confirmation(p: &PendingPaste, cx: &mut ViewContext<SettingsApp>) -> View {
     let l = &p.plan.layout;
-    let mut message =
-        format!("“{}” ({}) from {} · {}.", l.name, zones_label(l.zones.len()), p.source_name, p.source_size);
-    if p.plan.adjusted {
-        message.push_str(&format!(" {ADJUSTED_NOTE}."));
+    let source = layout_rows::paste_source_line(&p.source_name, p.source_platform.as_deref());
+    let layout_line = layout_rows::layout_line(l);
+    let replace_line = layout_rows::paste_replace_line(p.replaces_name.as_deref());
+
+    let mut rows: Vec<KeyedView> = vec![
+        KeyedView::new(
+            "head",
+            StackPanel::new().spacing(2.0).children((
+                TextBlock::new()
+                    .text(layout_rows::paste_title(&p.target_name))
+                    .font_weight(FontWeight::SEMI_BOLD)
+                    .text_wrapping(TextWrapping::Wrap),
+                TextBlock::new()
+                    .text(layout_rows::PASTE_SUBTITLE)
+                    .font_size(12.0)
+                    .text_wrapping(TextWrapping::Wrap),
+            )),
+        ),
+    ];
+    if let Some(png_bytes) = &p.thumbnail {
+        rows.push(KeyedView::new(
+            "thumb",
+            Image::new()
+                .source_data(EncodedImage::new(png_bytes.clone()))
+                .width(180.0)
+                .height(105.0)
+                .stretch(Stretch::Uniform)
+                .horizontal_alignment(HorizontalAlignment::Left),
+        ));
     }
-    match &p.replaces_name {
-        Some(old) => message.push_str(&format!(
-            " It replaces the current grid “{old}” on {} (that grid stays saved).",
-            p.target_name
+    rows.push(KeyedView::new(
+        "meta",
+        StackPanel::new().spacing(3.0).children((
+            paste_meta_row("From", &source),
+            paste_meta_row("Size", &p.source_size),
+            paste_meta_row("Layout", &layout_line),
         )),
-        None => message.push_str(&format!(" {} has no saved grid yet.", p.target_name)),
+    ));
+    if p.plan.adjusted {
+        rows.push(KeyedView::new(
+            "adjusted",
+            TextBlock::new()
+                .text(format!("{ADJUSTED_NOTE}."))
+                .font_size(12.0)
+                .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                .text_wrapping(TextWrapping::Wrap),
+        ));
     }
-    StackPanel::new().spacing(8.0).children((
-        InfoBar::new()
-            .automation_name("Pasted grid preview")
-            .title(format!("Use this grid on {}?", p.target_name))
-            .message(message)
-            .severity(InfoBarSeverity::Informational)
-            .is_open(true)
-            .is_closable(false),
+    rows.push(KeyedView::new(
+        "replace",
+        TextBlock::new().text(replace_line).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+    ));
+    rows.push(KeyedView::new(
+        "buttons",
         StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
             Button::new()
-                .automation_name("Apply pasted grid")
+                .automation_name("Apply grid")
                 .style(ButtonStyle::Accent)
                 .on_click(cx.message(Msg::ApplyPaste))
                 .content("Apply"),
@@ -1098,7 +1530,26 @@ fn paste_confirmation(p: &PendingPaste, cx: &mut ViewContext<SettingsApp>) -> Vi
                 .on_click(cx.message(Msg::CancelPaste))
                 .content("Cancel"),
         )),
-    ))
+    ));
+    Border::new()
+        .background(ThemeBrush::SolidBackground)
+        .border_brush(ThemeBrush::CardStroke)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(6.0))
+        .padding(Thickness::uniform(12.0))
+        .content(StackPanel::new().spacing(8.0).keyed_children(rows))
+        .into()
+}
+
+fn paste_meta_row(label: &str, value: &str) -> View {
+    Grid::new()
+        .columns([GridLength::Pixel(58.0), GridLength::Star(1.0)])
+        .column_spacing(8.0)
+        .children((
+            TextBlock::new().grid_column(0).text(label).font_size(12.0).font_weight(FontWeight::SEMI_BOLD),
+            TextBlock::new().grid_column(1).text(value).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+        ))
+        .into()
 }
 
 /// Success notice after a grid was applied, with the one-shot Undo.
@@ -1133,6 +1584,22 @@ fn section_heading(title: &str) -> View {
         .font_size(15.0)
         .font_weight(FontWeight::SEMI_BOLD)
         .margin(Thickness::new(0.0, 12.0, 0.0, 4.0))
+        .into()
+}
+
+fn section_heading_icon(title: &str, symbol: Symbol) -> View {
+    StackPanel::new()
+        .orientation(Orientation::Horizontal)
+        .spacing(8.0)
+        .margin(Thickness::new(0.0, 12.0, 0.0, 4.0))
+        .children((
+            SymbolIcon::new().symbol(symbol).vertical_alignment(VerticalAlignment::Center),
+            TextBlock::new()
+                .text(title)
+                .font_size(15.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .vertical_alignment(VerticalAlignment::Center),
+        ))
         .into()
 }
 

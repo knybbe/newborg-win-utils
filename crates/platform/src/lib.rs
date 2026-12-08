@@ -34,6 +34,8 @@ pub mod guard;
 #[cfg(windows)]
 pub mod hotkey;
 #[cfg(windows)]
+pub mod http;
+#[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
 pub mod input_sim;
@@ -55,6 +57,8 @@ pub mod paths;
 pub mod png;
 #[cfg(windows)]
 pub mod process;
+#[cfg(windows)]
+pub mod sound;
 #[cfg(windows)]
 pub mod startup;
 #[cfg(windows)]

@@ -4,7 +4,8 @@
 use crate::state::{AppState, PendingPlacement};
 use newborg_core::display::monitor_at;
 use newborg_core::drag::{DragInput, DragOutput, ResetReason, SnapTarget, WindowId};
-use newborg_core::geometry::scale_px;
+use newborg_core::feedback::{placement_feedback, PlacementFeedback, SNAP_CANNOT_MOVE};
+use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::health::HealthAction;
 use newborg_core::placement::{PlacementJob, PlacementVerdict};
 use newborg_platform::util::now_ms;
@@ -24,9 +25,20 @@ pub fn handle_movesize(st: &mut AppState, start: bool, hwnd: Hwnd) {
         let reason = winpos::unsnappable_reason(hwnd);
         if let Some(why) = reason {
             log::debug!("ignoring move/size start for {:?}: {why}", hwnd);
+            if why.starts_with("elevated") {
+                st.elevated_drag = Some(hwnd);
+            }
+        } else {
+            st.elevated_drag = None;
         }
         DragInput::MoveSizeStart { window: window_id, now, snappable: reason.is_none() }
     } else {
+        if st.elevated_drag == Some(hwnd) {
+            st.elevated_drag = None;
+            if input::modifier_down(st.modifier_key()) {
+                st.show_toast(SNAP_CANNOT_MOVE, input::cursor_pos());
+            }
+        }
         DragInput::MoveSizeEnd { window: window_id, now }
     };
     let outputs = st.drag.handle(input);
@@ -178,7 +190,14 @@ fn apply_outputs(st: &mut AppState, outputs: newborg_core::drag::Outputs) {
                 st.selector.reset();
             }
             DragOutput::Place { window: wid, target } => {
-                start_placement(st, Hwnd::from_u64(wid.0), target.rect);
+                let ptr = input::cursor_pos();
+                start_placement_with_feedback(
+                    st,
+                    Hwnd::from_u64(wid.0),
+                    target.rect,
+                    PlacementFeedback::SnapDrag,
+                    ptr,
+                );
             }
             DragOutput::Recovered { reason } => {
                 log::warn!("recovery: drag session reset ({reason:?})");
@@ -187,20 +206,58 @@ fn apply_outputs(st: &mut AppState, outputs: newborg_core::drag::Outputs) {
     }
 }
 
-/// Applies placement with DWM border compensation and schedules 50 ms verification retries.
-pub fn start_placement(st: &mut AppState, hwnd: Hwnd, target: newborg_core::geometry::PixelRect) {
+/// Applies placement with DWM border compensation and schedules 50 ms verification retries
+/// (silent; used for Move to display, Center, Snap to zone from the Window menu).
+pub fn start_placement(st: &mut AppState, hwnd: Hwnd, target: PixelRect) {
+    start_placement_with_feedback(st, hwnd, target, PlacementFeedback::Silent, None);
+}
+
+/// Applies placement with DWM border compensation, verification retries, and user feedback
+/// (Snap drag failure toasts near the pointer, or resize status toast + sound + optional capture).
+pub fn start_placement_with_feedback(
+    st: &mut AppState,
+    hwnd: Hwnd,
+    target: PixelRect,
+    feedback: PlacementFeedback,
+    pointer: Option<PixelPoint>,
+) {
     if let Some(why) = winpos::unsnappable_reason(hwnd) {
         log::info!("skipping placement of {:?}: {why}", hwnd);
+        if !matches!(feedback, PlacementFeedback::Silent) {
+            let anchor = matches!(feedback, PlacementFeedback::SnapDrag).then(|| pointer.or_else(input::cursor_pos)).flatten();
+            st.show_toast(SNAP_CANNOT_MOVE, anchor);
+        }
         st.drag.handle(DragInput::PlacementDone { window: WindowId(hwnd.as_u64()) });
         return;
     }
     if let Err(e) = winpos::place_visible(hwnd, &target) {
         log::warn!("place_visible failed for {:?}: {e}", hwnd);
+        if !matches!(feedback, PlacementFeedback::Silent) {
+            let anchor = matches!(feedback, PlacementFeedback::SnapDrag).then(|| pointer.or_else(input::cursor_pos)).flatten();
+            st.show_toast(SNAP_CANNOT_MOVE, anchor);
+        }
         st.drag.handle(DragInput::PlacementDone { window: WindowId(hwnd.as_u64()) });
         return;
     }
-    st.pending_placement = Some(PendingPlacement { hwnd, job: PlacementJob::new(target) });
+    st.pending_placement = Some(PendingPlacement { hwnd, job: PlacementJob::new(target), feedback, pointer });
     window::set_timer(st.controller, TIMER_PLACEMENT_VERIFY, PlacementJob::VERIFY_DELAY_MS);
+}
+
+fn finish_placement(st: &mut AppState, pending: &PendingPlacement, actual: &PixelRect) {
+    let (msg, snd) = placement_feedback(pending.feedback, &pending.job.target, actual);
+    if let Some(s) = snd {
+        st.play_sound(s);
+    }
+    if let Some(text) = msg {
+        let anchor = match pending.feedback {
+            PlacementFeedback::SnapDrag => pending.pointer.or_else(input::cursor_pos),
+            _ => None,
+        };
+        st.show_toast(&text, anchor);
+    }
+    if matches!(pending.feedback, PlacementFeedback::Resize { capture_after: true }) {
+        crate::screenshot::capture_window(st, pending.hwnd);
+    }
 }
 
 pub fn handle_placement_verify(st: &mut AppState) {
@@ -216,11 +273,13 @@ pub fn handle_placement_verify(st: &mut AppState) {
     match pending.job.verify(&actual) {
         PlacementVerdict::Done => {
             st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
+            finish_placement(st, &pending, &actual);
         }
         PlacementVerdict::Retry => {
             if let Err(e) = winpos::reapply_visible(pending.hwnd, &pending.job.target) {
                 log::debug!("placement retry failed: {e}");
                 st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
+                finish_placement(st, &pending, &actual);
             } else {
                 st.pending_placement = Some(pending);
                 window::set_timer(st.controller, TIMER_PLACEMENT_VERIFY, PlacementJob::VERIFY_DELAY_MS);
@@ -229,6 +288,7 @@ pub fn handle_placement_verify(st: &mut AppState) {
         PlacementVerdict::Clamped => {
             log::info!("window {:?} clamped to {} (target {})", pending.hwnd, actual, pending.job.target);
             st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
+            finish_placement(st, &pending, &actual);
         }
     }
 }

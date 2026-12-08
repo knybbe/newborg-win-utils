@@ -137,11 +137,11 @@ impl SnapOverlays {
                 ov.canvas.stroke_rounded_rect(&inset, radius, active_stroke, sel_border);
                 if show_numbers {
                     let label = if sel.zone_ids.len() > 1 {
-                        format!("{} zones · {} × {}", sel.zone_ids.len(), sel.rect.width, sel.rect.height)
+                        format!("{} zones · {} × {} px", sel.zone_ids.len(), sel.rect.width, sel.rect.height)
                     } else {
-                        format!("{} × {}", sel.rect.width, sel.rect.height)
+                        format!("{} × {} px", sel.rect.width, sel.rect.height)
                     };
-                    let pw = scale_px(180, monitor.scale_percent);
+                    let pw = scale_px(210, monitor.scale_percent);
                     let ph = scale_px(36, monitor.scale_percent);
                     let pill = PixelRect::new(inset.center().x - pw / 2, inset.center().y - ph / 2, pw, ph);
                     ov.canvas.fill_rounded_rect(&pill, (ph / 2) as f32, Color::rgba(16, 18, 24, 215));
@@ -202,13 +202,60 @@ impl ToastFlyout {
         self.hwnd.filter(|&h| window::is_window(h))
     }
 
+    fn toast_size(text: &str, monitor: &MonitorInfo) -> (i32, i32) {
+        let chars = text.chars().count() as i32;
+        let est_epx = (chars * 8 + 44).clamp(240, 560);
+        let max_w = (monitor.work.width - 32).max(240);
+        let w = scale_px(est_epx, monitor.scale_percent).min(max_w);
+        let h = scale_px(44, monitor.scale_percent);
+        (w, h)
+    }
+
     pub fn show(&mut self, text: &str, monitor: &MonitorInfo, accent: Color, owner: Hwnd, timer_id: usize) {
-        let w = scale_px(320, monitor.scale_percent);
-        let h = scale_px(48, monitor.scale_percent);
+        let (w, h) = Self::toast_size(text, monitor);
         let margin = scale_px(20, monitor.scale_percent);
         let x = monitor.work.max_x() - w - margin;
         let y = monitor.work.max_y() - h - margin;
+        self.show_at(text, x, y, w, h, monitor, accent, owner, timer_id);
+    }
 
+    /// Shows the toast near `anchor` (e.g. pointer position after a clamped/failed Snap drag),
+    /// clamped inside `monitor.work`.
+    pub fn show_near_point(
+        &mut self,
+        text: &str,
+        anchor: PixelPoint,
+        monitor: &MonitorInfo,
+        accent: Color,
+        owner: Hwnd,
+        timer_id: usize,
+    ) {
+        let (w, h) = Self::toast_size(text, monitor);
+        let pad = scale_px(12, monitor.scale_percent);
+        let gap = scale_px(20, monitor.scale_percent);
+        let min_x = monitor.work.min_x() + pad;
+        let max_x = (monitor.work.max_x() - w - pad).max(min_x);
+        let x = (anchor.x - w / 2).clamp(min_x, max_x);
+        let min_y = monitor.work.min_y() + pad;
+        let max_y = (monitor.work.max_y() - h - pad).max(min_y);
+        let preferred_y = anchor.y - h - gap;
+        let y = if preferred_y >= min_y { preferred_y } else { (anchor.y + gap).clamp(min_y, max_y) };
+        self.show_at(text, x, y, w, h, monitor, accent, owner, timer_id);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_at(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        monitor: &MonitorInfo,
+        accent: Color,
+        owner: Hwnd,
+        timer_id: usize,
+    ) {
         let hwnd = match self.hwnd() {
             Some(h) => h,
             None => match create_clickthrough_overlay("NewborgWinUtils.Toast", x, y, w, h) {
@@ -232,7 +279,7 @@ impl ToastFlyout {
             &mut self.canvas,
             text,
             &text_r,
-            scale_px(15, monitor.scale_percent),
+            scale_px(14, monitor.scale_percent),
             false,
             TextAlign::Center,
             Color::WHITE,
@@ -241,7 +288,7 @@ impl ToastFlyout {
         if self.surface.present(hwnd, PixelPoint::new(x, y), &self.canvas).is_ok() {
             window::show(hwnd, SW_SHOWNOACTIVATE.0);
             LayeredSurface::show_topmost_noactivate(hwnd);
-            window::set_timer(owner, timer_id, 2_200);
+            window::set_timer(owner, timer_id, newborg_core::feedback::TOAST_MS);
         }
     }
 

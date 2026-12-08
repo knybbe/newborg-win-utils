@@ -1,12 +1,17 @@
 //! Screenshot module: window capture, full virtual-screen region capture overlay with aspect
 //! ratio lock and live pixel size readout, resize presets, clipboard output, and optional file save.
 
+use crate::snap;
 use crate::state::AppState;
 use newborg_core::display::monitor_for_rect;
+use newborg_core::feedback::{
+    capture_message, custom_size_ok, PlacementFeedback, Sound, CUSTOM_SIZE_INVALID, NO_TARGET,
+};
 use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::raster::{Canvas, Color};
 use newborg_core::screenshot::{
-    calculate_adjusted_frame, region_rect, screenshot_file_name, AspectRatio, RectF, WindowSizePreset,
+    aspect_resize_frame, exact_resize_frame, region_rect, screenshot_file_name, AspectRatio,
+    DimensionPreservation, WindowSizePreset,
 };
 use newborg_platform::capture::CapturedImage;
 use newborg_platform::gdi::{draw_text_on_canvas, TextAlign};
@@ -36,21 +41,21 @@ fn deliver_capture(st: &mut AppState, img: CapturedImage) {
     if let Err(e) = clipboard::set_image(st.controller, img.width, img.height, &img.bgra, &png_bytes) {
         log::error!("clipboard copy failed: {e}");
     }
-    let mut message = format!("Copied {} × {} px", img.width, img.height);
+    let mut saved = false;
     if st.settings.value.screenshot.save_to_pictures {
         let dir = paths::screenshots_dir();
         let (y, mo, d, h, mi, s) = paths::local_time_ymd_hms();
         let path = dir.join(screenshot_file_name(y, mo, d, h, mi, s));
         if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, &png_bytes)).is_ok() {
-            message = format!("Saved & copied {} × {} px", img.width, img.height);
+            saved = true;
         } else {
             log::error!("failed to save screenshot to {}", path.display());
         }
     }
+    st.play_sound(Sound::Capture);
     if st.settings.value.screenshot.show_confirmation {
-        if let Some(primary) = st.monitors.first().cloned() {
-            st.toast.show(&message, &primary, st.accent, st.controller, TIMER_TOAST_HIDE);
-        }
+        let message = capture_message(img.width, img.height, saved);
+        st.show_toast(&message, None);
     }
 }
 
@@ -76,28 +81,122 @@ pub fn capture_foreground_window(st: &mut AppState) {
     capture_window(st, fg);
 }
 
+fn foreground_resize_target(st: &mut AppState) -> Option<Hwnd> {
+    let fg = winpos::foreground_window();
+    if winpos::unsnappable_reason(fg).is_some() {
+        st.show_toast(NO_TARGET, None);
+        return None;
+    }
+    Some(fg)
+}
+
+fn resize_window_exact(st: &mut AppState, target: Hwnd, width: i32, height: i32) {
+    if st.monitors.is_empty() {
+        st.refresh_monitors();
+    }
+    let Some(cur) = winpos::visible_frame(target) else {
+        st.show_toast(NO_TARGET, None);
+        return;
+    };
+    let Some(mon) = monitor_for_rect(&st.monitors, &cur).cloned() else { return };
+    let target_rect = exact_resize_frame(&cur, width, height, &mon.work);
+    let capture_after = st.settings.value.screenshot.capture_after_resize;
+    snap::start_placement_with_feedback(
+        st,
+        target,
+        target_rect,
+        PlacementFeedback::Resize { capture_after },
+        None,
+    );
+}
+
 /// Resizes `target`'s visible frame to a named preset (clamped inside its monitor's work area),
-/// and optionally captures it if `settings.screenshot.capture_after_resize` is enabled.
+/// with DWM border compensation, verification retries, Mac status toast, resize sound, and
+/// optional capture if `settings.screenshot.capture_after_resize` is enabled.
 pub fn resize_window_to_preset(st: &mut AppState, target: Hwnd, preset_id: &str) {
     let Some(preset) = WindowSizePreset::by_id(preset_id) else { return };
-    let Some(cur) = winpos::visible_frame(target) else { return };
+    resize_window_exact(st, target, preset.width, preset.height);
+}
+
+/// Resizes `target`'s visible frame to an aspect ratio (`AspectRatio::id`), keeping width or
+/// height and staying proportionally inside its monitor's work area.
+pub fn resize_window_to_aspect(
+    st: &mut AppState,
+    target: Hwnd,
+    aspect_id: &str,
+    keep: DimensionPreservation,
+) {
+    let Some(ratio) = AspectRatio::by_id(aspect_id) else { return };
+    if st.monitors.is_empty() {
+        st.refresh_monitors();
+    }
+    let Some(cur) = winpos::visible_frame(target) else {
+        st.show_toast(NO_TARGET, None);
+        return;
+    };
     let Some(mon) = monitor_for_rect(&st.monitors, &cur).cloned() else { return };
-    let adj = calculate_adjusted_frame(
-        &RectF::from_px(&cur),
-        f64::from(preset.width),
-        f64::from(preset.height),
+    let target_rect = aspect_resize_frame(&cur, &ratio, keep, &mon.work);
+    let capture_after = st.settings.value.screenshot.capture_after_resize;
+    snap::start_placement_with_feedback(
+        st,
+        target,
+        target_rect,
+        PlacementFeedback::Resize { capture_after },
         None,
-        &RectF::from_px(&mon.work),
-    )
-    .to_px();
-    if let Err(e) = winpos::place_visible(target, &adj) {
-        log::warn!("resize_window_to_preset failed: {e}");
+    );
+}
+
+/// Resizes `target`'s visible frame to a custom width × height in physical pixels (min 50),
+/// remembering the last valid custom size in `settings.json`.
+pub fn resize_window_to_custom(st: &mut AppState, target: Hwnd, width: i32, height: i32) {
+    if !custom_size_ok(width, height) {
+        st.show_toast(CUSTOM_SIZE_INVALID, None);
         return;
     }
-    if st.settings.value.screenshot.capture_after_resize {
-        std::thread::sleep(std::time::Duration::from_millis(80));
-        capture_window(st, target);
+    if st.settings.value.screenshot.custom_width != width
+        || st.settings.value.screenshot.custom_height != height
+    {
+        if let Err(e) = st.settings.update(|s| {
+            s.screenshot.custom_width = width;
+            s.screenshot.custom_height = height;
+        }) {
+            log::warn!("failed to persist custom size: {e}");
+        }
     }
+    resize_window_exact(st, target, width, height);
+}
+
+pub fn resize_foreground_to_aspect(st: &mut AppState, aspect_id: &str, keep: DimensionPreservation) {
+    if !st.settings.value.screenshot.enabled {
+        return;
+    }
+    if st.settings.value.screenshot.preservation != keep {
+        if let Err(e) = st.settings.update(|s| s.screenshot.preservation = keep) {
+            log::warn!("failed to persist preservation preference: {e}");
+        }
+    }
+    let Some(target) = foreground_resize_target(st) else { return };
+    resize_window_to_aspect(st, target, aspect_id, keep);
+}
+
+pub fn resize_foreground_to_preset(st: &mut AppState, preset_id: &str) {
+    if !st.settings.value.screenshot.enabled {
+        return;
+    }
+    let Some(target) = foreground_resize_target(st) else { return };
+    resize_window_to_preset(st, target, preset_id);
+}
+
+pub fn resize_foreground_to_custom(st: &mut AppState, width: i32, height: i32) {
+    if !st.settings.value.screenshot.enabled {
+        return;
+    }
+    if !custom_size_ok(width, height) {
+        st.show_toast(CUSTOM_SIZE_INVALID, None);
+        return;
+    }
+    let Some(target) = foreground_resize_target(st) else { return };
+    resize_window_to_custom(st, target, width, height);
 }
 
 const ASPECT_CYCLE: [Option<&str>; 6] =

@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowLongPtrW,
     IsWindow, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetTimer,
     SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_DBLCLKS, GWLP_USERDATA, HICON,
-    HWND_MESSAGE, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_SIZENS, IDC_SIZEWE, MSG, SHOW_WINDOW_CMD,
+    HWND_MESSAGE, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZENS, IDC_SIZEWE, MSG, SHOW_WINDOW_CMD,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
 };
 
@@ -57,6 +57,7 @@ pub enum CursorKind {
     SizeWe,
     SizeNs,
     Hand,
+    IBeam,
 }
 
 pub fn set_cursor(kind: CursorKind) {
@@ -66,6 +67,7 @@ pub fn set_cursor(kind: CursorKind) {
         CursorKind::SizeWe => IDC_SIZEWE,
         CursorKind::SizeNs => IDC_SIZENS,
         CursorKind::Hand => IDC_HAND,
+        CursorKind::IBeam => IDC_IBEAM,
     };
     // SAFETY: loading standard system cursor and applying it.
     unsafe {

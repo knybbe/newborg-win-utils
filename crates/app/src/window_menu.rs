@@ -7,7 +7,7 @@ use newborg_core::display::monitor_for_rect;
 use newborg_core::geometry::PixelPoint;
 use newborg_core::placement::{center_in, move_to_work_area};
 use newborg_core::window_menu::{WindowCommand, WindowMenu};
-use newborg_platform::{menu, winpos};
+use newborg_platform::{dialogs, menu, winpos};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -36,10 +36,13 @@ pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
             .map(|l| l.zones)
             .unwrap_or_default();
         let topmost = winpos::is_topmost(target);
-        let built = WindowMenu::build(topmost, &st.monitors, current_idx, &zones);
-        (st.controller, target, vis, current_idx, topmost, built)
+        let keep = st.settings.value.screenshot.preservation;
+        let initial_custom =
+            (st.settings.value.screenshot.custom_width, st.settings.value.screenshot.custom_height);
+        let built = WindowMenu::build(topmost, keep, &st.monitors, current_idx, &zones);
+        (st.controller, target, vis, current_idx, topmost, keep, initial_custom, built)
     };
-    let (owner, target, vis, current_idx, topmost, built) = prepared;
+    let (owner, target, vis, current_idx, topmost, keep, initial_custom, built) = prepared;
     let anchor = PixelPoint::new(vis.x + 24, vis.y + 32);
 
     let Some(cmd_id) = menu::show_popup(owner, anchor, &built.items) else { return };
@@ -48,6 +51,13 @@ pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
         // Needs no app state: SetWindowPos runs without any guard alive.
         WindowCommand::ToggleTopmost => {
             let _ = winpos::set_topmost(target, !topmost);
+            return;
+        }
+        // Modal custom-size dialog must run without holding an AppState borrow.
+        WindowCommand::CustomSize => {
+            if let Some((w, h)) = dialogs::custom_size_dialog(owner, initial_custom) {
+                screenshot::resize_window_to_custom(&mut app.borrow_mut(), target, w, h);
+            }
             return;
         }
         // Brief yield so the popup menu disappears before capturing (not under a borrow).
@@ -61,7 +71,7 @@ pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
     let st: &mut AppState = &mut guard;
 
     match cmd {
-        WindowCommand::ToggleTopmost => {}
+        WindowCommand::ToggleTopmost | WindowCommand::CustomSize => {}
         WindowCommand::MoveToMonitor { index } => {
             if let (Some(from_i), Some(to_m)) = (current_idx, st.monitors.get(index).cloned()) {
                 if let Some(from_m) = st.monitors.get(from_i) {
@@ -75,6 +85,14 @@ pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
         }
         WindowCommand::ResizePreset { id } => {
             screenshot::resize_window_to_preset(st, target, &id);
+        }
+        WindowCommand::ResizeAspect { id } => {
+            screenshot::resize_window_to_aspect(st, target, &id, keep);
+        }
+        WindowCommand::SetKeep { keep: next_keep } => {
+            if let Err(e) = st.settings.update(|s| s.screenshot.preservation = next_keep) {
+                log::warn!("failed to save aspect preservation preference: {e}");
+            }
         }
         WindowCommand::Center => {
             if let Some(m) = current_idx.and_then(|i| st.monitors.get(i)) {
