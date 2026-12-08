@@ -16,8 +16,10 @@ pub const WM_NB_TRAY: u32 = WM_APP + 5;
 pub const WM_NB_OPEN_SETTINGS: u32 = WM_APP + 6;
 /// The settings page posted an IPC message (queued by the app).
 pub const WM_NB_IPC: u32 = WM_APP + 7;
-/// Generic "run queued work" wake-up for the app's own deferred actions.
+/// Generic "run queued work" wake-up for the app's own deferred actions; wParam = job id.
 pub const WM_NB_DEFERRED: u32 = WM_APP + 8;
+/// [`WM_NB_DEFERRED`] job: startup work that must not delay the tray icon.
+pub const DEFERRED_STARTUP: usize = 1;
 /// Background work (startup task, …) finished; wParam = job id.
 pub const WM_NB_JOB_DONE: u32 = WM_APP + 9;
 /// Self-test progress; wParam = step code.

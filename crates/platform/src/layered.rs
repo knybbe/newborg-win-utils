@@ -2,7 +2,7 @@
 
 use crate::gdi::OwnedDib;
 use crate::util::Hwnd;
-use crate::window::{create_window, WindowHandler, WindowSpec};
+use crate::window::{create_window, ClassBackground, WindowHandler, WindowSpec};
 use newborg_core::geometry::PixelPoint;
 use newborg_core::raster::Canvas;
 use std::rc::Rc;
@@ -110,7 +110,7 @@ pub fn create_clickthrough_overlay(class_name: &str, x: i32, y: i32, w: i32, h: 
         height: h.max(1),
         parent: Hwnd::NULL,
         message_only: false,
-        black_background: true,
+        background: ClassBackground::Black,
         icon: None,
     };
     create_window(&spec, Rc::new(PassiveHandler)).map_err(|e| format!("create overlay failed: {e}"))
@@ -137,7 +137,7 @@ pub fn create_nonactivating_layered(
         height: h.max(1),
         parent: Hwnd::NULL,
         message_only: false,
-        black_background: true,
+        background: ClassBackground::Black,
         icon: None,
     };
     create_window(&spec, handler).map_err(|e| format!("create non-activating layered window failed: {e}"))
@@ -165,7 +165,7 @@ pub fn create_interactive_layered(
         height: h.max(1),
         parent: Hwnd::NULL,
         message_only: false,
-        black_background: true,
+        background: ClassBackground::Black,
         icon: None,
     };
     create_window(&spec, handler).map_err(|e| format!("create layered window failed: {e}"))

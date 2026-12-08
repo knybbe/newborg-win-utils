@@ -56,6 +56,10 @@ fn main() {
     if let Some(out_path) = newborg_core::diagnostics::parse_dump_windows_arg(&args) {
         std::process::exit(cli::run_dump_windows(out_path.as_deref()));
     }
+    // Hidden dev flag: one native dialog standalone with sample values (screenshots at any DPI).
+    if let Some(kind) = newborg_core::dialog_layout::parse_show_dialog_arg(&args) {
+        std::process::exit(cli::run_show_dialog(kind));
+    }
 
     let _com = match ComGuard::init_sta() {
         Ok(g) => Some(g),

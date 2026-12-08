@@ -2,10 +2,14 @@
 //! to the parent console for terminal output.
 
 use newborg_core::diagnostics::{compute_perf_report, format_caps2ctrl_status, format_window_dump};
+use newborg_core::dialog_layout::DevDialog;
+use newborg_core::duo::Arrangement;
+use newborg_core::editor_session::{DISCARD_BUTTON, DISCARD_TEXT, DISCARD_TITLE, KEEP_EDITING_BUTTON};
+use newborg_core::geometry::PixelRect;
 use newborg_core::ipc::TrayCommand;
 use newborg_platform::diagnostics::{attach_parent_console, find_tray_pid, sample_process_perf};
 use newborg_platform::keyboard::{read_scancode_map, RegError, ScancodeMapLocation};
-use newborg_platform::{ipc, process, winpos};
+use newborg_platform::{dialogs, ipc, process, winpos, Hwnd};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -115,5 +119,39 @@ pub fn run_dump_windows(out_path: Option<&Path>) -> i32 {
     } else {
         print!("{report}");
     }
+    0
+}
+
+/// `newborg-win-utils.exe --show-dialog <keep|custom|discard|zonerect>` (hidden, dev only):
+/// opens one native dialog standalone with sample values so it can be screenshotted at
+/// different DPIs and in light/dark mode. Nothing is applied, saved or sent to the tray; the
+/// choice is only printed.
+pub fn run_show_dialog(kind: Result<DevDialog, String>) -> i32 {
+    attach_parent_console();
+    let kind = match kind {
+        Ok(k) => k,
+        Err(usage) => {
+            eprintln!("show-dialog: {usage}");
+            return 2;
+        }
+    };
+    let outcome = match kind {
+        DevDialog::Keep => format!("{:?}", dialogs::show_keep_revert_dialog(Arrangement::TopStrip.title())),
+        DevDialog::Custom => format!("{:?}", dialogs::custom_size_dialog(Hwnd::NULL, (1280, 720))),
+        DevDialog::Discard => {
+            let discard = dialogs::confirm_discard(
+                Hwnd::NULL,
+                DISCARD_TITLE,
+                DISCARD_TEXT,
+                DISCARD_BUTTON,
+                KEEP_EDITING_BUTTON,
+            );
+            format!("discard={discard}")
+        }
+        DevDialog::ZoneRect => {
+            format!("{:?}", dialogs::edit_zone_rect_dialog(Hwnd::NULL, PixelRect::new(0, 0, 960, 540)))
+        }
+    };
+    println!("SHOW_DIALOG {} -> {outcome} (nothing applied)", kind.name());
     0
 }

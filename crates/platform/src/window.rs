@@ -9,7 +9,7 @@ use crate::util::{wide, Hwnd};
 use std::rc::Rc;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, InvalidateRect, BLACK_BRUSH, HBRUSH};
+use windows::Win32::Graphics::Gdi::{GetStockObject, InvalidateRect, BLACK_BRUSH, COLOR_BTNFACE, HBRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -127,8 +127,8 @@ pub struct WindowSpec<'a> {
     pub parent: Hwnd,
     /// Message-only window (HWND_MESSAGE parent; receives no broadcasts).
     pub message_only: bool,
-    /// Class background: black brush (layered windows paint everything themselves).
-    pub black_background: bool,
+    /// Class background brush (registered once per class name).
+    pub background: ClassBackground,
     pub icon: Option<isize>,
 }
 
@@ -145,10 +145,23 @@ impl Default for WindowSpec<'_> {
             height: 0,
             parent: Hwnd::NULL,
             message_only: false,
-            black_background: false,
+            background: ClassBackground::None,
             icon: None,
         }
     }
+}
+
+/// Background brush of a window class.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClassBackground {
+    /// No brush: the window paints everything itself (overlays, layered windows).
+    #[default]
+    None,
+    /// Black stock brush (layered windows paint everything themselves).
+    Black,
+    /// `COLOR_BTNFACE` system colour, as used by standard dialogs (Win32 dialogs with child
+    /// controls; dark mode paints over it in `WM_ERASEBKGND`).
+    ButtonFace,
 }
 
 fn instance() -> HINSTANCE {
@@ -157,7 +170,7 @@ fn instance() -> HINSTANCE {
 }
 
 /// Registers a window class once (re-registration of an existing class fails harmlessly).
-fn register_class(name: &[u16], black: bool, icon: Option<isize>) {
+fn register_class(name: &[u16], background: ClassBackground, icon: Option<isize>) {
     // SAFETY: the WNDCLASSEXW is fully initialised (cbSize set); `name` outlives the call (the
     // system copies the class name). The wndproc is an `extern "system"` fn with the right ABI.
     unsafe {
@@ -167,7 +180,12 @@ fn register_class(name: &[u16], black: bool, icon: Option<isize>) {
             lpfnWndProc: Some(wndproc),
             hInstance: instance(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hbrBackground: if black { HBRUSH(GetStockObject(BLACK_BRUSH).0) } else { HBRUSH::default() },
+            hbrBackground: match background {
+                ClassBackground::None => HBRUSH::default(),
+                ClassBackground::Black => HBRUSH(GetStockObject(BLACK_BRUSH).0),
+                // System colour index + 1, as documented for WNDCLASSEXW::hbrBackground.
+                ClassBackground::ButtonFace => HBRUSH((COLOR_BTNFACE.0 + 1) as isize as *mut _),
+            },
             hIcon: icon.map(|i| HICON(i as *mut _)).unwrap_or_default(),
             lpszClassName: PCWSTR(name.as_ptr()),
             ..Default::default()
@@ -180,7 +198,7 @@ fn register_class(name: &[u16], black: bool, icon: Option<isize>) {
 pub fn create_window(spec: &WindowSpec<'_>, handler: Rc<dyn WindowHandler>) -> windows::core::Result<Hwnd> {
     let class = wide(spec.class_name);
     let title = wide(spec.title);
-    register_class(&class, spec.black_background, spec.icon);
+    register_class(&class, spec.background, spec.icon);
     // Ownership of this Box passes to the window (GWLP_USERDATA) in WM_NCCREATE and is
     // reclaimed in WM_NCDESTROY. If creation fails before WM_NCCREATE we reclaim it below.
     let boxed: Box<Rc<dyn WindowHandler>> = Box::new(handler);

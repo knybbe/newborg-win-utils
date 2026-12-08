@@ -606,6 +606,21 @@ impl AutoRestoreGuard {
         now_ms < self.self_change_until_ms
     }
 
+    /// Supplies the startup baseline combination once it has been queried (deferred until after
+    /// the tray icon is visible so `QueryDisplayConfig` stays off the startup path). Ignored when
+    /// a combination is already tracked: a settled display event or a manual action that ran in
+    /// the meantime knows the newer state.
+    pub fn seed_initial(&mut self, combo: CombinationKey) {
+        if self.last_combination.is_none() {
+            self.last_combination = Some(combo);
+        }
+    }
+
+    /// True until a baseline combination is known (startup before [`Self::seed_initial`]).
+    pub fn has_baseline(&self) -> bool {
+        self.last_combination.is_some()
+    }
+
     /// Updates the tracked combination after a manual action without arming auto-restore.
     pub fn sync_combination(&mut self, combo: CombinationKey) {
         self.last_combination = Some(combo);
@@ -957,6 +972,32 @@ mod tests {
 
         // Plug Duo in again -> evaluates once again.
         assert_eq!(g.on_settled(20_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo));
+    }
+
+    #[test]
+    fn auto_restore_guard_deferred_seed_behaves_like_startup_baseline() {
+        let single = CombinationKey("builtin".into());
+        let duo = CombinationKey("builtin+L+U".into());
+
+        // Created without a baseline (startup), seeded after the tray icon is up.
+        let mut g = AutoRestoreGuard::new(None);
+        assert!(!g.has_baseline());
+        g.seed_initial(single.clone());
+        assert!(g.has_baseline());
+        assert_eq!(g, AutoRestoreGuard::new(Some(single.clone())));
+        // Same combination at the first settle -> no auto-restore (never fights startup state).
+        assert_eq!(g.on_settled(1_000, single.clone(), true, false), AutoRestoreDecision::Unchanged);
+
+        // A newer state recorded before the deferred seed wins; the seed is ignored.
+        let mut g = AutoRestoreGuard::new(None);
+        g.sync_combination(duo.clone());
+        g.seed_initial(single.clone());
+        assert_eq!(g.on_settled(1_000, duo.clone(), true, false), AutoRestoreDecision::Unchanged);
+
+        let mut g = AutoRestoreGuard::new(None);
+        assert_eq!(g.on_settled(1_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo.clone()));
+        g.seed_initial(single);
+        assert_eq!(g.on_settled(2_000, duo, true, false), AutoRestoreDecision::Unchanged);
     }
 
     #[test]

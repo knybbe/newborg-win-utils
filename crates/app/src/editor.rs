@@ -23,7 +23,7 @@ use newborg_platform::window::wm::{
 };
 use newborg_platform::window::{
     create_window, destroy, invalidate, release_capture, set_capture, set_cursor, set_focus, show, vk,
-    CursorKind, WindowHandler, WindowSpec,
+    ClassBackground, CursorKind, WindowHandler, WindowSpec,
 };
 use newborg_platform::{dialogs, menu, window, winpos, Hwnd};
 use std::cell::{Cell, RefCell};
@@ -775,7 +775,7 @@ pub fn open_for_monitor(app: &Rc<RefCell<AppState>>, monitor: MonitorInfo) {
         height: monitor.bounds.height,
         parent: Hwnd::NULL,
         message_only: false,
-        black_background: true,
+        background: ClassBackground::Black,
         icon: None,
     };
 

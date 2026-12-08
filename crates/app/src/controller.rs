@@ -24,8 +24,8 @@ use newborg_platform::hotkey::HotkeySet;
 use newborg_platform::input::InputThread;
 use newborg_platform::ipc::{decode_copydata, TRAY_IPC_CLASS};
 use newborg_platform::messages::{
-    WM_NB_FLYOUT_CLOSED, WM_NB_FOREGROUND, WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_OPEN_SETTINGS,
-    WM_NB_POINTER, WM_NB_PONG, WM_NB_TRAY, WM_NB_UNDO_DUO,
+    DEFERRED_STARTUP, WM_NB_DEFERRED, WM_NB_FLYOUT_CLOSED, WM_NB_FOREGROUND, WM_NB_LL_STATUS, WM_NB_MOVESIZE,
+    WM_NB_OPEN_SETTINGS, WM_NB_POINTER, WM_NB_PONG, WM_NB_TRAY, WM_NB_UNDO_DUO,
 };
 use newborg_platform::process::{
     find_flyout_window, launch_flyout_exe, launch_settings_exe_page, register_session_notification,
@@ -39,7 +39,7 @@ use newborg_platform::window::wm::{
     WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
 };
 use newborg_platform::window::{
-    create_window, destroy, kill_timer, quit, set_timer, WindowHandler, WindowSpec,
+    create_window, destroy, kill_timer, post, quit, set_timer, WindowHandler, WindowSpec,
 };
 use newborg_platform::{dialogs, flyout, guard, input, menu, paths, theme, winpos, Hwnd};
 use std::cell::{Cell, RefCell};
@@ -58,6 +58,8 @@ const CMD_OPEN_SETTINGS: u32 = 14;
 const CMD_QUIT: u32 = 15;
 const CMD_EDIT_DISPLAY_BASE: u32 = 100;
 const CMD_DUO_BASE: u32 = 200;
+
+const TRAY_TOOLTIP: &str = "Newborg Win Utils";
 
 fn build_tray_icon(system_light: bool, accent: Color) -> Option<HiconGuard> {
     let size = small_icon_size();
@@ -481,9 +483,52 @@ struct ControllerHandler {
     taskbar_created: u32,
     /// Set when a resume/unlock/display/settings event arrived while AppState was busy.
     pending_recovery: Cell<bool>,
+    /// Set when `TaskbarCreated` arrived while AppState was busy (or while the icon was being
+    /// restored). Kept apart from `pending_recovery`: only this event may touch the tray icon.
+    pending_taskbar_created: Cell<bool>,
+    /// A tray restore is in progress (Shell_NotifyIconW can dispatch inbound sent messages).
+    restoring_tray: Cell<bool>,
+    /// `AppState::finish_deferred_startup` has not run yet.
+    startup_pending: Cell<bool>,
 }
 
 impl ControllerHandler {
+    /// Re-adds or refreshes the tray icon after `TaskbarCreated`, or creates it when it could
+    /// not be added at startup (e.g. launched at sign-in before the taskbar existed). The icon
+    /// is taken out of AppState so no borrow is held across Shell_NotifyIconW.
+    fn restore_tray_icon(&self) {
+        if self.restoring_tray.replace(true) {
+            self.pending_taskbar_created.set(true);
+            return;
+        }
+        let (tray, light, accent, owner) = {
+            let mut st = self.app.borrow_mut();
+            (st.tray.take(), st.system_light, st.accent, st.controller)
+        };
+        let tray = match tray {
+            Some(mut tray) => {
+                match tray.ensure_present() {
+                    Ok(outcome) => log::info!("tray icon after TaskbarCreated: {outcome:?}"),
+                    Err(e) => log::error!("failed to restore tray icon: {e}"),
+                }
+                Some(tray)
+            }
+            None => build_tray_icon(light, accent).and_then(|icon| {
+                TrayIcon::add(owner, WM_NB_TRAY, TRAY_TOOLTIP, icon)
+                    .map_err(|e| log::error!("failed to add tray icon: {e}"))
+                    .ok()
+            }),
+        };
+        self.app.borrow_mut().tray = tray;
+        self.restoring_tray.set(false);
+    }
+
+    fn finish_startup(&self) {
+        if self.startup_pending.replace(false) {
+            self.app.borrow_mut().finish_deferred_startup();
+        }
+    }
+
     fn on_message_while_busy(&self, hwnd: Hwnd, msg: u32, wparam: usize) -> Option<isize> {
         match msg {
             WM_POWERBROADCAST | WM_WTSSESSION_CHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED
@@ -504,11 +549,13 @@ impl ControllerHandler {
                 Some(0)
             }
             m if m == self.taskbar_created && self.taskbar_created != 0 => {
-                self.pending_recovery.set(true);
+                self.pending_taskbar_created.set(true);
                 Some(0)
             }
             WM_NB_MOVESIZE | WM_NB_POINTER | WM_NB_LL_STATUS | WM_NB_PONG | WM_NB_TRAY
-            | WM_NB_OPEN_SETTINGS | WM_NB_FOREGROUND | WM_NB_FLYOUT_CLOSED | WM_NB_UNDO_DUO | WM_HOTKEY => {
+            | WM_NB_OPEN_SETTINGS | WM_NB_FOREGROUND | WM_NB_FLYOUT_CLOSED | WM_NB_UNDO_DUO | WM_HOTKEY
+            | WM_NB_DEFERRED => {
+                // WM_NB_DEFERRED(DEFERRED_STARTUP) is retried by the next watchdog tick.
                 Some(0)
             }
             _ => None,
@@ -526,17 +573,8 @@ impl WindowHandler for ControllerHandler {
             return self.on_message_while_busy(hwnd, msg, wparam);
         }
         if msg == self.taskbar_created && self.taskbar_created != 0 {
-            log::info!("recovery: TaskbarCreated received; re-adding tray icon");
-            // Take the icon out instead of `if let ... = self.app.borrow_mut().tray.as_mut()`,
-            // which would hold the borrow across Shell_NotifyIconW (a cross-process send that
-            // lets inbound sent messages run on this thread).
-            let tray = self.app.borrow_mut().tray.take();
-            if let Some(mut tray) = tray {
-                if let Err(e) = tray.readd() {
-                    log::error!("failed to re-add tray icon: {e}");
-                }
-                self.app.borrow_mut().tray = Some(tray);
-            }
+            log::info!("recovery: TaskbarCreated received; restoring tray icon");
+            self.restore_tray_icon();
             return Some(0);
         }
 
@@ -576,6 +614,12 @@ impl WindowHandler for ControllerHandler {
             }
             WM_NB_UNDO_DUO => {
                 displays::undo_last_restore(&self.app);
+                Some(0)
+            }
+            WM_NB_DEFERRED => {
+                if wparam == DEFERRED_STARTUP {
+                    self.finish_startup();
+                }
                 Some(0)
             }
             WM_NB_TRAY => {
@@ -621,6 +665,11 @@ impl WindowHandler for ControllerHandler {
             WM_TIMER => {
                 match wparam {
                     TIMER_WATCHDOG => {
+                        self.finish_startup();
+                        if self.pending_taskbar_created.replace(false) {
+                            log::info!("recovery: deferred TaskbarCreated; restoring tray icon");
+                            self.restore_tray_icon();
+                        }
                         let mut st = self.app.borrow_mut();
                         if self.pending_recovery.replace(false) {
                             recover_system_event(
@@ -629,11 +678,6 @@ impl WindowHandler for ControllerHandler {
                                 "deferred system event",
                             );
                             refresh_theme_and_tray(&mut st);
-                            if let Some(tray) = st.tray.as_mut() {
-                                if let Err(e) = tray.readd() {
-                                    log::warn!("deferred tray re-add failed: {e}");
-                                }
-                            }
                         }
                         handle_watchdog(&mut st);
                     }
@@ -778,6 +822,9 @@ pub fn run_tray_app() -> i32 {
             app: Rc::clone(&app),
             taskbar_created,
             pending_recovery: Cell::new(false),
+            pending_taskbar_created: Cell::new(false),
+            restoring_tray: Cell::new(false),
+            startup_pending: Cell::new(true),
         }),
     ) {
         Ok(h) => h,
@@ -811,14 +858,17 @@ pub fn run_tray_app() -> i32 {
         let _ = register_session_notification(ctrl_hwnd);
 
         if let Some(icon) = build_tray_icon(st.system_light, st.accent) {
-            match TrayIcon::add(ctrl_hwnd, WM_NB_TRAY, "Newborg Win Utils", icon) {
+            match TrayIcon::add(ctrl_hwnd, WM_NB_TRAY, TRAY_TOOLTIP, icon) {
                 Ok(tray) => st.tray = Some(tray),
                 Err(e) => log::error!("failed to add tray icon: {e}"),
             }
         }
+        // Everything not needed for the icon (display baseline, foreground target,
+        // hotkeys-status.json) runs from this message once the loop starts.
+        post(ctrl_hwnd, WM_NB_DEFERRED, DEFERRED_STARTUP, 0);
 
         st.hotkeys = Some(HotkeySet::new(ctrl_hwnd));
-        st.sync_hotkeys();
+        st.register_hotkeys();
 
         spawn_input_thread(&mut st);
         set_timer(ctrl_hwnd, TIMER_WATCHDOG, 5_000);
@@ -827,5 +877,12 @@ pub fn run_tray_app() -> i32 {
 
     let _hang_watchdog = HangWatchdog::start(paths::reports_dir(), "newborg-win-utils");
     log::info!("Newborg Win Utils v{} ready", newborg_core::VERSION);
-    newborg_platform::window::run_message_loop()
+    let code = newborg_platform::window::run_message_loop();
+    // WM_QUIT can also arrive without WM_DESTROY of the controller (e.g. re-posted by a modal
+    // loop); make sure the tray icon is removed (NIM_DELETE in TrayIcon::drop) in every case.
+    if let Ok(mut st) = app.try_borrow_mut() {
+        st.tray = None;
+    }
+    destroy(ctrl_hwnd);
+    code
 }

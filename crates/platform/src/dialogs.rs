@@ -1,9 +1,13 @@
 //! Native Win32 dialogs: MessageBox helpers, modeless dialog pre-translation hook, clickable
 //! discard confirmation, the 15-second Keep/Revert display countdown dialog, and the numeric
-//! zone-rectangle editor dialog.
+//! zone-rectangle and custom-size dialogs. The custom dialogs share a DPI-aware host
+//! (PerMonitorV2: per-DPI font and layout, WM_DPICHANGED) that follows the app light/dark mode.
 
-use crate::util::{from_wide, now_ms, wide, Hwnd};
-use crate::window::{create_window, destroy, kill_timer, set_timer, show, WindowHandler, WindowSpec};
+use crate::util::{from_wide, hiword, now_ms, rect_from, wide, Hwnd};
+use crate::window::{
+    create_window, destroy, kill_timer, set_timer, show, ClassBackground, WindowHandler, WindowSpec,
+};
+use newborg_core::dialog_layout::{self, layout_form, ButtonAlign, FormLayout, FormMeasure, FormSpec};
 use newborg_core::duo::{
     keep_dialog_countdown, keep_dialog_title, CountdownState, KeepCountdown, KEEP_DIALOG_GO_BACK,
     KEEP_DIALOG_KEEP,
@@ -13,26 +17,49 @@ use newborg_core::geometry::PixelRect;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use std::sync::OnceLock;
+use windows::core::{BOOL, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, DeleteObject, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH,
-    FF_SWISS, FW_NORMAL, HGDIOBJ, OUT_DEFAULT_PRECIS,
+    CreateFontIndirectW, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetDC,
+    GetMonitorInfoW, GetTextExtentPoint32W, GetTextMetricsW, MonitorFromPoint, MonitorFromWindow,
+    RedrawWindow, ReleaseDC, SelectObject, SetBkColor, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_CALCRECT, DT_EXPANDTABS, DT_NOPREFIX, DT_WORDBREAK, FF_SWISS,
+    FW_NORMAL, HBRUSH, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, OUT_DEFAULT_PRECIS,
+    RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, TEXTMETRICW,
+};
+use windows::Win32::System::ApplicationInstallationAndServicing::{
+    ActivateActCtx, CreateActCtxW, DeactivateActCtx, ACTCTXW,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
+use windows::Win32::System::WindowsProgramming::{
+    ACTCTX_FLAG_HMODULE_VALID, ACTCTX_FLAG_RESOURCE_NAME_VALID,
+};
+use windows::Win32::UI::Controls::SetWindowTheme;
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, SystemParametersInfoForDpi,
+    MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, FOS_FILEMUSTEXIST,
     FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, GetWindowTextW,
-    IsDialogMessageW, MessageBoxW, PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowTextW,
-    TranslateMessage, BM_CLICK, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES,
-    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_SETFONT,
-    WM_TIMER, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE,
+    CreateWindowExW, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect,
+    GetWindowTextW, IsDialogMessageW, IsWindowVisible, MessageBoxW, PostQuitMessage, SendMessageW,
+    SetForegroundWindow, SetWindowPos, SetWindowTextW, TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
+    ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
+    MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, NONCLIENTMETRICSW, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETDPISCALEDSIZE, WM_SETFONT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WS_CAPTION, WS_CHILD,
+    WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
 
 thread_local! {
@@ -112,45 +139,335 @@ pub fn confirm_yes_no(owner: Hwnd, title: &str, text: &str) -> bool {
     r == IDYES
 }
 
-fn create_ui_font(px: i32) -> HGDIOBJ {
-    let face = wide("Segoe UI");
-    // SAFETY: standard CreateFontW with NUL-terminated face name.
-    let f = unsafe {
-        CreateFontW(
-            -px,
-            0,
-            0,
-            0,
-            FW_NORMAL.0 as i32,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
-            PCWSTR(face.as_ptr()),
-        )
-    };
-    HGDIOBJ(f.0)
+// ---------------------------------------------------------------------------------------------
+// DPI-aware dialog host shared by the Keep/Go Back, discard, zone rectangle and custom size
+// dialogs. Layout is computed by `newborg_core::dialog_layout` from DIP metrics and text measured
+// with the per-DPI system message font; the window follows WM_GETDPISCALEDSIZE / WM_DPICHANGED
+// under PerMonitorV2; colours follow the app light/dark mode like the tray menus.
+// ---------------------------------------------------------------------------------------------
+
+/// Resource id of `crates/app/comctl6.manifest` (Common Controls v6). Deliberately not 1: the
+/// process default activation context (and therefore MessageBox, Settings and the startup path)
+/// stays as it is; only these dialogs' controls are created inside the v6 context so they get
+/// themed (and dark-mode capable) buttons and edit boxes.
+const COMCTL6_MANIFEST_ID: usize = 2;
+
+fn comctl6_context() -> Option<HANDLE> {
+    static CTX: OnceLock<isize> = OnceLock::new();
+    let raw = *CTX.get_or_init(|| {
+        let Ok(exe) = std::env::current_exe() else { return 0 };
+        let exe_w = wide(&exe.to_string_lossy());
+        // SAFETY: GetModuleHandleW(None) returns the handle of the running executable.
+        let Ok(module) = (unsafe { GetModuleHandleW(None) }) else { return 0 };
+        let desc = ACTCTXW {
+            cbSize: std::mem::size_of::<ACTCTXW>() as u32,
+            dwFlags: ACTCTX_FLAG_RESOURCE_NAME_VALID | ACTCTX_FLAG_HMODULE_VALID,
+            lpSource: PCWSTR(exe_w.as_ptr()),
+            // MAKEINTRESOURCEW(COMCTL6_MANIFEST_ID)
+            lpResourceName: PCWSTR(COMCTL6_MANIFEST_ID as *const u16),
+            hModule: module,
+            ..Default::default()
+        };
+        // SAFETY: `desc` is fully initialised with cbSize; the strings outlive the call. The
+        // returned context is cached for the process lifetime (never released).
+        match unsafe { CreateActCtxW(&desc) } {
+            Ok(h) => h.0 as isize,
+            Err(e) => {
+                log::info!("dialogs: Common Controls v6 context unavailable ({e}); classic controls");
+                0
+            }
+        }
+    });
+    (raw != 0).then_some(HANDLE(raw as *mut _))
 }
 
-fn create_child(
-    parent: Hwnd,
-    class: &str,
-    text: &str,
-    style: u32,
-    rect: PixelRect,
-    id: isize,
-    font: HGDIOBJ,
-) -> Option<Hwnd> {
+/// Activates the Common Controls v6 context for the lifetime of the guard (window creation).
+struct ActivationScope(Option<usize>);
+
+impl ActivationScope {
+    fn enter() -> Self {
+        let Some(ctx) = comctl6_context() else { return ActivationScope(None) };
+        let mut cookie = 0usize;
+        // SAFETY: `ctx` is a valid activation context handle; `cookie` receives the token that
+        // must be passed to DeactivateActCtx on this same thread (done in Drop).
+        match unsafe { ActivateActCtx(Some(ctx), &mut cookie) } {
+            Ok(()) => ActivationScope(Some(cookie)),
+            Err(_) => ActivationScope(None),
+        }
+    }
+}
+
+impl Drop for ActivationScope {
+    fn drop(&mut self) {
+        if let Some(cookie) = self.0 {
+            // SAFETY: deactivates the context activated in `enter` on the same thread (LIFO).
+            let _ = unsafe { DeactivateActCtx(0, cookie) };
+        }
+    }
+}
+
+/// Owned GDI font (the system message font at one DPI).
+struct Font(HFONT);
+
+impl Font {
+    fn for_dpi(dpi: u32) -> Font {
+        let mut ncm = NONCLIENTMETRICSW {
+            cbSize: std::mem::size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `ncm` is a valid, writable NONCLIENTMETRICSW with cbSize set.
+        let ok = unsafe {
+            SystemParametersInfoForDpi(
+                SPI_GETNONCLIENTMETRICS.0,
+                ncm.cbSize,
+                Some(&mut ncm as *mut NONCLIENTMETRICSW as *mut core::ffi::c_void),
+                0,
+                dpi,
+            )
+        }
+        .is_ok();
+        if ok {
+            // SAFETY: lfMessageFont is a valid LOGFONTW filled in by the system.
+            let f = unsafe { CreateFontIndirectW(&ncm.lfMessageFont) };
+            if !f.is_invalid() {
+                return Font(f);
+            }
+        }
+        let face = wide("Segoe UI");
+        // SAFETY: standard CreateFontW with a NUL-terminated face name (9 pt at `dpi`).
+        let f = unsafe {
+            CreateFontW(
+                -dialog_layout::scale(12, dpi),
+                0,
+                0,
+                0,
+                FW_NORMAL.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+                PCWSTR(face.as_ptr()),
+            )
+        };
+        Font(f)
+    }
+
+    fn obj(&self) -> HGDIOBJ {
+        HGDIOBJ(self.0 .0)
+    }
+}
+
+impl Drop for Font {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: we own this font; controls using it were switched or destroyed first.
+            let _ = unsafe { DeleteObject(self.obj()) };
+        }
+    }
+}
+
+/// Screen DC with `font` selected, for text measurement.
+struct Measurer {
+    dc: HDC,
+    old: HGDIOBJ,
+}
+
+impl Measurer {
+    fn new(font: &Font) -> Option<Measurer> {
+        // SAFETY: GetDC(None) returns the screen DC (released in Drop).
+        let dc = unsafe { GetDC(None) };
+        if dc.is_invalid() {
+            return None;
+        }
+        // SAFETY: selecting our valid font into the DC; the previous object is restored in Drop.
+        let old = unsafe { SelectObject(dc, font.obj()) };
+        Some(Measurer { dc, old })
+    }
+
+    fn line_height(&self) -> i32 {
+        let mut tm = TEXTMETRICW::default();
+        // SAFETY: valid DC and out-pointer.
+        let _ = unsafe { GetTextMetricsW(self.dc, &mut tm) };
+        tm.tmHeight
+    }
+
+    fn text_width(&self, text: &str) -> i32 {
+        let w: Vec<u16> = text.encode_utf16().collect();
+        let mut size = SIZE::default();
+        // SAFETY: valid DC, slice and out-pointer.
+        let _ = unsafe { GetTextExtentPoint32W(self.dc, &w, &mut size) };
+        size.cx
+    }
+
+    /// Height of `text` word-wrapped to `width` exactly as a SS_NOPREFIX static draws it.
+    fn wrapped_height(&self, text: &str, width: i32) -> i32 {
+        let mut w: Vec<u16> = text.encode_utf16().collect();
+        if w.is_empty() {
+            return 0;
+        }
+        let mut r = RECT { left: 0, top: 0, right: width.max(1), bottom: 0 };
+        // SAFETY: valid DC; DT_CALCRECT only writes `r`; the buffer is not modified.
+        let _ = unsafe {
+            DrawTextW(self.dc, &mut w, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_EXPANDTABS | DT_NOPREFIX)
+        };
+        r.bottom - r.top
+    }
+}
+
+impl Drop for Measurer {
+    fn drop(&mut self) {
+        // SAFETY: restore the original object and release the screen DC obtained in `new`.
+        unsafe {
+            SelectObject(self.dc, self.old);
+            ReleaseDC(None, self.dc);
+        }
+    }
+}
+
+const DARK_BG: COLORREF = COLORREF(0x0020_2020);
+const DARK_EDIT_BG: COLORREF = COLORREF(0x002B_2B2B);
+const DARK_TEXT: COLORREF = COLORREF(0x00FF_FFFF);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CtlKind {
+    /// Wrapping text at the top (heading / question).
+    Message,
+    /// Field label left of an edit box.
+    Label,
+    Edit,
+    Button {
+        default: bool,
+    },
+    /// Wrapping status/error line below the fields.
+    Status,
+}
+
+struct CtlDef {
+    id: usize,
+    kind: CtlKind,
+    text: String,
+    /// Text used for sizing when the live text varies (countdown, error message).
+    measure: Option<String>,
+}
+
+impl CtlDef {
+    fn new(id: usize, kind: CtlKind, text: &str) -> Self {
+        CtlDef { id, kind, text: text.to_string(), measure: None }
+    }
+
+    fn measured_by(mut self, text: &str) -> Self {
+        self.measure = Some(text.to_string());
+        self
+    }
+
+    fn measure_text(&self) -> &str {
+        self.measure.as_deref().unwrap_or(&self.text)
+    }
+}
+
+struct DialogDef {
+    class_name: &'static str,
+    title: String,
+    owner: Hwnd,
+    form: FormSpec,
+    controls: Vec<CtlDef>,
+}
+
+const DIALOG_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
+const DIALOG_EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_DLGMODALFRAME.0);
+
+/// Per-dialog behaviour (buttons, timers, close). Called without any host borrow held, so it may
+/// destroy the window.
+trait DialogLogic {
+    fn command(&self, host: &DialogHost, hwnd: Hwnd, id: usize);
+    fn timer(&self, _host: &DialogHost, _hwnd: Hwnd, _id: usize) {}
+    fn close(&self, host: &DialogHost, hwnd: Hwnd);
+    fn done(&self) -> bool;
+}
+
+struct DialogHost {
+    def: DialogDef,
+    logic: Rc<dyn DialogLogic>,
+    controls: RefCell<Vec<(usize, CtlKind, Hwnd)>>,
+    font: RefCell<Option<Font>>,
+    dpi: Cell<u32>,
+    dark: Cell<bool>,
+    bg_brush: HBRUSH,
+    edit_brush: HBRUSH,
+}
+
+impl Drop for DialogHost {
+    fn drop(&mut self) {
+        // SAFETY: brushes created in `DialogHost::new` and owned by the host.
+        unsafe {
+            let _ = DeleteObject(HGDIOBJ(self.bg_brush.0));
+            let _ = DeleteObject(HGDIOBJ(self.edit_brush.0));
+        }
+    }
+}
+
+/// Outer window size for a client area at `dpi` (caption and frame scaled for that DPI).
+fn outer_size(layout: &FormLayout, dpi: u32) -> (i32, i32) {
+    let mut r = RECT { left: 0, top: 0, right: layout.client_width, bottom: layout.client_height };
+    // SAFETY: valid RECT out-pointer; the styles match the window we create.
+    if unsafe { AdjustWindowRectExForDpi(&mut r, DIALOG_STYLE, false, DIALOG_EX_STYLE, dpi) }.is_err() {
+        return (layout.client_width, layout.client_height);
+    }
+    (r.right - r.left, r.bottom - r.top)
+}
+
+/// Work area and effective DPI of the monitor the dialog should appear on: the owner's monitor
+/// when the owner is visible (layout editor), otherwise the primary monitor.
+fn placement_monitor(owner: Hwnd) -> (PixelRect, u32) {
+    // SAFETY: IsWindowVisible accepts any handle.
+    let owner_visible = !owner.is_null() && unsafe { IsWindowVisible(owner.raw()) }.as_bool();
+    // SAFETY: MonitorFrom* never fail with MONITOR_DEFAULTTOPRIMARY.
+    let mon = unsafe {
+        if owner_visible {
+            MonitorFromWindow(owner.raw(), MONITOR_DEFAULTTOPRIMARY)
+        } else {
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+        }
+    };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: valid monitor handle and MONITORINFO with cbSize set.
+    let work = if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+        rect_from(&mi.rcWork)
+    } else {
+        // SAFETY: GetSystemMetrics has no preconditions.
+        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        PixelRect::new(0, 0, w, h)
+    };
+    let (mut dx, mut dy) = (0u32, 0u32);
+    // SAFETY: valid monitor handle and out-pointers.
+    let dpi = match unsafe { GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } {
+        Ok(()) if dx > 0 => dx,
+        _ => dialog_layout::BASE_DPI,
+    };
+    (work, dpi)
+}
+
+fn create_child(parent: Hwnd, ctl: &CtlDef, rect: PixelRect, font: &Font) -> Option<Hwnd> {
+    let (class, style, ex_style) = match ctl.kind {
+        CtlKind::Message | CtlKind::Label | CtlKind::Status => ("STATIC", SS_LEFT.0 | SS_NOPREFIX.0, 0),
+        CtlKind::Edit => {
+            ("EDIT", WS_TABSTOP.0 | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32, WS_EX_CLIENTEDGE.0)
+        }
+        CtlKind::Button { default } => {
+            let bs = if default { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON };
+            ("BUTTON", bs as u32 | WS_TABSTOP.0, 0)
+        }
+    };
     let c = wide(class);
-    let t = wide(text);
-    // SAFETY: creating standard Win32 child control (STATIC / BUTTON / EDIT) owned by `parent`.
+    let t = wide(&ctl.text);
+    // SAFETY: creating a standard Win32 child control (STATIC / BUTTON / EDIT) owned by `parent`.
     let child = unsafe {
         CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WINDOW_EX_STYLE(ex_style),
             PCWSTR(c.as_ptr()),
             PCWSTR(t.as_ptr()),
             WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | style),
@@ -159,7 +476,7 @@ fn create_child(
             rect.width,
             rect.height,
             Some(parent.raw()),
-            Some(HMENU(id as *mut _)),
+            Some(HMENU(ctl.id as *mut _)),
             None,
             None,
         )
@@ -167,81 +484,240 @@ fn create_child(
     .ok()?;
     // SAFETY: sending WM_SETFONT to our newly created child control.
     unsafe {
-        let _ = SendMessageW(child, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        let _ = SendMessageW(child, WM_SETFONT, Some(WPARAM(font.obj().0 as usize)), Some(LPARAM(0)));
     }
     Some(Hwnd::from_raw(child))
 }
 
-fn read_control_text(h: Hwnd) -> String {
-    let mut buf = [0u16; 64];
-    // SAFETY: valid buffer length.
-    let n = unsafe { GetWindowTextW(h.raw(), &mut buf) };
-    from_wide(&buf[..n.max(0) as usize])
+impl DialogHost {
+    fn new(def: DialogDef, logic: Rc<dyn DialogLogic>, dpi: u32) -> Self {
+        // SAFETY: CreateSolidBrush has no preconditions; brushes are deleted in Drop.
+        let (bg_brush, edit_brush) = unsafe { (CreateSolidBrush(DARK_BG), CreateSolidBrush(DARK_EDIT_BG)) };
+        DialogHost {
+            def,
+            logic,
+            controls: RefCell::new(Vec::new()),
+            font: RefCell::new(None),
+            dpi: Cell::new(dpi),
+            dark: Cell::new(false),
+            bg_brush,
+            edit_brush,
+        }
+    }
+
+    /// Lays the dialog out at `dpi` with `font` (measuring all texts with it).
+    fn layout(&self, font: &Font, dpi: u32) -> FormLayout {
+        let measurer = Measurer::new(font);
+        let fallback_line = dialog_layout::scale(16, dpi);
+        let line = measurer.as_ref().map(|m| m.line_height()).filter(|&h| h > 0).unwrap_or(fallback_line);
+        let width_of = |text: &str| match &measurer {
+            Some(m) => m.text_width(text),
+            None => text.chars().count() as i32 * dialog_layout::scale(7, dpi),
+        };
+        let height_of = |text: &str, w: i32| match &measurer {
+            Some(m) => m.wrapped_height(text, w),
+            None => {
+                let per_line = (w / dialog_layout::scale(7, dpi)).max(1) as usize;
+                let lines: usize = text.lines().map(|l| l.chars().count().div_ceil(per_line).max(1)).sum();
+                lines as i32 * line
+            }
+        };
+        let ctl = |id: Option<usize>| id.and_then(|id| self.def.controls.iter().find(|c| c.id == id));
+        let label_width = self
+            .def
+            .controls
+            .iter()
+            .filter(|c| c.kind == CtlKind::Label)
+            .map(|c| width_of(c.measure_text()))
+            .max();
+        let button_widths: Vec<i32> = self
+            .def
+            .form
+            .buttons
+            .iter()
+            .map(|&id| ctl(Some(id)).map_or(0, |c| width_of(c.measure_text())))
+            .collect();
+        let message = ctl(self.def.form.message).map(|c| c.measure_text());
+        let status = ctl(self.def.form.status).map(|c| c.measure_text());
+        let message_height = |w: i32| message.map_or(0, |t| height_of(t, w));
+        let status_height = |w: i32| status.map_or(0, |t| height_of(t, w));
+        let m = FormMeasure {
+            dpi,
+            line_height: line,
+            label_width: label_width.unwrap_or(0),
+            button_text_widths: &button_widths,
+            message_height: &message_height,
+            status_height: &status_height,
+        };
+        layout_form(&self.def.form, &m)
+    }
+
+    fn control(&self, id: usize) -> Hwnd {
+        self.controls.borrow().iter().find(|(i, _, _)| *i == id).map_or(Hwnd::NULL, |&(_, _, h)| h)
+    }
+
+    fn set_text(&self, id: usize, text: &str) {
+        let h = self.control(id);
+        if !h.is_null() {
+            let t = wide(text);
+            // SAFETY: updating our own child control with a NUL-terminated UTF-16 string.
+            let _ = unsafe { SetWindowTextW(h.raw(), PCWSTR(t.as_ptr())) };
+        }
+    }
+
+    /// Creates the child controls for the initial layout.
+    fn create_controls(&self, hwnd: Hwnd, font: &Font, layout: &FormLayout) {
+        let mut created = Vec::new();
+        for c in &self.def.controls {
+            let rect = layout.rect(c.id).unwrap_or_default();
+            if let Some(h) = create_child(hwnd, c, rect, font) {
+                created.push((c.id, c.kind, h));
+            }
+        }
+        *self.controls.borrow_mut() = created;
+    }
+
+    /// Re-lays the dialog out for `dpi`: new font, new child rects, new outer size. Placed at
+    /// `origin` (WM_DPICHANGED suggestion) or re-centred on the current position.
+    fn relayout(&self, hwnd: Hwnd, dpi: u32, origin: Option<(i32, i32)>) {
+        let font = Font::for_dpi(dpi);
+        let layout = self.layout(&font, dpi);
+        let controls = self.controls.borrow().clone();
+        for (id, _, h) in controls {
+            let r = layout.rect(id).unwrap_or_default();
+            // SAFETY: moving and re-fonting our own child controls.
+            unsafe {
+                let _ =
+                    SetWindowPos(h.raw(), None, r.x, r.y, r.width, r.height, SWP_NOZORDER | SWP_NOACTIVATE);
+                let _ =
+                    SendMessageW(h.raw(), WM_SETFONT, Some(WPARAM(font.obj().0 as usize)), Some(LPARAM(1)));
+            }
+        }
+        let (w, h) = outer_size(&layout, dpi);
+        let (x, y) = origin.unwrap_or_else(|| {
+            let mut cur = RECT::default();
+            // SAFETY: valid out-pointer for our own window.
+            let _ = unsafe { GetWindowRect(hwnd.raw(), &mut cur) };
+            let cx = (cur.left + cur.right) / 2;
+            let cy = (cur.top + cur.bottom) / 2;
+            (cx - w / 2, cy - h / 2)
+        });
+        // SAFETY: resizing our own top-level window.
+        let _ = unsafe { SetWindowPos(hwnd.raw(), None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+        self.dpi.set(dpi);
+        // The previous font is deleted only now that every control uses the new one.
+        let old = self.font.replace(Some(font));
+        drop(old);
+        crate::window::invalidate(hwnd);
+    }
+
+    /// Applies light or dark colours: immersive dark caption, dark-mode control themes, and the
+    /// WM_CTLCOLOR*/WM_ERASEBKGND colours. Light mode uses the standard system colours.
+    fn apply_theme(&self, hwnd: Hwnd, dark: bool, initial: bool) {
+        let was_dark = self.dark.replace(dark);
+        if initial && !dark {
+            return; // standard look: nothing to override
+        }
+        if !initial && was_dark == dark {
+            return;
+        }
+        let flag = BOOL::from(dark);
+        let size = std::mem::size_of::<BOOL>() as u32;
+        // SAFETY: setting a documented DWM attribute on our own window; attribute 19 is the
+        // pre-20H1 id of DWMWA_USE_IMMERSIVE_DARK_MODE. Failure keeps the default caption.
+        unsafe {
+            let p = &flag as *const BOOL as *const core::ffi::c_void;
+            if DwmSetWindowAttribute(hwnd.raw(), DWMWA_USE_IMMERSIVE_DARK_MODE, p, size).is_err() {
+                let _ = DwmSetWindowAttribute(hwnd.raw(), DWMWINDOWATTRIBUTE(19), p, size);
+            }
+        }
+        let controls = self.controls.borrow().clone();
+        for (_, kind, h) in controls {
+            let theme = match (dark, kind) {
+                (true, CtlKind::Button { .. }) => Some(wide("DarkMode_Explorer")),
+                (true, CtlKind::Edit) => Some(wide("DarkMode_CFD")),
+                _ => None,
+            };
+            let name = theme.as_ref().map_or(PCWSTR::null(), |t| PCWSTR(t.as_ptr()));
+            // SAFETY: (re)theming our own control; NULL restores the default theme.
+            let _ = unsafe { SetWindowTheme(h.raw(), name, PCWSTR::null()) };
+        }
+        // SAFETY: repaint our own window, frame and children with the new colours.
+        let _ = unsafe {
+            RedrawWindow(
+                Some(hwnd.raw()),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN,
+            )
+        };
+    }
+
+    fn ctl_color(&self, hdc: usize, edit: bool) -> isize {
+        let hdc = HDC(hdc as *mut _);
+        let (bg, brush) = if edit { (DARK_EDIT_BG, self.edit_brush) } else { (DARK_BG, self.bg_brush) };
+        // SAFETY: the HDC passed with WM_CTLCOLOR* is valid for the duration of the message.
+        unsafe {
+            SetTextColor(hdc, DARK_TEXT);
+            SetBkColor(hdc, bg);
+        }
+        brush.0 as isize
+    }
 }
 
-fn read_control_i32(h: Hwnd) -> Option<i32> {
-    read_control_text(h).trim().parse::<i32>().ok()
-}
-
-/// Outcome of the 15-second Keep/Revert confirmation dialog.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeepRevertChoice {
-    Keep,
-    Revert,
-}
-
-const ID_KEEP: usize = 1; // IDOK: Return activates Keep Arrangement
-const ID_REVERT: usize = 2; // IDCANCEL: Esc activates Go Back
-const TIMER_COUNTDOWN: usize = 1;
-
-struct KeepRevertHandler {
-    heading: String,
-    countdown: KeepCountdown,
-    label: Cell<Hwnd>,
-    choice: Cell<Option<KeepRevertChoice>>,
-}
-
-impl WindowHandler for KeepRevertHandler {
-    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, _lparam: isize) -> Option<isize> {
+impl WindowHandler for DialogHost {
+    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
         match msg {
-            WM_COMMAND => {
-                let id = wparam & 0xffff;
-                if id == ID_KEEP {
-                    self.choice.set(Some(KeepRevertChoice::Keep));
-                    kill_timer(hwnd, TIMER_COUNTDOWN);
-                    destroy(hwnd);
-                    return Some(0);
+            WM_GETDPISCALEDSIZE => {
+                // Tell Windows our exact size at the new DPI so the WM_DPICHANGED suggestion
+                // already fits the re-laid-out content (no clipping, no DPI ping-pong).
+                let dpi = wparam as u32;
+                let font = Font::for_dpi(dpi);
+                let (w, h) = outer_size(&self.layout(&font, dpi), dpi);
+                let size = lparam as *mut SIZE;
+                // SAFETY: for WM_GETDPISCALEDSIZE lParam points to a writable SIZE.
+                match unsafe { size.as_mut() } {
+                    Some(size) => {
+                        size.cx = w;
+                        size.cy = h;
+                        Some(1)
+                    }
+                    None => Some(0),
                 }
-                if id == ID_REVERT {
-                    self.choice.set(Some(KeepRevertChoice::Revert));
-                    kill_timer(hwnd, TIMER_COUNTDOWN);
-                    destroy(hwnd);
-                    return Some(0);
+            }
+            WM_DPICHANGED => {
+                let dpi = u32::from(hiword(wparam)).max(1);
+                let suggested = lparam as *const RECT;
+                // SAFETY: for WM_DPICHANGED lParam points to the suggested window RECT.
+                let origin = unsafe { suggested.as_ref() }.map(|r| (r.left, r.top));
+                self.relayout(hwnd, dpi, origin);
+                Some(0)
+            }
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN if self.dark.get() => Some(self.ctl_color(wparam, false)),
+            WM_CTLCOLOREDIT if self.dark.get() => Some(self.ctl_color(wparam, true)),
+            WM_ERASEBKGND if self.dark.get() => {
+                let mut r = RECT::default();
+                // SAFETY: wParam is the HDC to erase; we fill our own client rectangle.
+                unsafe {
+                    let _ = GetClientRect(hwnd.raw(), &mut r);
+                    FillRect(HDC(wparam as *mut _), &r, self.bg_brush);
                 }
+                Some(1)
+            }
+            WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                self.apply_theme(hwnd, !crate::theme::is_app_light_theme(), false);
                 None
             }
-            WM_TIMER if wparam == TIMER_COUNTDOWN => {
-                match self.countdown.tick(now_ms()) {
-                    CountdownState::Remaining(secs) => {
-                        let txt = wide(&format!("{}\n{}", self.heading, keep_dialog_countdown(secs)));
-                        let lbl = self.label.get();
-                        if !lbl.is_null() {
-                            // SAFETY: updating our own STATIC label with a NUL-terminated UTF-16 string.
-                            let _ = unsafe { SetWindowTextW(lbl.raw(), PCWSTR(txt.as_ptr())) };
-                        }
-                    }
-                    CountdownState::Revert => {
-                        self.choice.set(Some(KeepRevertChoice::Revert));
-                        kill_timer(hwnd, TIMER_COUNTDOWN);
-                        destroy(hwnd);
-                    }
-                }
+            WM_COMMAND => {
+                self.logic.clone().command(self, hwnd, wparam & 0xffff);
+                Some(0)
+            }
+            WM_TIMER => {
+                self.logic.clone().timer(self, hwnd, wparam);
                 Some(0)
             }
             WM_CLOSE => {
-                self.choice.set(Some(KeepRevertChoice::Revert));
-                kill_timer(hwnd, TIMER_COUNTDOWN);
-                destroy(hwnd);
+                self.logic.clone().close(self, hwnd);
                 Some(0)
             }
             _ => None,
@@ -249,72 +725,57 @@ impl WindowHandler for KeepRevertHandler {
     }
 }
 
-/// Shows a topmost 15-second Keep / Go Back dialog on the primary display (Mac wording and button
-/// order: "Go Back" on the left / Esc, "Keep Arrangement" on the right / Return). Automatically
-/// returns [`KeepRevertChoice::Revert`] when the countdown reaches 0 or if the window is closed.
-pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
-    let _modal = crate::diagnostics::ModalScope::enter();
-    let heading = keep_dialog_title(preset_title);
-    let handler = Rc::new(KeepRevertHandler {
-        heading: heading.clone(),
-        countdown: KeepCountdown::start(now_ms()),
-        label: Cell::new(Hwnd::NULL),
-        choice: Cell::new(None),
-    });
-    // SAFETY: GetSystemMetrics has no preconditions.
-    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    let (w, h) = (400, 150);
-    let x = (sw - w) / 2;
-    let y = (sh - h) / 2;
+/// Creates, lays out and shows a dialog on the owner's (or primary) monitor at that monitor's
+/// DPI. Returns `None` when the window cannot be created.
+fn open_dialog(def: DialogDef, logic: Rc<dyn DialogLogic>) -> Option<(Hwnd, Rc<DialogHost>)> {
+    let (work, dpi) = placement_monitor(def.owner);
+    let owner = def.owner;
+    let class_name = def.class_name;
+    let title = def.title.clone();
+    let host = Rc::new(DialogHost::new(def, logic, dpi));
+    let font = Font::for_dpi(dpi);
+    let layout = host.layout(&font, dpi);
+    let (w, h) = outer_size(&layout, dpi);
+    let pos = dialog_layout::center_in(work, w, h);
     let spec = WindowSpec {
-        class_name: "NewborgWinUtils.KeepRevert",
-        title: &heading,
-        style: (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE).0,
-        ex_style: (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME).0,
-        x,
-        y,
+        class_name,
+        title: &title,
+        style: DIALOG_STYLE.0,
+        ex_style: DIALOG_EX_STYLE.0,
+        x: pos.x,
+        y: pos.y,
         width: w,
         height: h,
-        parent: Hwnd::NULL,
+        parent: owner,
         message_only: false,
-        black_background: false,
+        background: ClassBackground::ButtonFace,
         icon: None,
     };
-    let Ok(hwnd) = create_window(&spec, handler.clone()) else {
-        return KeepRevertChoice::Revert;
+    let hwnd = {
+        let _ctx = ActivationScope::enter();
+        let hwnd = create_window(&spec, host.clone()).ok()?;
+        host.create_controls(hwnd, &font, &layout);
+        hwnd
     };
-    let font = create_ui_font(15);
-    let initial = format!("{heading}\n{}", keep_dialog_countdown(KeepCountdown::SECONDS));
-    if let Some(lbl) = create_child(hwnd, "STATIC", &initial, 0, PixelRect::new(16, 16, 360, 48), 100, font) {
-        handler.label.set(lbl);
+    *host.font.borrow_mut() = Some(font);
+    // A window straddling monitors can get a different DPI than the one we measured for.
+    // SAFETY: GetDpiForWindow accepts any window handle.
+    let actual = unsafe { GetDpiForWindow(hwnd.raw()) };
+    if actual != 0 && actual != dpi {
+        host.relayout(hwnd, actual, None);
     }
-    // Mac button order: "Go Back" (Esc) on the left, "Keep Arrangement" (Return) on the right.
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        KEEP_DIALOG_GO_BACK,
-        (BS_PUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(16, 74, 104, 30),
-        ID_REVERT as isize,
-        font,
-    );
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        KEEP_DIALOG_KEEP,
-        (BS_DEFPUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(224, 74, 148, 30),
-        ID_KEEP as isize,
-        font,
-    );
+    host.apply_theme(hwnd, !crate::theme::is_app_light_theme(), true);
     show(hwnd, SW_SHOW.0);
-    // SAFETY: bring confirmation dialog to front so the user can click Keep.
+    // SAFETY: bring the dialog to the front so it can be clicked/typed into right away.
     let _ = unsafe { SetForegroundWindow(hwnd.raw()) };
-    set_timer(hwnd, TIMER_COUNTDOWN, 250);
+    Some((hwnd, host))
+}
 
+/// Modal message loop until `logic.done()` or the window is gone; destroys the window.
+fn run_modal(hwnd: Hwnd, logic: &dyn DialogLogic) {
     let mut msg = MSG::default();
-    while handler.choice.get().is_none() && crate::window::is_window(hwnd) {
-        // SAFETY: modal message loop until Keep, Revert, or timeout closes `hwnd`.
+    while !logic.done() && crate::window::is_window(hwnd) {
+        // SAFETY: modal loop on this thread's queue.
         let r = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
         if r <= 0 {
             if r == 0 {
@@ -334,322 +795,285 @@ pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
             DispatchMessageW(&msg);
         }
     }
-    if crate::window::is_window(hwnd) {
-        // SAFETY: ensure dialog window is destroyed.
-        let _ = unsafe { DestroyWindow(hwnd.raw()) };
-    }
-    // SAFETY: free the dialog font after controls are destroyed.
-    let _ = unsafe { DeleteObject(font) };
-    handler.choice.get().unwrap_or(KeepRevertChoice::Revert)
+    destroy(hwnd);
 }
 
-const ID_OK: usize = 1;
-const ID_CANCEL: usize = 2;
+fn read_control_text(h: Hwnd) -> String {
+    let mut buf = [0u16; 64];
+    // SAFETY: valid buffer length.
+    let n = unsafe { GetWindowTextW(h.raw(), &mut buf) };
+    from_wide(&buf[..n.max(0) as usize])
+}
 
-struct RectEditHandler {
-    edits: Cell<[Hwnd; 4]>,
+fn read_control_i32(h: Hwnd) -> Option<i32> {
+    read_control_text(h).trim().parse::<i32>().ok()
+}
+
+const ID_OK: usize = 1; // IDOK: Return
+const ID_CANCEL: usize = 2; // IDCANCEL: Esc
+const ID_DISCARD: usize = 3;
+const ID_MESSAGE: usize = 100;
+const ID_LABEL_BASE: usize = 200;
+const ID_STATUS: usize = 250;
+const ID_EDIT_BASE: usize = 300;
+
+/// Outcome of the 15-second Keep/Revert confirmation dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeepRevertChoice {
+    Keep,
+    Revert,
+}
+
+const ID_KEEP: usize = ID_OK; // Return activates Keep Arrangement
+const ID_REVERT: usize = ID_CANCEL; // Esc activates Go Back
+const TIMER_COUNTDOWN: usize = 1;
+
+struct KeepRevertLogic {
+    heading: String,
+    countdown: KeepCountdown,
+    choice: Cell<Option<KeepRevertChoice>>,
+}
+
+impl KeepRevertLogic {
+    fn finish(&self, hwnd: Hwnd, choice: KeepRevertChoice) {
+        self.choice.set(Some(choice));
+        kill_timer(hwnd, TIMER_COUNTDOWN);
+        destroy(hwnd);
+    }
+}
+
+impl DialogLogic for KeepRevertLogic {
+    fn command(&self, _host: &DialogHost, hwnd: Hwnd, id: usize) {
+        match id {
+            ID_KEEP => self.finish(hwnd, KeepRevertChoice::Keep),
+            ID_REVERT => self.finish(hwnd, KeepRevertChoice::Revert),
+            _ => {}
+        }
+    }
+
+    fn timer(&self, host: &DialogHost, hwnd: Hwnd, id: usize) {
+        if id != TIMER_COUNTDOWN {
+            return;
+        }
+        match self.countdown.tick(now_ms()) {
+            CountdownState::Remaining(secs) => {
+                host.set_text(ID_MESSAGE, &format!("{}\n{}", self.heading, keep_dialog_countdown(secs)));
+            }
+            CountdownState::Revert => self.finish(hwnd, KeepRevertChoice::Revert),
+        }
+    }
+
+    fn close(&self, _host: &DialogHost, hwnd: Hwnd) {
+        self.finish(hwnd, KeepRevertChoice::Revert);
+    }
+
+    fn done(&self) -> bool {
+        self.choice.get().is_some()
+    }
+}
+
+/// Shows a topmost 15-second Keep / Go Back dialog on the primary display (Mac wording and button
+/// order: "Go Back" on the left / Esc, "Keep Arrangement" on the right / Return). Automatically
+/// returns [`KeepRevertChoice::Revert`] when the countdown reaches 0 or if the window is closed.
+pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
+    let _modal = crate::diagnostics::ModalScope::enter();
+    let heading = keep_dialog_title(preset_title);
+    let initial = format!("{heading}\n{}", keep_dialog_countdown(KeepCountdown::SECONDS));
+    let logic = Rc::new(KeepRevertLogic {
+        heading: heading.clone(),
+        countdown: KeepCountdown::start(now_ms()),
+        choice: Cell::new(None),
+    });
+    let def = DialogDef {
+        class_name: "NewborgWinUtils.KeepRevert",
+        title: heading,
+        owner: Hwnd::NULL,
+        form: FormSpec {
+            min_content_width_dip: 368,
+            message: Some(ID_MESSAGE),
+            fields: vec![],
+            status: None,
+            buttons: vec![ID_REVERT, ID_KEEP],
+            align: ButtonAlign::FirstLeft,
+        },
+        controls: vec![
+            // Sized for the widest countdown text (the initial one has the most digits).
+            CtlDef::new(ID_MESSAGE, CtlKind::Message, &initial),
+            CtlDef::new(ID_REVERT, CtlKind::Button { default: false }, KEEP_DIALOG_GO_BACK),
+            CtlDef::new(ID_KEEP, CtlKind::Button { default: true }, KEEP_DIALOG_KEEP),
+        ],
+    };
+    let Some((hwnd, _host)) = open_dialog(def, logic.clone()) else {
+        return KeepRevertChoice::Revert;
+    };
+    set_timer(hwnd, TIMER_COUNTDOWN, 250);
+    run_modal(hwnd, &*logic);
+    logic.choice.get().unwrap_or(KeepRevertChoice::Revert)
+}
+
+struct RectEditLogic {
     result: Cell<Option<Option<PixelRect>>>,
 }
 
-impl WindowHandler for RectEditHandler {
-    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, _lparam: isize) -> Option<isize> {
-        match msg {
-            WM_COMMAND => {
-                let id = wparam & 0xffff;
-                if id == ID_OK {
-                    let e = self.edits.get();
-                    if let (Some(x), Some(y), Some(w), Some(h)) = (
-                        read_control_i32(e[0]),
-                        read_control_i32(e[1]),
-                        read_control_i32(e[2]),
-                        read_control_i32(e[3]),
-                    ) {
-                        self.result.set(Some(Some(PixelRect::new(x, y, w, h))));
-                        destroy(hwnd);
-                    }
-                    return Some(0);
-                }
-                if id == ID_CANCEL {
-                    self.result.set(Some(None));
+impl DialogLogic for RectEditLogic {
+    fn command(&self, host: &DialogHost, hwnd: Hwnd, id: usize) {
+        match id {
+            ID_OK => {
+                let v = |i: usize| read_control_i32(host.control(ID_EDIT_BASE + i));
+                if let (Some(x), Some(y), Some(w), Some(h)) = (v(0), v(1), v(2), v(3)) {
+                    self.result.set(Some(Some(PixelRect::new(x, y, w, h))));
                     destroy(hwnd);
-                    return Some(0);
                 }
-                None
             }
-            WM_CLOSE => {
-                self.result.set(Some(None));
-                destroy(hwnd);
-                Some(0)
-            }
-            _ => None,
+            ID_CANCEL => self.close(host, hwnd),
+            _ => {}
         }
     }
+
+    fn close(&self, _host: &DialogHost, hwnd: Hwnd) {
+        self.result.set(Some(None));
+        destroy(hwnd);
+    }
+
+    fn done(&self) -> bool {
+        self.result.get().is_some()
+    }
+}
+
+/// Label/edit rows plus Apply/Cancel, shared by the zone rectangle and custom size dialogs.
+fn field_controls(fields: &[(&str, i32)]) -> (Vec<(usize, usize)>, Vec<CtlDef>) {
+    let mut rows = Vec::new();
+    let mut controls = Vec::new();
+    for (i, (label, value)) in fields.iter().enumerate() {
+        rows.push((ID_LABEL_BASE + i, ID_EDIT_BASE + i));
+        controls.push(CtlDef::new(ID_LABEL_BASE + i, CtlKind::Label, label));
+        controls.push(CtlDef::new(ID_EDIT_BASE + i, CtlKind::Edit, &value.to_string()));
+    }
+    (rows, controls)
+}
+
+fn apply_cancel_buttons() -> [CtlDef; 2] {
+    [
+        CtlDef::new(ID_OK, CtlKind::Button { default: true }, "Apply"),
+        CtlDef::new(ID_CANCEL, CtlKind::Button { default: false }, "Cancel"),
+    ]
 }
 
 /// Modal numeric entry dialog for editing `(x, y, width, height)` in pixels of a selected zone.
 pub fn edit_zone_rect_dialog(owner: Hwnd, current: PixelRect) -> Option<PixelRect> {
     let _modal = crate::diagnostics::ModalScope::enter();
-    let _ = BM_CLICK;
-    let handler = Rc::new(RectEditHandler { edits: Cell::new([Hwnd::NULL; 4]), result: Cell::new(None) });
-    // SAFETY: GetSystemMetrics has no preconditions.
-    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    let (w, h) = (300, 210);
-    let spec = WindowSpec {
+    let logic = Rc::new(RectEditLogic { result: Cell::new(None) });
+    let (rows, mut controls) = field_controls(&[
+        ("X:", current.x),
+        ("Y:", current.y),
+        ("Width:", current.width),
+        ("Height:", current.height),
+    ]);
+    controls.extend(apply_cancel_buttons());
+    let def = DialogDef {
         class_name: "NewborgWinUtils.RectEdit",
-        title: "Zone position & size (px)",
-        style: (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE).0,
-        ex_style: (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME).0,
-        x: (sw - w) / 2,
-        y: (sh - h) / 2,
-        width: w,
-        height: h,
-        parent: owner,
-        message_only: false,
-        black_background: false,
-        icon: None,
+        title: "Zone position & size (px)".into(),
+        owner,
+        form: FormSpec {
+            min_content_width_dip: 268,
+            message: None,
+            fields: rows,
+            status: None,
+            buttons: vec![ID_OK, ID_CANCEL],
+            align: ButtonAlign::Right,
+        },
+        controls,
     };
-    let hwnd = create_window(&spec, handler.clone()).ok()?;
-    let font = create_ui_font(15);
-    let fields =
-        [("X:", current.x), ("Y:", current.y), ("Width:", current.width), ("Height:", current.height)];
-    let mut edit_hwnds = [Hwnd::NULL; 4];
-    for (i, (lbl, val)) in fields.iter().enumerate() {
-        let row_y = 16 + (i as i32) * 32;
-        let _ = create_child(
-            hwnd,
-            "STATIC",
-            lbl,
-            0,
-            PixelRect::new(16, row_y + 3, 72, 22),
-            (200 + i) as isize,
-            font,
-        );
-        if let Some(eh) = create_child(
-            hwnd,
-            "EDIT",
-            &val.to_string(),
-            WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32,
-            PixelRect::new(96, row_y, 170, 24),
-            (300 + i) as isize,
-            font,
-        ) {
-            edit_hwnds[i] = eh;
-        }
-    }
-    handler.edits.set(edit_hwnds);
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        "Apply",
-        (BS_DEFPUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(96, 146, 80, 28),
-        ID_OK as isize,
-        font,
-    );
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        "Cancel",
-        (BS_PUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(186, 146, 80, 28),
-        ID_CANCEL as isize,
-        font,
-    );
-    show(hwnd, SW_SHOW.0);
-    // SAFETY: focus our modal dialog.
-    let _ = unsafe { SetForegroundWindow(hwnd.raw()) };
-
-    let mut msg = MSG::default();
-    while handler.result.get().is_none() && crate::window::is_window(hwnd) {
-        // SAFETY: modal loop until Apply or Cancel closes `hwnd`.
-        let r = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
-        if r <= 0 {
-            if r == 0 {
-                // SAFETY: propagate WM_QUIT.
-                unsafe { PostQuitMessage(msg.wParam.0 as i32) };
-            }
-            break;
-        }
-        // SAFETY: standard dialog Tab/Enter/Esc handling.
-        if unsafe { IsDialogMessageW(hwnd.raw(), &msg) }.as_bool() {
-            continue;
-        }
-        // SAFETY: standard dispatch.
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    if crate::window::is_window(hwnd) {
-        // SAFETY: ensure destroyed.
-        let _ = unsafe { DestroyWindow(hwnd.raw()) };
-    }
-    // SAFETY: free font after controls are destroyed.
-    let _ = unsafe { DeleteObject(font) };
-    handler.result.get().flatten()
+    let (hwnd, _host) = open_dialog(def, logic.clone())?;
+    run_modal(hwnd, &*logic);
+    logic.result.get().flatten()
 }
 
-struct DiscardHandler {
+struct DiscardLogic {
     result: Cell<Option<bool>>,
 }
 
-impl WindowHandler for DiscardHandler {
-    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, _lparam: isize) -> Option<isize> {
-        match msg {
-            WM_COMMAND => {
-                let id = wparam & 0xffff;
-                if id == ID_OK {
-                    // Default button = Keep Editing (do not discard).
-                    self.result.set(Some(false));
-                    destroy(hwnd);
-                    return Some(0);
-                }
-                if id == ID_CANCEL {
-                    // Esc / Cancel = Keep Editing.
-                    self.result.set(Some(false));
-                    destroy(hwnd);
-                    return Some(0);
-                }
-                if id == ID_DISCARD {
-                    self.result.set(Some(true));
-                    destroy(hwnd);
-                    return Some(0);
-                }
-                None
-            }
-            WM_CLOSE => {
-                self.result.set(Some(false));
-                destroy(hwnd);
-                Some(0)
-            }
-            _ => None,
-        }
+impl DialogLogic for DiscardLogic {
+    fn command(&self, _host: &DialogHost, hwnd: Hwnd, id: usize) {
+        let discard = match id {
+            // Default button (Return) and Esc/Cancel = Keep Editing (do not discard).
+            ID_OK | ID_CANCEL => false,
+            ID_DISCARD => true,
+            _ => return,
+        };
+        self.result.set(Some(discard));
+        destroy(hwnd);
+    }
+
+    fn close(&self, _host: &DialogHost, hwnd: Hwnd) {
+        self.result.set(Some(false));
+        destroy(hwnd);
+    }
+
+    fn done(&self) -> bool {
+        self.result.get().is_some()
     }
 }
-
-const ID_DISCARD: usize = 3;
 
 /// Topmost modal confirmation with custom button labels (used on Esc in the full-screen layout
 /// editor: "Discard" / "Keep Editing"). Returns `true` only when the user clicks `discard_label`.
 pub fn confirm_discard(owner: Hwnd, title: &str, text: &str, discard_label: &str, keep_label: &str) -> bool {
     let _modal = crate::diagnostics::ModalScope::enter();
-    let handler = Rc::new(DiscardHandler { result: Cell::new(None) });
-    // SAFETY: GetSystemMetrics has no preconditions.
-    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    let (w, h) = (380, 148);
-    let spec = WindowSpec {
+    let logic = Rc::new(DiscardLogic { result: Cell::new(None) });
+    let def = DialogDef {
         class_name: "NewborgWinUtils.DiscardConfirm",
-        title,
-        style: (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE).0,
-        ex_style: (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME).0,
-        x: (sw - w) / 2,
-        y: (sh - h) / 2,
-        width: w,
-        height: h,
-        parent: owner,
-        message_only: false,
-        black_background: false,
-        icon: None,
+        title: title.to_string(),
+        owner,
+        form: FormSpec {
+            min_content_width_dip: 348,
+            message: Some(ID_MESSAGE),
+            fields: vec![],
+            status: None,
+            buttons: vec![ID_DISCARD, ID_OK],
+            align: ButtonAlign::Right,
+        },
+        controls: vec![
+            CtlDef::new(ID_MESSAGE, CtlKind::Message, text),
+            CtlDef::new(ID_DISCARD, CtlKind::Button { default: false }, discard_label),
+            CtlDef::new(ID_OK, CtlKind::Button { default: true }, keep_label),
+        ],
     };
-    let Ok(hwnd) = create_window(&spec, handler.clone()) else {
+    let Some((hwnd, _host)) = open_dialog(def, logic.clone()) else {
         return confirm_yes_no(owner, title, text);
     };
-    let font = create_ui_font(15);
-    let _ = create_child(hwnd, "STATIC", text, 0, PixelRect::new(16, 16, 336, 40), 100, font);
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        discard_label,
-        (BS_PUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(136, 68, 96, 30),
-        ID_DISCARD as isize,
-        font,
-    );
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        keep_label,
-        (BS_DEFPUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(240, 68, 112, 30),
-        ID_OK as isize,
-        font,
-    );
-    show(hwnd, SW_SHOW.0);
-    // SAFETY: focus our modal dialog above the editor.
-    let _ = unsafe { SetForegroundWindow(hwnd.raw()) };
-
-    let mut msg = MSG::default();
-    while handler.result.get().is_none() && crate::window::is_window(hwnd) {
-        // SAFETY: modal loop until a button or close ends `hwnd`.
-        let r = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
-        if r <= 0 {
-            if r == 0 {
-                // SAFETY: propagate WM_QUIT.
-                unsafe { PostQuitMessage(msg.wParam.0 as i32) };
-            }
-            break;
-        }
-        // SAFETY: standard dialog Tab/Enter/Esc handling.
-        if unsafe { IsDialogMessageW(hwnd.raw(), &msg) }.as_bool() {
-            continue;
-        }
-        // SAFETY: standard dispatch.
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    if crate::window::is_window(hwnd) {
-        // SAFETY: ensure destroyed.
-        let _ = unsafe { DestroyWindow(hwnd.raw()) };
-    }
-    // SAFETY: free font after controls are destroyed.
-    let _ = unsafe { DeleteObject(font) };
-    handler.result.get().unwrap_or(false)
+    run_modal(hwnd, &*logic);
+    logic.result.get().unwrap_or(false)
 }
 
-struct CustomSizeHandler {
-    edits: Cell<[Hwnd; 2]>,
-    error_label: Cell<Hwnd>,
+struct CustomSizeLogic {
     result: Cell<Option<Option<(i32, i32)>>>,
 }
 
-impl WindowHandler for CustomSizeHandler {
-    fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, _lparam: isize) -> Option<isize> {
-        match msg {
-            WM_COMMAND => {
-                let id = wparam & 0xffff;
-                if id == ID_OK {
-                    let e = self.edits.get();
-                    let w_txt = read_control_text(e[0]);
-                    let h_txt = read_control_text(e[1]);
-                    if let Some(size) = parse_custom_size(&w_txt, &h_txt) {
-                        self.result.set(Some(Some(size)));
-                        destroy(hwnd);
-                    } else {
-                        let lbl = self.error_label.get();
-                        if !lbl.is_null() {
-                            let msg = wide(CUSTOM_SIZE_INVALID);
-                            // SAFETY: updating our own STATIC label with NUL-terminated UTF-16.
-                            let _ = unsafe { SetWindowTextW(lbl.raw(), PCWSTR(msg.as_ptr())) };
-                        }
-                    }
-                    return Some(0);
-                }
-                if id == ID_CANCEL {
-                    self.result.set(Some(None));
+impl DialogLogic for CustomSizeLogic {
+    fn command(&self, host: &DialogHost, hwnd: Hwnd, id: usize) {
+        match id {
+            ID_OK => {
+                let w_txt = read_control_text(host.control(ID_EDIT_BASE));
+                let h_txt = read_control_text(host.control(ID_EDIT_BASE + 1));
+                if let Some(size) = parse_custom_size(&w_txt, &h_txt) {
+                    self.result.set(Some(Some(size)));
                     destroy(hwnd);
-                    return Some(0);
+                } else {
+                    host.set_text(ID_STATUS, CUSTOM_SIZE_INVALID);
                 }
-                None
             }
-            WM_CLOSE => {
-                self.result.set(Some(None));
-                destroy(hwnd);
-                Some(0)
-            }
-            _ => None,
+            ID_CANCEL => self.close(host, hwnd),
+            _ => {}
         }
+    }
+
+    fn close(&self, _host: &DialogHost, hwnd: Hwnd) {
+        self.result.set(Some(None));
+        destroy(hwnd);
+    }
+
+    fn done(&self) -> bool {
+        self.result.get().is_some()
     }
 }
 
@@ -657,109 +1081,28 @@ impl WindowHandler for CustomSizeHandler {
 /// (minimum 50 px each side). Returns `None` on Cancel.
 pub fn custom_size_dialog(owner: Hwnd, initial: (i32, i32)) -> Option<(i32, i32)> {
     let _modal = crate::diagnostics::ModalScope::enter();
-    let handler = Rc::new(CustomSizeHandler {
-        edits: Cell::new([Hwnd::NULL; 2]),
-        error_label: Cell::new(Hwnd::NULL),
-        result: Cell::new(None),
-    });
-    // SAFETY: GetSystemMetrics has no preconditions.
-    let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-    let (w, h) = (320, 186);
-    let spec = WindowSpec {
+    let logic = Rc::new(CustomSizeLogic { result: Cell::new(None) });
+    let (rows, mut controls) = field_controls(&[("Width (px):", initial.0), ("Height (px):", initial.1)]);
+    // Space for the validation message is reserved up front, sized for its wrapped text.
+    controls.push(CtlDef::new(ID_STATUS, CtlKind::Status, "").measured_by(CUSTOM_SIZE_INVALID));
+    controls.extend(apply_cancel_buttons());
+    let def = DialogDef {
         class_name: "NewborgWinUtils.CustomSize",
-        title: "Custom size (pixels)",
-        style: (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE).0,
-        ex_style: (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME).0,
-        x: (sw - w) / 2,
-        y: (sh - h) / 2,
-        width: w,
-        height: h,
-        parent: owner,
-        message_only: false,
-        black_background: false,
-        icon: None,
+        title: "Custom size (pixels)".into(),
+        owner,
+        form: FormSpec {
+            min_content_width_dip: 288,
+            message: None,
+            fields: rows,
+            status: Some(ID_STATUS),
+            buttons: vec![ID_OK, ID_CANCEL],
+            align: ButtonAlign::Right,
+        },
+        controls,
     };
-    let hwnd = create_window(&spec, handler.clone()).ok()?;
-    let font = create_ui_font(15);
-    let fields = [("Width (px):", initial.0), ("Height (px):", initial.1)];
-    let mut edit_hwnds = [Hwnd::NULL; 2];
-    for (i, (lbl, val)) in fields.iter().enumerate() {
-        let row_y = 16 + (i as i32) * 34;
-        let _ = create_child(
-            hwnd,
-            "STATIC",
-            lbl,
-            0,
-            PixelRect::new(16, row_y + 3, 88, 22),
-            (200 + i) as isize,
-            font,
-        );
-        if let Some(eh) = create_child(
-            hwnd,
-            "EDIT",
-            &val.to_string(),
-            WS_BORDER.0 | WS_TABSTOP.0 | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32,
-            PixelRect::new(112, row_y, 178, 24),
-            (300 + i) as isize,
-            font,
-        ) {
-            edit_hwnds[i] = eh;
-        }
-    }
-    handler.edits.set(edit_hwnds);
-    if let Some(err) = create_child(hwnd, "STATIC", "", 0, PixelRect::new(16, 86, 274, 22), 250, font) {
-        handler.error_label.set(err);
-    }
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        "Apply",
-        (BS_DEFPUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(120, 114, 80, 28),
-        ID_OK as isize,
-        font,
-    );
-    let _ = create_child(
-        hwnd,
-        "BUTTON",
-        "Cancel",
-        (BS_PUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(210, 114, 80, 28),
-        ID_CANCEL as isize,
-        font,
-    );
-    show(hwnd, SW_SHOW.0);
-    // SAFETY: focus our modal dialog.
-    let _ = unsafe { SetForegroundWindow(hwnd.raw()) };
-
-    let mut msg = MSG::default();
-    while handler.result.get().is_none() && crate::window::is_window(hwnd) {
-        // SAFETY: modal loop until Apply or Cancel closes `hwnd`.
-        let r = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
-        if r <= 0 {
-            if r == 0 {
-                // SAFETY: propagate WM_QUIT.
-                unsafe { PostQuitMessage(msg.wParam.0 as i32) };
-            }
-            break;
-        }
-        // SAFETY: standard dialog Tab/Enter/Esc handling.
-        if unsafe { IsDialogMessageW(hwnd.raw(), &msg) }.as_bool() {
-            continue;
-        }
-        // SAFETY: standard dispatch.
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    if crate::window::is_window(hwnd) {
-        // SAFETY: ensure destroyed.
-        let _ = unsafe { DestroyWindow(hwnd.raw()) };
-    }
-    // SAFETY: free font after controls are destroyed.
-    let _ = unsafe { DeleteObject(font) };
-    handler.result.get().flatten()
+    let (hwnd, _host) = open_dialog(def, logic.clone())?;
+    run_modal(hwnd, &*logic);
+    logic.result.get().flatten()
 }
 
 fn configure_json_dialog(dialog: &IFileDialog, title: &str, extra_flags: u32) -> Result<(), String> {

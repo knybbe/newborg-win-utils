@@ -104,9 +104,6 @@ impl AppState {
         let accent = theme::accent_color();
         let system_light = theme::is_system_light_theme();
         let band = settings.value.snap.clamped_band();
-        let initial_fg = winpos::foreground_window();
-        let last_foreground_target = winpos::is_trackable_target(initial_fg).then_some(initial_fg);
-        let initial_combo = DisplayConfig::query().ok().map(|c| CombinationKey::new(&c.endpoints()));
 
         AppState {
             controller: Hwnd::NULL,
@@ -135,12 +132,13 @@ impl AppState {
             pending_placement: None,
             elevated_drag: None,
             topology_settler: TopologySettler::default(),
-            auto_restore: AutoRestoreGuard::new(initial_combo),
+            // Baseline filled by `finish_deferred_startup` once the tray icon is visible.
+            auto_restore: AutoRestoreGuard::new(None),
             duo_dialog_open: false,
             last_revert_config: None,
             editor_open: false,
             region_open: false,
-            last_foreground_target,
+            last_foreground_target: None,
             last_flyout_closed_ms: None,
             flyout_seq: 0,
             reported_panics: 0,
@@ -173,14 +171,44 @@ impl AppState {
         self.sync_hotkeys();
     }
 
+    /// Startup work that is not needed to show the tray icon, run from a message posted right
+    /// after `TrayIcon::add` (so it never delays tray-ready): the auto-restore baseline
+    /// (`QueryDisplayConfig`), the initial foreground target (`OpenProcess` in
+    /// `is_trackable_target`) and the `hotkeys-status.json` write. Values that a message
+    /// processed in the meantime already set are kept.
+    pub fn finish_deferred_startup(&mut self) {
+        if !self.auto_restore.has_baseline() {
+            if let Ok(c) = DisplayConfig::query() {
+                self.auto_restore.seed_initial(CombinationKey::new(&c.endpoints()));
+            }
+        }
+        if self.last_foreground_target.is_none() {
+            let fg = winpos::foreground_window();
+            if winpos::is_trackable_target(fg) {
+                self.last_foreground_target = Some(fg);
+            }
+        }
+        self.write_hotkey_status();
+    }
+
     /// Synchronises registered hotkeys with `self.settings` and writes `hotkeys-status.json`
     /// only when the registration result changed.
     pub fn sync_hotkeys(&mut self) {
-        let status = {
-            let Some(hk) = self.hotkeys.as_mut() else { return };
+        self.register_hotkeys();
+        self.write_hotkey_status();
+    }
+
+    /// Registers the hotkeys from `self.settings` without touching `hotkeys-status.json`
+    /// (startup; the status file is written by [`Self::finish_deferred_startup`]).
+    pub fn register_hotkeys(&mut self) {
+        if let Some(hk) = self.hotkeys.as_mut() {
             hk.sync(&self.settings.value);
-            hk.status_file()
-        };
+        }
+    }
+
+    /// Writes `hotkeys-status.json` when the registration result changed since the last write.
+    fn write_hotkey_status(&mut self) {
+        let Some(status) = self.hotkeys.as_ref().map(|hk| hk.status_file()) else { return };
         if self.last_hotkey_status.as_ref() == Some(&status) {
             return;
         }

@@ -1,3 +1,4 @@
 #define RT_MANIFEST 24
 1 RT_MANIFEST "app.manifest"
+2 RT_MANIFEST "comctl6.manifest"
 1 ICON "../../packaging/Assets/newborg.ico"

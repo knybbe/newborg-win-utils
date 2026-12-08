@@ -9,6 +9,7 @@
 
 pub mod conflicts;
 pub mod diagnostics;
+pub mod dialog_layout;
 pub mod display;
 pub mod drag;
 pub mod duo;
@@ -33,6 +34,7 @@ pub mod screenshot;
 pub mod selection;
 pub mod settings;
 pub mod store;
+pub mod tray;
 pub mod update;
 pub mod window_menu;
 
