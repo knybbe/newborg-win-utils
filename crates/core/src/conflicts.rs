@@ -92,12 +92,21 @@ mod tests {
     fn conflict_matrix() {
         let on = Some(FancyZonesInfo { shift_drag: true });
         let off = Some(FancyZonesInfo { shift_drag: false });
-        assert_eq!(fancyzones_conflict(on, true, SnapModifier::Shift), Some(FancyZonesConflict::BothUseShift));
+        assert_eq!(
+            fancyzones_conflict(on, true, SnapModifier::Shift),
+            Some(FancyZonesConflict::BothUseShift)
+        );
         assert_eq!(fancyzones_conflict(on, true, SnapModifier::Ctrl), None);
         assert_eq!(fancyzones_conflict(on, true, SnapModifier::Alt), None);
         assert_eq!(fancyzones_conflict(off, true, SnapModifier::Shift), None);
-        assert_eq!(fancyzones_conflict(off, true, SnapModifier::Ctrl), Some(FancyZonesConflict::SnapsEveryDrag));
-        assert_eq!(fancyzones_conflict(off, true, SnapModifier::Alt), Some(FancyZonesConflict::SnapsEveryDrag));
+        assert_eq!(
+            fancyzones_conflict(off, true, SnapModifier::Ctrl),
+            Some(FancyZonesConflict::SnapsEveryDrag)
+        );
+        assert_eq!(
+            fancyzones_conflict(off, true, SnapModifier::Alt),
+            Some(FancyZonesConflict::SnapsEveryDrag)
+        );
         for m in SnapModifier::ALL {
             assert_eq!(fancyzones_conflict(None, true, m), None);
         }

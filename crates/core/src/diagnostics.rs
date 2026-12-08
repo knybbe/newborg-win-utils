@@ -121,7 +121,11 @@ pub fn sanitize_kind(kind: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    if safe.is_empty() { "report".to_string() } else { safe }
+    if safe.is_empty() {
+        "report".to_string()
+    } else {
+        safe
+    }
 }
 
 /// Base filename stem `<kind>-<UTC basic>` (without `.json`).
@@ -533,13 +537,11 @@ pub fn wer_dir_might_match(dir_name: &str) -> bool {
 /// Decodes a `Report.wer` file (Windows writes UTF-16LE with BOM, though UTF-8 is also supported).
 pub fn decode_wer_bytes(raw: &[u8]) -> String {
     if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
-        let units: Vec<u16> =
-            raw[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&units);
     }
     if raw.len() >= 2 && raw[0] == 0xFE && raw[1] == 0xFF {
-        let units: Vec<u16> =
-            raw[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = raw[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         return String::from_utf16_lossy(&units);
     }
     if raw.len() >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
@@ -550,8 +552,7 @@ pub fn decode_wer_bytes(raw: &[u8]) -> String {
         let sample = &raw[..raw.len().min(64)];
         let zeros = sample.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
         if zeros >= sample.len() / 4 {
-            let units: Vec<u16> =
-                raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
             return String::from_utf16_lossy(&units);
         }
     }
@@ -615,10 +616,8 @@ pub fn wer_report_kind(event_type: Option<&str>) -> &'static str {
 pub fn harvest_wer_reports(wer_archive_dir: &Path, reports_dir: &Path, state_dir: &Path) -> usize {
     let Ok(rd) = fs::read_dir(wer_archive_dir) else { return 0 };
     let state_path = state_dir.join(WER_STATE_FILE);
-    let mut state: WerHarvestState = fs::read(&state_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let mut state: WerHarvestState =
+        fs::read(&state_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
 
     let mut candidates: Vec<(String, PathBuf, u64)> = Vec::new();
     for entry in rd.flatten() {
@@ -667,13 +666,12 @@ pub fn harvest_wer_reports(wer_archive_dir: &Path, reports_dir: &Path, state_dir
         }
         let kind = wer_report_kind(summary.event_type.as_deref());
         let ts = UtcTimestamp::from_unix_millis(i64::try_from(mtime_ms).unwrap_or(0));
-        let mut obj = base_report(
-            kind,
-            summary.app_name.as_deref().unwrap_or("newborg-win-utils.exe"),
-            0,
-            ts,
+        let mut obj =
+            base_report(kind, summary.app_name.as_deref().unwrap_or("newborg-win-utils.exe"), 0, ts);
+        obj.insert(
+            "source".into(),
+            serde_json::Value::String(format!("WER/ReportArchive/{folder}/Report.wer")),
         );
-        obj.insert("source".into(), serde_json::Value::String(format!("WER/ReportArchive/{folder}/Report.wer")));
         if let Some(et) = summary.event_type {
             obj.insert("eventType".into(), serde_json::Value::String(et));
         }

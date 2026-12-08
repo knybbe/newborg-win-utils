@@ -123,8 +123,7 @@ pub enum WindowMenuShortcut {
 }
 
 impl WindowMenuShortcut {
-    pub const ALL: [WindowMenuShortcut; 3] =
-        [Self::CtrlAltShiftM, Self::CtrlAltShiftSpace, Self::WinAltM];
+    pub const ALL: [WindowMenuShortcut; 3] = [Self::CtrlAltShiftM, Self::CtrlAltShiftSpace, Self::WinAltM];
 
     pub fn combo(self) -> HotkeyCombo {
         match self {

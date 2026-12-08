@@ -1,9 +1,7 @@
 //! Developer CLI subcommands (#54–#56) that run before the single-instance check and attach
 //! to the parent console for terminal output.
 
-use newborg_core::diagnostics::{
-    compute_perf_report, format_caps2ctrl_status, format_window_dump,
-};
+use newborg_core::diagnostics::{compute_perf_report, format_caps2ctrl_status, format_window_dump};
 use newborg_core::ipc::TrayCommand;
 use newborg_platform::diagnostics::{attach_parent_console, find_tray_pid, sample_process_perf};
 use newborg_platform::keyboard::{read_scancode_map, RegError, ScancodeMapLocation};
@@ -33,9 +31,7 @@ pub fn run_caps2ctrl_status() -> i32 {
         }
         Err(e) => {
             eprintln!("caps2ctrl: reading {path} failed: {e}");
-            println!(
-                "CAPS2CTRL_STATUS on=false state=unreadable entries=0 isOn=false path={path:?}"
-            );
+            println!("CAPS2CTRL_STATUS on=false state=unreadable entries=0 isOn=false path={path:?}");
             1
         }
     }

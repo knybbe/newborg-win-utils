@@ -714,9 +714,8 @@ mod tests {
     }
 
     /// Kim's caps2ctrl_ctrl2win.reg exactly: count 3, Caps → LCtrl then LCtrl → LWin.
-    const KIM_CTRL2WIN: [u8; 24] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0, 0, 0, 0x1d, 0x00, 0x3a, 0x00, 0x5b, 0xe0, 0x1d, 0x00, 0, 0, 0, 0,
-    ];
+    const KIM_CTRL2WIN: [u8; 24] =
+        [0, 0, 0, 0, 0, 0, 0, 0, 0x03, 0, 0, 0, 0x1d, 0x00, 0x3a, 0x00, 0x5b, 0xe0, 0x1d, 0x00, 0, 0, 0, 0];
     /// Caps Lock → Right Ctrl (`1d e0 3a 00`).
     const CAPS_TO_RCTRL: u32 = 0x003A_E01D;
 
@@ -777,10 +776,7 @@ mod tests {
 
     #[test]
     fn caps_to_other_key_is_not_on_and_right_ctrl_is_never_restored_as_previous() {
-        assert_eq!(
-            caps2ctrl_state(&[CAPS_TO_ESC]),
-            Caps2CtrlState::CapsMappedElsewhere(CAPS_TO_ESC)
-        );
+        assert_eq!(caps2ctrl_state(&[CAPS_TO_ESC]), Caps2CtrlState::CapsMappedElsewhere(CAPS_TO_ESC));
         let off = disable_caps2ctrl(Some(&KIM_CAPS), Some(CAPS_TO_RCTRL)).unwrap();
         assert_eq!(off.new_value, None);
         let off = disable_caps2ctrl(Some(&KIM_CAPS), Some(CAPS_TO_ESC)).unwrap();

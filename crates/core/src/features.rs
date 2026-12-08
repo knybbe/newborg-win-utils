@@ -64,7 +64,8 @@ impl Module {
 
 /// Settings navigation labels in order (Screenshot is a Windows page, placed where the Mac
 /// Features order puts it).
-pub const NAV_LABELS: [&str; 6] = ["General", "Screenshot", "Window Menu", "Snap", "Displays", "About & Updates"];
+pub const NAV_LABELS: [&str; 6] =
+    ["General", "Screenshot", "Window Menu", "Snap", "Displays", "About & Updates"];
 
 pub const SETTINGS_LOAD_ERROR: &str =
     "Your settings file couldn’t be read, so Newborg is using the last good copy. The original file was left as it is.";

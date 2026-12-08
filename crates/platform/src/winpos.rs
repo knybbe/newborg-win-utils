@@ -564,6 +564,7 @@ extern "system" fn dump_enum_proc(h: HWND, data: LPARAM) -> BOOL {
 pub fn dump_all_windows() -> Vec<WindowDumpEntry> {
     let mut out = Vec::new();
     // SAFETY: `dump_enum_proc` only accesses `out`, which outlives the synchronous EnumWindows call.
-    let _ = unsafe { EnumWindows(Some(dump_enum_proc), LPARAM(&mut out as *mut Vec<WindowDumpEntry> as isize)) };
+    let _ =
+        unsafe { EnumWindows(Some(dump_enum_proc), LPARAM(&mut out as *mut Vec<WindowDumpEntry> as isize)) };
     out
 }

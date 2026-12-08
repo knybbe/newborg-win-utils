@@ -296,7 +296,10 @@ mod tests {
         let mut bom = b"\xEF\xBB\xBF".to_vec();
         bom.extend_from_slice(&bytes);
         assert_eq!(decode_import(&bom), Ok(doc.clone()));
-        assert_eq!(decode_import(&vec![b' '; LayoutDocument::MAX_BYTES + 1]), Err(LayoutDocumentError::TooLarge));
+        assert_eq!(
+            decode_import(&vec![b' '; LayoutDocument::MAX_BYTES + 1]),
+            Err(LayoutDocumentError::TooLarge)
+        );
         assert_eq!(import_conflicts(&lib, &doc), 1);
         assert_eq!(import_conflicts(&LayoutLibrary::default(), &doc), 0);
         assert_eq!(

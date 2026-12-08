@@ -87,12 +87,7 @@ pub fn spawn_input_thread(st: &mut AppState) -> bool {
 
 /// Applies `RecoveryPolicy` rate limiting & exponential backoff before reinstalling/restarting
 /// the input thread (#31).
-fn try_recover_input_thread(
-    st: &mut AppState,
-    trigger: RecoveryTrigger,
-    rehook_first: bool,
-    label: &str,
-) {
+fn try_recover_input_thread(st: &mut AppState, trigger: RecoveryTrigger, rehook_first: bool, label: &str) {
     let now = now_ms();
     match st.recovery.decide(RecoveryTarget::InputThread, trigger, now) {
         RecoveryDecision::Allow => {
@@ -114,10 +109,7 @@ fn try_recover_input_thread(
             log::warn!("recovery ({label}): rate-limited (too many reinstalls in window)");
         }
         RecoveryDecision::BackingOff { until_ms } => {
-            log::warn!(
-                "recovery ({label}): backing off for {} ms",
-                until_ms.saturating_sub(now)
-            );
+            log::warn!("recovery ({label}): backing off for {} ms", until_ms.saturating_sub(now));
         }
     }
 }
@@ -667,15 +659,14 @@ impl WindowHandler for ControllerHandler {
                         if let Some(archive_dir) = paths::wer_report_archive_dir() {
                             let reports_dir = paths::reports_dir();
                             let state_dir = paths::local_state_dir();
-                            let _ = std::thread::Builder::new()
-                                .name("newborg-wer-harvest".into())
-                                .spawn(move || {
-                                    let count =
-                                        harvest_wer_reports(&archive_dir, &reports_dir, &state_dir);
+                            let _ = std::thread::Builder::new().name("newborg-wer-harvest".into()).spawn(
+                                move || {
+                                    let count = harvest_wer_reports(&archive_dir, &reports_dir, &state_dir);
                                     if count > 0 {
                                         log::info!("diagnostics: harvested {count} WER report(s)");
                                     }
-                                });
+                                },
+                            );
                         }
                     }
                     TIMER_TOPOLOGY_SETTLE => {

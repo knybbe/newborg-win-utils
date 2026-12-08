@@ -73,9 +73,9 @@ impl SemVer {
         }
         let nums: Vec<&str> = core.split('.').collect();
         if nums.len() != 3
-            || !nums
-                .iter()
-                .all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !has_leading_zero_number(n))
+            || !nums.iter().all(|n| {
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) && !has_leading_zero_number(n)
+            })
         {
             return None;
         }
@@ -253,7 +253,8 @@ impl UpdateManifest {
         if !is_https_url(&self.msixbundle_url) {
             return Err(ManifestInvalid::Url);
         }
-        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        if self.sha256.len() != 64
+            || !self.sha256.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
         {
             return Err(ManifestInvalid::Checksum);
         }
@@ -364,7 +365,8 @@ mod tests {
 
     #[test]
     fn strict_parsing() {
-        for bad in ["v1.2.3", "1.2", "1.2.3-", "01.2.3", "1.2.3-01", "1.2.3.4", "", "1.2.x", "1.2.3+", "1.2.3+a..b"]
+        for bad in
+            ["v1.2.3", "1.2", "1.2.3-", "01.2.3", "1.2.3-01", "1.2.3.4", "", "1.2.x", "1.2.3+", "1.2.3+a..b"]
         {
             assert!(SemVer::parse(bad).is_none(), "{bad}");
         }
@@ -392,9 +394,15 @@ mod tests {
             f(&mut m);
             m.validate()
         };
-        assert_eq!(with(|m| m.msixbundle_url = "http://example.com/a.msixbundle".into()), Err(ManifestInvalid::Url));
+        assert_eq!(
+            with(|m| m.msixbundle_url = "http://example.com/a.msixbundle".into()),
+            Err(ManifestInvalid::Url)
+        );
         assert_eq!(with(|m| m.msixbundle_url = "https:///a".into()), Err(ManifestInvalid::Url));
-        assert_eq!(with(|m| m.msixbundle_url = "https://user@evil.example/a".into()), Err(ManifestInvalid::Url));
+        assert_eq!(
+            with(|m| m.msixbundle_url = "https://user@evil.example/a".into()),
+            Err(ManifestInvalid::Url)
+        );
         assert_eq!(with(|m| m.sha256 = "a".repeat(63)), Err(ManifestInvalid::Checksum));
         assert_eq!(with(|m| m.sha256 = "A".repeat(64)), Err(ManifestInvalid::Checksum));
         assert_eq!(with(|m| m.sha256 = "g".repeat(64)), Err(ManifestInvalid::Checksum));
@@ -419,12 +427,18 @@ mod tests {
         newer_os.minimum_windows = "10.0.26100".into();
         assert_eq!(evaluate(&newer_os, "0.1.0", os), UpdateCheckResult::NeedsNewerWindows(newer_os.clone()));
         assert_eq!(UpdateCheckResult::NeedsNewerWindows(newer_os).headline(), "Needs Windows 10.0.26100+.");
-        assert_eq!(evaluate(&manifest(), "garbage", os), UpdateCheckResult::Failed(MSG_UNKNOWN_VERSION.into()));
+        assert_eq!(
+            evaluate(&manifest(), "garbage", os),
+            UpdateCheckResult::Failed(MSG_UNKNOWN_VERSION.into())
+        );
     }
 
     #[test]
     fn headlines_use_mac_wording() {
-        assert_eq!(UpdateCheckResult::UpToDate { current: "0.1.15".into() }.headline(), "Up to date (0.1.15).");
+        assert_eq!(
+            UpdateCheckResult::UpToDate { current: "0.1.15".into() }.headline(),
+            "Up to date (0.1.15)."
+        );
         assert_eq!(UpdateCheckResult::Available(manifest()).headline(), "0.2.0 available");
         assert_eq!(UpdateCheckResult::Failed("x".into()).headline(), "Couldn’t check for updates.");
         assert_eq!(user_agent("0.1.15"), "NewborgWinUtils/0.1.15");
@@ -434,7 +448,10 @@ mod tests {
     fn interpret_http() {
         let os = WindowsVersion::new(10, 0, 19045);
         let ok = |body: &[u8]| FetchOutcome::Response { status: 200, body: body.to_vec(), truncated: false };
-        assert_eq!(interpret(&FetchOutcome::Unreachable, "0.1.15", os), UpdateCheckResult::Failed(MSG_UNREACHABLE.into()));
+        assert_eq!(
+            interpret(&FetchOutcome::Unreachable, "0.1.15", os),
+            UpdateCheckResult::Failed(MSG_UNREACHABLE.into())
+        );
         assert_eq!(
             interpret(&FetchOutcome::Response { status: 404, body: vec![], truncated: false }, "0.1.15", os),
             UpdateCheckResult::Failed(MSG_NOT_PUBLISHED.into())
@@ -444,7 +461,11 @@ mod tests {
             UpdateCheckResult::Failed("The update server answered 503. Try again later.".into())
         );
         assert_eq!(
-            interpret(&FetchOutcome::Response { status: 200, body: vec![b' '; 10], truncated: true }, "0.1.15", os),
+            interpret(
+                &FetchOutcome::Response { status: 200, body: vec![b' '; 10], truncated: true },
+                "0.1.15",
+                os
+            ),
             UpdateCheckResult::Failed(MSG_TOO_LARGE.into())
         );
         assert_eq!(interpret(&ok(b"{nope"), "0.1.15", os), UpdateCheckResult::Failed(MSG_UNREADABLE.into()));
@@ -481,7 +502,10 @@ mod tests {
             ))
         );
         assert_eq!(https_parts("https://example.com:8443"), Some(("example.com".into(), 8443, "/".into())));
-        assert_eq!(https_parts("https://example.com?a=1#x"), Some(("example.com".into(), 443, "/?a=1".into())));
+        assert_eq!(
+            https_parts("https://example.com?a=1#x"),
+            Some(("example.com".into(), 443, "/?a=1".into()))
+        );
         assert_eq!(https_parts("http://example.com/"), None);
         assert_eq!(https_parts("https://example.com:99999/"), None);
     }

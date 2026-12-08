@@ -160,7 +160,12 @@ impl WindowMenu {
         ratios.push(MenuItem::Separator);
         for (i, k) in DimensionPreservation::ALL.into_iter().enumerate() {
             let id = BASE_KEEP + i as u32;
-            ratios.push(MenuItem::Command { id, label: k.menu_label().into(), checked: k == keep, enabled: true });
+            ratios.push(MenuItem::Command {
+                id,
+                label: k.menu_label().into(),
+                checked: k == keep,
+                enabled: true,
+            });
             commands.push((id, WindowCommand::SetKeep { keep: k }));
         }
         items.push(MenuItem::Submenu { label: "Aspect ratio".into(), enabled: true, items: ratios });
@@ -262,10 +267,7 @@ mod tests {
         assert_eq!(m.command(BASE_RESIZE), Some(&WindowCommand::ResizePreset { id: "1080p".into() }));
         assert_eq!(m.command(BASE_CUSTOM), Some(&WindowCommand::CustomSize));
         assert_eq!(m.command(BASE_ASPECT), Some(&WindowCommand::ResizeAspect { id: "4:9".into() }));
-        assert_eq!(
-            m.command(BASE_ASPECT + 12),
-            Some(&WindowCommand::ResizeAspect { id: "3:2".into() })
-        );
+        assert_eq!(m.command(BASE_ASPECT + 12), Some(&WindowCommand::ResizeAspect { id: "3:2".into() }));
         assert_eq!(m.command(BASE_ASPECT + 13), None);
         assert_eq!(
             m.command(BASE_KEEP + 1),
@@ -293,11 +295,26 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "4:9", "8:9", "12:9", "16:9", "24:9", "32:9", "40:9", "21:9", "16:10", "4:3", "1:1", "9:16",
-                "3:2", "Keep width, adjust height", "Keep height, adjust width"
+                "4:9",
+                "8:9",
+                "12:9",
+                "16:9",
+                "24:9",
+                "32:9",
+                "40:9",
+                "21:9",
+                "16:10",
+                "4:3",
+                "1:1",
+                "9:16",
+                "3:2",
+                "Keep width, adjust height",
+                "Keep height, adjust width"
             ]
         );
-        assert!(ratios.iter().any(|i| matches!(i, MenuItem::Command { label, checked: true, .. } if label.starts_with("Keep width"))));
+        assert!(ratios.iter().any(
+            |i| matches!(i, MenuItem::Command { label, checked: true, .. } if label.starts_with("Keep width"))
+        ));
         let sizes = sub("Exact size (pixels)").unwrap();
         assert!(matches!(sizes.last(), Some(MenuItem::Command { label, .. }) if label == "Custom size…"));
         assert!(sub("Resize").is_none());

@@ -107,7 +107,9 @@ pub enum RecoveryDecision {
     /// Per-window reinstall budget is exhausted (guards against flapping displays / storms).
     RateLimited,
     /// Waiting out exponential backoff after consecutive failed reinstalls.
-    BackingOff { until_ms: Millis },
+    BackingOff {
+        until_ms: Millis,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
