@@ -5,6 +5,7 @@ use newborg_core::conflicts::{FancyZonesConflict, FancyZonesInfo, fancyzones_con
 use newborg_core::display::MonitorInfo;
 use newborg_core::duo::{Arrangement, CombinationKey, DisplayProfiles, DuoConnection};
 use newborg_core::features;
+use newborg_core::flyout;
 use newborg_core::gridtransfer::{
     self, DisplayCatalog, GridTransfer, ImportPlan, UndoGrid, inactive_displays, plan_import,
 };
@@ -124,6 +125,8 @@ pub struct DisplayRow {
     pub is_primary: bool,
     /// A saved grid of a display that is not connected.
     pub inactive: bool,
+    /// True when this display already has an active saved layout (controls Create vs Edit Layout).
+    pub has_layout: bool,
     pub layout_summary: String,
     /// True when the active layout no longer fits the usable work area (taskbar changed).
     pub needs_adjusting: bool,
@@ -202,13 +205,248 @@ pub fn encode_app_glyph(accent: Color, dark_theme: bool) -> Option<Arc<[u8]>> {
     png::encode_bgra(size as u32, size as u32, &bgra).ok().map(Arc::from)
 }
 
+pub fn encode_arrangement_diagrams(accent: Color, dark_theme: bool) -> [Option<Arc<[u8]>>; 4] {
+    Arrangement::ALL.map(|arr| {
+        let canvas = flyout::render_arrangement_diagram(arr, accent, dark_theme, 160, 88);
+        let bgra = layout_rows::canvas_to_bgra(&canvas);
+        png::encode_bgra(canvas.width() as u32, canvas.height() as u32, &bgra).ok().map(Arc::from)
+    })
+}
+
+/// Appends one diagnostic line (e.g. flyout cold-start latency) to `newborg.log`.
+pub fn log_flyout_line(line: &str) {
+    use std::io::Write;
+    let dir = paths::logs_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let (y, mo, d, h, mi, s) = paths::local_time_ymd_hms();
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("newborg.log")) {
+        let _ = writeln!(f, "{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} [INFO] {line}");
+    }
+}
+
+/// Builds connected + inactive `DisplayRow`s with 2× thumbnails, reused by both Settings and Flyout.
+pub fn build_snap_rows(
+    monitors: &[MonitorInfo],
+    library: &LayoutLibrary,
+    catalog: &DisplayCatalog,
+    accent: Color,
+    dark_theme: bool,
+) -> Vec<DisplayRow> {
+    let thumb_active = ThumbStyle { accent, dark_theme, inactive: false };
+    let thumb_inactive = ThumbStyle { accent, dark_theme, inactive: true };
+
+    let mut rows = Vec::with_capacity(monitors.len());
+    for m in monitors {
+        let active = library.active_layout(&m.key);
+        let usable = m.usable_local();
+        let layout_summary = layout_rows::layout_status(active, &usable);
+        let needs_adjusting = active.is_some_and(|l| !l.fits(&usable));
+        let shared_names: Vec<String> = monitors
+            .iter()
+            .filter(|other| other.device != m.device && other.key == m.key)
+            .map(|other| other.name.clone())
+            .collect();
+        let shared_with = layout_rows::shared_with_note(&shared_names);
+
+        let compat: Vec<&MonitorInfo> = monitors
+            .iter()
+            .filter(|other| {
+                other.device != m.device && other.key != m.key && m.key.is_copy_compatible(&other.key)
+            })
+            .collect();
+        let compat_names: Vec<String> = compat.iter().map(|o| o.name.clone()).collect();
+        let menu_labels = layout_rows::unique_menu_labels(&compat_names);
+        let copy_targets: Vec<(String, String)> =
+            compat.into_iter().zip(menu_labels).map(|(o, lbl)| (o.device.clone(), lbl)).collect();
+
+        let mut incompat_reasons = Vec::new();
+        if active.is_some() {
+            for other in monitors {
+                if other.device == m.device || other.key == m.key {
+                    continue;
+                }
+                if let Some(line) = layout_rows::cant_copy_line(&other.name, &m.key, &other.key) {
+                    incompat_reasons.push(line);
+                }
+            }
+        }
+        let thumbnail =
+            encode_thumbnail(active, m.key.pixel_width, m.key.pixel_height, 240, 140, thumb_active);
+        rows.push(DisplayRow {
+            source: GridSource::Connected(m.device.clone()),
+            device: m.device.clone(),
+            name: m.name.clone(),
+            size_label: m.key.looks_like_label(),
+            is_primary: m.is_primary,
+            inactive: false,
+            has_layout: active.is_some(),
+            layout_summary,
+            needs_adjusting,
+            shared_with,
+            incompat_reasons,
+            copy_targets,
+            copy_blocked: None,
+            thumbnail,
+        });
+    }
+    let connected: Vec<_> = monitors.iter().map(|m| m.key.clone()).collect();
+    for d in inactive_displays(library, &connected, catalog) {
+        let compat: Vec<&MonitorInfo> =
+            monitors.iter().filter(|m| m.key.is_copy_compatible(d.key)).collect();
+        let compat_names: Vec<String> = compat.iter().map(|m| m.name.clone()).collect();
+        let menu_labels = layout_rows::unique_menu_labels(&compat_names);
+        let copy_targets: Vec<(String, String)> =
+            compat.into_iter().zip(menu_labels).map(|(m, lbl)| (m.device.clone(), lbl)).collect();
+        let copy_blocked = layout_rows::inactive_unavailable_reason(
+            !copy_targets.is_empty(),
+            monitors.len(),
+            &d.key.pixel_label(),
+        );
+        let thumbnail = encode_thumbnail(
+            Some(d.layout),
+            d.key.pixel_width,
+            d.key.pixel_height,
+            240,
+            140,
+            thumb_inactive,
+        );
+        rows.push(DisplayRow {
+            source: GridSource::Saved(d.layout.id),
+            device: String::new(),
+            name: d.name,
+            size_label: d.key.looks_like_label(),
+            is_primary: false,
+            inactive: true,
+            has_layout: true,
+            layout_summary: layout_rows::layout_line(d.layout),
+            needs_adjusting: false,
+            shared_with: None,
+            incompat_reasons: Vec::new(),
+            copy_targets,
+            copy_blocked,
+            thumbnail,
+        });
+    }
+    rows
+}
+
 #[derive(Clone, Debug)]
 pub struct DuoSummary {
+    pub connection: DuoConnection,
     pub available: bool,
     pub reason: Option<String>,
     pub upper: Option<String>,
     pub lower: Option<String>,
     pub remembered: Option<Arrangement>,
+    pub diagrams: [Option<Arc<[u8]>>; 4],
+}
+
+impl DuoSummary {
+    pub fn empty() -> Self {
+        DuoSummary {
+            connection: DuoConnection::NotEnrolled,
+            available: false,
+            reason: None,
+            upper: None,
+            lower: None,
+            remembered: None,
+            diagrams: [None, None, None, None],
+        }
+    }
+
+    pub fn diagram(&self, arr: Arrangement) -> Option<&Arc<[u8]>> {
+        let idx = match arr {
+            Arrangement::Left => 0,
+            Arrangement::Right => 1,
+            Arrangement::Tent => 2,
+            Arrangement::TopStrip => 3,
+        };
+        self.diagrams[idx].as_ref()
+    }
+}
+
+pub fn build_duo_summary(
+    profiles: &DisplayProfiles,
+    enabled: bool,
+    accent: Color,
+    dark_theme: bool,
+) -> DuoSummary {
+    let diagrams = encode_arrangement_diagrams(accent, dark_theme);
+    if !enabled {
+        return DuoSummary {
+            connection: DuoConnection::Absent,
+            available: false,
+            reason: Some("Displays presets are turned off.".into()),
+            upper: None,
+            lower: None,
+            remembered: None,
+            diagrams,
+        };
+    }
+    let Ok(cfg) = DisplayConfig::query() else {
+        return DuoSummary {
+            connection: DuoConnection::Absent,
+            available: false,
+            reason: Some("Could not read display configuration from Windows.".into()),
+            upper: None,
+            lower: None,
+            remembered: None,
+            diagrams,
+        };
+    };
+    let endpoints = cfg.endpoints();
+    let combo = CombinationKey::new(&endpoints).to_string();
+    let remembered = profiles.last_confirmed.get(&combo).copied();
+    let enrollment =
+        profiles.enrollment.clone().or_else(|| DuoConnection::propose_enrollment(&endpoints));
+    let connection = DuoConnection::resolve(&endpoints, enrollment.as_ref());
+    match &connection {
+        DuoConnection::Both(u, l) => DuoSummary {
+            available: true,
+            reason: None,
+            upper: Some(u.name.clone()),
+            lower: Some(l.name.clone()),
+            remembered,
+            connection,
+            diagrams,
+        },
+        DuoConnection::UpperOnly(u) => DuoSummary {
+            available: true,
+            reason: None,
+            upper: Some(u.name.clone()),
+            lower: None,
+            remembered,
+            connection,
+            diagrams,
+        },
+        DuoConnection::LowerOnly(l) => DuoSummary {
+            available: true,
+            reason: None,
+            upper: None,
+            lower: Some(l.name.clone()),
+            remembered,
+            connection,
+            diagrams,
+        },
+        DuoConnection::Ambiguous => DuoSummary {
+            available: false,
+            reason: Some(flyout::duo_connection_text(&connection, remembered)),
+            upper: None,
+            lower: None,
+            remembered,
+            connection,
+            diagrams,
+        },
+        DuoConnection::NotEnrolled | DuoConnection::Absent => DuoSummary {
+            available: false,
+            reason: Some(flyout::duo_connection_text(&connection, remembered)),
+            upper: None,
+            lower: None,
+            remembered,
+            connection,
+            diagrams,
+        },
+    }
 }
 
 pub struct SettingsModel {
@@ -277,7 +515,7 @@ impl SettingsModel {
             library,
             monitors: Vec::new(),
             display_rows: Vec::new(),
-            duo: DuoSummary { available: false, reason: None, upper: None, lower: None, remembered: None },
+            duo: DuoSummary::empty(),
             startup: startup::query(),
             packaged: process::is_packaged(),
             system_light,
@@ -509,102 +747,7 @@ impl SettingsModel {
         self.catalog = catalog;
 
         let dark = !self.system_light;
-        let thumb_active = ThumbStyle { accent: self.accent, dark_theme: dark, inactive: false };
-        let thumb_inactive = ThumbStyle { accent: self.accent, dark_theme: dark, inactive: true };
-
-        let mut rows = Vec::with_capacity(self.monitors.len());
-        for m in &self.monitors {
-            let active = self.library.active_layout(&m.key);
-            let usable = m.usable_local();
-            let layout_summary = layout_rows::layout_status(active, &usable);
-            let needs_adjusting = active.is_some_and(|l| !l.fits(&usable));
-            let shared_names: Vec<String> = self
-                .monitors
-                .iter()
-                .filter(|other| other.device != m.device && other.key == m.key)
-                .map(|other| other.name.clone())
-                .collect();
-            let shared_with = layout_rows::shared_with_note(&shared_names);
-
-            let compat: Vec<&MonitorInfo> = self
-                .monitors
-                .iter()
-                .filter(|other| {
-                    other.device != m.device && other.key != m.key && m.key.is_copy_compatible(&other.key)
-                })
-                .collect();
-            let compat_names: Vec<String> = compat.iter().map(|o| o.name.clone()).collect();
-            let menu_labels = layout_rows::unique_menu_labels(&compat_names);
-            let copy_targets: Vec<(String, String)> =
-                compat.into_iter().zip(menu_labels).map(|(o, lbl)| (o.device.clone(), lbl)).collect();
-
-            let mut incompat_reasons = Vec::new();
-            if active.is_some() {
-                for other in &self.monitors {
-                    if other.device == m.device || other.key == m.key {
-                        continue;
-                    }
-                    if let Some(line) = layout_rows::cant_copy_line(&other.name, &m.key, &other.key) {
-                        incompat_reasons.push(line);
-                    }
-                }
-            }
-            let thumbnail =
-                encode_thumbnail(active, m.key.pixel_width, m.key.pixel_height, 240, 140, thumb_active);
-            rows.push(DisplayRow {
-                source: GridSource::Connected(m.device.clone()),
-                device: m.device.clone(),
-                name: m.name.clone(),
-                size_label: m.key.looks_like_label(),
-                is_primary: m.is_primary,
-                inactive: false,
-                layout_summary,
-                needs_adjusting,
-                shared_with,
-                incompat_reasons,
-                copy_targets,
-                copy_blocked: None,
-                thumbnail,
-            });
-        }
-        let connected: Vec<_> = self.monitors.iter().map(|m| m.key.clone()).collect();
-        for d in inactive_displays(&self.library, &connected, &self.catalog) {
-            let compat: Vec<&MonitorInfo> =
-                self.monitors.iter().filter(|m| m.key.is_copy_compatible(d.key)).collect();
-            let compat_names: Vec<String> = compat.iter().map(|m| m.name.clone()).collect();
-            let menu_labels = layout_rows::unique_menu_labels(&compat_names);
-            let copy_targets: Vec<(String, String)> =
-                compat.into_iter().zip(menu_labels).map(|(m, lbl)| (m.device.clone(), lbl)).collect();
-            let copy_blocked = layout_rows::inactive_unavailable_reason(
-                !copy_targets.is_empty(),
-                self.monitors.len(),
-                &d.key.pixel_label(),
-            );
-            let thumbnail = encode_thumbnail(
-                Some(d.layout),
-                d.key.pixel_width,
-                d.key.pixel_height,
-                240,
-                140,
-                thumb_inactive,
-            );
-            rows.push(DisplayRow {
-                source: GridSource::Saved(d.layout.id),
-                device: String::new(),
-                name: d.name,
-                size_label: d.key.looks_like_label(),
-                is_primary: false,
-                inactive: true,
-                layout_summary: layout_rows::layout_line(d.layout),
-                needs_adjusting: false,
-                shared_with: None,
-                incompat_reasons: Vec::new(),
-                copy_targets,
-                copy_blocked,
-                thumbnail,
-            });
-        }
-        self.display_rows = rows;
+        self.display_rows = build_snap_rows(&self.monitors, &self.library, &self.catalog, self.accent, dark);
         // A pending paste for a screen that is gone can't be applied any more.
         let paste_target_gone = self.pending_paste.as_ref().is_some_and(|p| {
             !self.monitors.iter().any(|m| m.device == p.device && m.key == p.plan.layout.display_key)
@@ -613,58 +756,7 @@ impl SettingsModel {
             self.pending_paste = None;
         }
 
-        self.duo = Self::build_duo_summary(&self.profiles.value, self.settings.value.displays.enabled);
-    }
-
-    fn build_duo_summary(profiles: &DisplayProfiles, enabled: bool) -> DuoSummary {
-        if !enabled {
-            return DuoSummary {
-                available: false,
-                reason: Some("Displays presets are turned off.".into()),
-                upper: None,
-                lower: None,
-                remembered: None,
-            };
-        }
-        let Ok(cfg) = DisplayConfig::query() else {
-            return DuoSummary {
-                available: false,
-                reason: Some("Could not read display configuration from Windows.".into()),
-                upper: None,
-                lower: None,
-                remembered: None,
-            };
-        };
-        let endpoints = cfg.endpoints();
-        let combo = CombinationKey::new(&endpoints).to_string();
-        let remembered = profiles.last_confirmed.get(&combo).copied();
-        let enrollment =
-            profiles.enrollment.clone().or_else(|| DuoConnection::propose_enrollment(&endpoints));
-        match DuoConnection::resolve(&endpoints, enrollment.as_ref()) {
-            DuoConnection::Both(u, l) => DuoSummary {
-                available: true,
-                reason: None,
-                upper: Some(u.name),
-                lower: Some(l.name),
-                remembered,
-            },
-            DuoConnection::Ambiguous => DuoSummary {
-                available: false,
-                reason: Some("Two extra displays have identical unidentifiable descriptors.".into()),
-                upper: None,
-                lower: None,
-                remembered,
-            },
-            _ => DuoSummary {
-                available: false,
-                reason: Some(
-                    "Connect two extra displays alongside your main display to enable Duo presets.".into(),
-                ),
-                upper: None,
-                lower: None,
-                remembered,
-            },
-        }
+        self.duo = build_duo_summary(&self.profiles.value, self.settings.value.displays.enabled, self.accent, dark);
     }
 
     pub fn save_and_notify(&mut self, mutate: impl FnOnce(&mut AppSettings)) {

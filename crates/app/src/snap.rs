@@ -223,22 +223,30 @@ pub fn start_placement_with_feedback(
 ) {
     if let Some(why) = winpos::unsnappable_reason(hwnd) {
         log::info!("skipping placement of {:?}: {why}", hwnd);
-        if !matches!(feedback, PlacementFeedback::Silent) {
-            let anchor = matches!(feedback, PlacementFeedback::SnapDrag)
-                .then(|| pointer.or_else(input::cursor_pos))
-                .flatten();
-            st.show_toast(SNAP_CANNOT_MOVE, anchor);
+        match feedback {
+            PlacementFeedback::Silent => {}
+            PlacementFeedback::SnapDrag => {
+                let anchor = pointer.or_else(input::cursor_pos);
+                st.show_toast(SNAP_CANNOT_MOVE, anchor);
+            }
+            PlacementFeedback::Resize { .. } => {
+                st.report_flyout_or_toast(SNAP_CANNOT_MOVE, true);
+            }
         }
         st.drag.handle(DragInput::PlacementDone { window: WindowId(hwnd.as_u64()) });
         return;
     }
     if let Err(e) = winpos::place_visible(hwnd, &target) {
         log::warn!("place_visible failed for {:?}: {e}", hwnd);
-        if !matches!(feedback, PlacementFeedback::Silent) {
-            let anchor = matches!(feedback, PlacementFeedback::SnapDrag)
-                .then(|| pointer.or_else(input::cursor_pos))
-                .flatten();
-            st.show_toast(SNAP_CANNOT_MOVE, anchor);
+        match feedback {
+            PlacementFeedback::Silent => {}
+            PlacementFeedback::SnapDrag => {
+                let anchor = pointer.or_else(input::cursor_pos);
+                st.show_toast(SNAP_CANNOT_MOVE, anchor);
+            }
+            PlacementFeedback::Resize { .. } => {
+                st.report_flyout_or_toast(SNAP_CANNOT_MOVE, true);
+            }
         }
         st.drag.handle(DragInput::PlacementDone { window: WindowId(hwnd.as_u64()) });
         return;
@@ -253,11 +261,16 @@ fn finish_placement(st: &mut AppState, pending: &PendingPlacement, actual: &Pixe
         st.play_sound(s);
     }
     if let Some(text) = msg {
-        let anchor = match pending.feedback {
-            PlacementFeedback::SnapDrag => pending.pointer.or_else(input::cursor_pos),
-            _ => None,
-        };
-        st.show_toast(&text, anchor);
+        match pending.feedback {
+            PlacementFeedback::SnapDrag => {
+                let anchor = pending.pointer.or_else(input::cursor_pos);
+                st.show_toast(&text, anchor);
+            }
+            PlacementFeedback::Resize { .. } => {
+                st.report_flyout_or_toast(&text, true);
+            }
+            PlacementFeedback::Silent => {}
+        }
     }
     if matches!(pending.feedback, PlacementFeedback::Resize { capture_after: true }) {
         crate::screenshot::capture_window(st, pending.hwnd);

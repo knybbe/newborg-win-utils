@@ -150,6 +150,10 @@ pub enum TrayCommand {
     Reload,
     /// Open or focus the Settings window (sent by a second launch of the tray exe).
     OpenSettings,
+    /// Open the Settings window directly on a specific page tag (`"snap"`, `"displays"`, …).
+    OpenSettingsPage { page: String },
+    /// Quit the tray application cleanly (sent by the flyout footer Quit button).
+    Quit,
     /// Launch the native full-screen layout editor on the given display device or key.
     EditLayout { device: String },
     /// Reset the layout on the given display device to its starter default.
@@ -231,6 +235,8 @@ mod tests {
         let cmds = [
             TrayCommand::Reload,
             TrayCommand::OpenSettings,
+            TrayCommand::OpenSettingsPage { page: "snap".into() },
+            TrayCommand::Quit,
             TrayCommand::EditLayout { device: r"\\.\DISPLAY1".into() },
             TrayCommand::ApplyDuoPreset { arrangement: Arrangement::TopStrip },
             TrayCommand::CaptureRegion,

@@ -28,6 +28,8 @@ pub mod dialogs;
 #[cfg(windows)]
 pub mod displayconfig;
 #[cfg(windows)]
+pub mod flyout;
+#[cfg(windows)]
 pub mod gdi;
 #[cfg(windows)]
 pub mod guard;

@@ -20,22 +20,24 @@ use newborg_platform::hotkey::HotkeySet;
 use newborg_platform::input::InputThread;
 use newborg_platform::ipc::{decode_copydata, TRAY_IPC_CLASS};
 use newborg_platform::messages::{
-    WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_OPEN_SETTINGS, WM_NB_POINTER, WM_NB_PONG, WM_NB_TRAY,
+    WM_NB_FLYOUT_CLOSED, WM_NB_FOREGROUND, WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_OPEN_SETTINGS,
+    WM_NB_POINTER, WM_NB_PONG, WM_NB_TRAY,
 };
 use newborg_platform::process::{
-    launch_settings_exe, register_session_notification, unregister_session_notification, CONTROLLER_CLASS,
+    find_flyout_window, launch_flyout_exe, launch_settings_exe_page, register_session_notification,
+    unregister_session_notification, CONTROLLER_CLASS,
 };
 use newborg_platform::tray::{taskbar_created_message, TrayIcon};
 use newborg_platform::util::{loword, now_ms};
 use newborg_platform::window::wm::{
     NIN_KEYSELECT, NIN_SELECT, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, WM_CLOSE, WM_CONTEXTMENU,
-    WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
+    WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONUP, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK,
 };
 use newborg_platform::window::{
     create_window, destroy, kill_timer, quit, set_timer, WindowHandler, WindowSpec,
 };
-use newborg_platform::{dialogs, guard, input, menu, paths, theme, Hwnd};
+use newborg_platform::{dialogs, flyout, guard, input, menu, paths, theme, winpos, Hwnd};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -76,14 +78,53 @@ pub fn spawn_input_thread(st: &mut AppState) {
     }
 }
 
-/// Launches the settings window. Takes the `Rc`, not a borrowed `AppState`: the error message
-/// box runs a modal loop that dispatches messages to the layout editor / region overlay, whose
-/// handlers borrow AppState mutably, so no guard may be alive while it is shown.
+/// Launches the settings window (optionally on a specific page tag). Takes the `Rc`, not a
+/// borrowed `AppState`: the error message box runs a modal loop that dispatches messages to the
+/// layout editor / region overlay, whose handlers borrow AppState mutably.
 fn open_settings(app: &Rc<RefCell<AppState>>) {
-    if let Err(e) = launch_settings_exe() {
+    open_settings_page(app, None);
+}
+
+fn open_settings_page(app: &Rc<RefCell<AppState>>, page: Option<&str>) {
+    if let Err(e) = launch_settings_exe_page(page) {
         log::warn!("could not launch settings: {e}");
         let owner = app.borrow().controller;
         dialogs::message_box_error(owner, "Newborg Win Utils", &format!("Could not open Settings ({e})."));
+    }
+}
+
+/// Toggles the WinUI tray flyout on left-click: closes if already open (or just closed on the
+/// matching mouse-down deactivate), otherwise snapshots the tracked target window and launches
+/// `newborg-settings.exe --flyout`.
+fn toggle_flyout(app: &Rc<RefCell<AppState>>) {
+    if let Some(fh) = find_flyout_window() {
+        flyout::close_window(fh);
+        app.borrow_mut().last_flyout_closed_ms = Some(now_ms());
+        return;
+    }
+    let now = now_ms();
+    let suppress = {
+        let mut st = app.borrow_mut();
+        if st.last_flyout_closed_ms.is_some_and(|t| now.saturating_sub(t) < 350) {
+            st.last_flyout_closed_ms = None;
+            true
+        } else {
+            false
+        }
+    };
+    if suppress {
+        return;
+    }
+    let (icon_rect, target) = {
+        let mut st = app.borrow_mut();
+        let icon_rect = st.tray.as_ref().and_then(|t| t.rect());
+        st.write_flyout_state(None, true);
+        let target = st.active_target_window(true);
+        (icon_rect, target)
+    };
+    if let Err(e) = launch_flyout_exe(icon_rect, target) {
+        log::warn!("could not launch flyout ({e}); falling back to native menu");
+        show_tray_menu(app);
     }
 }
 
@@ -227,6 +268,11 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
             st.reload_from_disk();
         }
         TrayCommand::OpenSettings => open_settings(app),
+        TrayCommand::OpenSettingsPage { page } => open_settings_page(app, Some(&page)),
+        TrayCommand::Quit => {
+            let hwnd = app.borrow().controller;
+            destroy(hwnd);
+        }
         TrayCommand::EditLayout { device } => {
             let mon = {
                 let mut st = app.borrow_mut();
@@ -420,7 +466,7 @@ impl ControllerHandler {
                 Some(0)
             }
             WM_NB_MOVESIZE | WM_NB_POINTER | WM_NB_LL_STATUS | WM_NB_PONG | WM_NB_TRAY
-            | WM_NB_OPEN_SETTINGS | WM_HOTKEY => Some(0),
+            | WM_NB_OPEN_SETTINGS | WM_NB_FOREGROUND | WM_NB_FLYOUT_CLOSED | WM_HOTKEY => Some(0),
             _ => None,
         }
     }
@@ -471,14 +517,28 @@ impl WindowHandler for ControllerHandler {
                 open_settings(&self.app);
                 Some(0)
             }
+            WM_NB_FOREGROUND => {
+                let root = winpos::root_window(Hwnd(lparam));
+                if winpos::is_trackable_target(root) {
+                    self.app.borrow_mut().last_foreground_target = Some(root);
+                }
+                Some(0)
+            }
+            WM_NB_FLYOUT_CLOSED => {
+                self.app.borrow_mut().last_flyout_closed_ms = Some(now_ms());
+                Some(0)
+            }
             WM_NB_TRAY => {
                 let event = u32::from(loword(lparam as usize));
                 match event {
-                    WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU | NIN_SELECT | NIN_KEYSELECT => {
-                        show_tray_menu(&self.app);
+                    WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => {
+                        toggle_flyout(&self.app);
                     }
-                    WM_LBUTTONDBLCLK => {
-                        open_settings(&self.app);
+                    WM_RBUTTONUP | WM_CONTEXTMENU => {
+                        if let Some(fh) = find_flyout_window() {
+                            flyout::close_window(fh);
+                        }
+                        show_tray_menu(&self.app);
                     }
                     _ => {}
                 }

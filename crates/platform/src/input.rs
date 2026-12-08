@@ -11,7 +11,7 @@
 //! swallows input.
 
 use crate::guard::ffi_guard;
-use crate::messages::{WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_POINTER, WM_NB_PONG};
+use crate::messages::{WM_NB_FOREGROUND, WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_POINTER, WM_NB_PONG};
 use crate::util::Hwnd;
 use newborg_core::geometry::PixelPoint;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
@@ -27,9 +27,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, PeekMessageW,
     PostMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, HC_ACTION, HHOOK, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
-    SM_SWAPBUTTON, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNTHREAD, WM_APP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, HC_ACTION, HHOOK, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, SM_SWAPBUTTON, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WINEVENT_SKIPOWNTHREAD, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_QUIT,
 };
 
 const OBJID_WINDOW: i32 = 0;
@@ -78,6 +79,27 @@ extern "system" fn win_event_proc(
             _ => return,
         };
         post_target(WM_NB_MOVESIZE, start, hwnd.0 as isize);
+    })
+}
+
+extern "system" fn fg_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    ffi_guard((), || {
+        if event != EVENT_SYSTEM_FOREGROUND
+            || id_object != OBJID_WINDOW
+            || id_child != CHILDID_SELF
+            || hwnd.0.is_null()
+        {
+            return;
+        }
+        post_target(WM_NB_FOREGROUND, 0, hwnd.0 as isize);
     })
 }
 
@@ -261,6 +283,23 @@ fn install_win_event() -> Option<HWINEVENTHOOK> {
     (!h.is_invalid()).then_some(h)
 }
 
+fn install_fg_event() -> Option<HWINEVENTHOOK> {
+    // SAFETY: out-of-context hook with a valid `extern "system"` callback; skips our own process
+    // and wakes the input thread only when foreground changes (zero idle CPU / no polling).
+    let h = unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(fg_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
+    (!h.is_invalid()).then_some(h)
+}
+
 fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
     let mut msg = MSG::default();
     // Force creation of this thread's message queue before reporting the id.
@@ -272,6 +311,7 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
         let _ = tx.send(Err("SetWinEventHook failed".into()));
         return;
     };
+    let mut fg_hook = install_fg_event();
     // SAFETY: no preconditions.
     let _ = tx.send(Ok(unsafe { GetCurrentThreadId() }));
     let mut ll: Option<HHOOK> = None;
@@ -310,10 +350,15 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
                 CMD_REHOOK => {
                     // SAFETY: `win_hook` was returned by SetWinEventHook on this thread.
                     let _ = unsafe { UnhookWinEvent(win_hook) };
+                    if let Some(fh) = fg_hook.take() {
+                        // SAFETY: `fh` was returned by SetWinEventHook on this thread.
+                        let _ = unsafe { UnhookWinEvent(fh) };
+                    }
                     match install_win_event() {
                         Some(h) => win_hook = h,
                         None => break,
                     }
+                    fg_hook = install_fg_event();
                     if ll.is_some() {
                         remove_ll(&mut ll);
                         // SAFETY: as above.
@@ -332,6 +377,10 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
         }
     }
     remove_ll(&mut ll);
+    if let Some(fh) = fg_hook.take() {
+        // SAFETY: `fh` was returned by SetWinEventHook on this thread.
+        let _ = unsafe { UnhookWinEvent(fh) };
+    }
     // SAFETY: as above.
     let _ = unsafe { UnhookWinEvent(win_hook) };
 }

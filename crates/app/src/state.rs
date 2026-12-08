@@ -5,6 +5,7 @@ use newborg_core::display::{monitor_at, MonitorInfo};
 use newborg_core::drag::DragMachine;
 use newborg_core::duo::{DisplayProfiles, TopologySettler};
 use newborg_core::feedback::{PlacementFeedback, Sound};
+use newborg_core::flyout::{FlyoutStateFile, TargetWindowInfo, FLYOUT_ICON_FILE, FLYOUT_STATE_FILE};
 use newborg_core::geometry::PixelPoint;
 use newborg_core::gridtransfer::DisplayCatalog;
 use newborg_core::health::HookHealth;
@@ -19,7 +20,7 @@ use newborg_core::store::{JsonFileStore, Persisted, StdFs};
 use newborg_platform::hotkey::HotkeySet;
 use newborg_platform::input::{InputThread, ModifierKey};
 use newborg_platform::tray::TrayIcon;
-use newborg_platform::{monitors, paths, sound, theme, Hwnd};
+use newborg_platform::{monitors, paths, process, sound, theme, winpos, Hwnd};
 
 pub struct PendingPlacement {
     pub hwnd: Hwnd,
@@ -54,6 +55,12 @@ pub struct AppState {
     pub topology_settler: TopologySettler,
     pub editor_open: bool,
     pub region_open: bool,
+    /// Last foreground non-Newborg top-level window tracked via EVENT_SYSTEM_FOREGROUND.
+    pub last_foreground_target: Option<Hwnd>,
+    /// Timestamp (ms) when the tray flyout last closed (prevents toggle-click reopen bounce).
+    pub last_flyout_closed_ms: Option<u64>,
+    /// Monotonic counter written into `flyout-state.json` so the flyout detects action results.
+    pub flyout_seq: u64,
     /// FFI panics already reported by the watchdog (log only when the count grows).
     pub reported_panics: u64,
 }
@@ -90,6 +97,8 @@ impl AppState {
         let accent = theme::accent_color();
         let system_light = theme::is_system_light_theme();
         let band = settings.value.snap.clamped_band();
+        let initial_fg = winpos::foreground_window();
+        let last_foreground_target = winpos::is_trackable_target(initial_fg).then_some(initial_fg);
 
         AppState {
             controller: Hwnd::NULL,
@@ -117,6 +126,9 @@ impl AppState {
             topology_settler: TopologySettler::default(),
             editor_open: false,
             region_open: false,
+            last_foreground_target,
+            last_flyout_closed_ms: None,
+            flyout_seq: 0,
             reported_panics: 0,
         }
     }
@@ -237,6 +249,87 @@ impl AppState {
             self.save_library();
         }
         layout
+    }
+
+    /// Resolves the target window for Screenshot actions: prefers the live foreground window
+    /// when it is a normal non-Newborg app window, otherwise falls back to the last foreground
+    /// window remembered by `EVENT_SYSTEM_FOREGROUND` (e.g. while the tray flyout has focus).
+    pub fn active_target_window(&self, for_capture: bool) -> Option<Hwnd> {
+        let usable = |h: Hwnd| {
+            winpos::is_trackable_target(h) && (for_capture || winpos::unsnappable_reason(h).is_none())
+        };
+        let fg = winpos::foreground_window();
+        if usable(fg) {
+            return Some(fg);
+        }
+        self.last_foreground_target.filter(|&h| usable(h))
+    }
+
+    /// Reads live metadata (and optional 64×64 PNG icon) for the currently tracked target window.
+    pub fn snapshot_target_info(&self, extract_icon: bool) -> (Option<TargetWindowInfo>, Option<Vec<u8>>) {
+        let Some(hwnd) = self.active_target_window(true) else {
+            return (None, None);
+        };
+        let Some(frame) = winpos::visible_frame(hwnd) else {
+            return (None, None);
+        };
+        if !frame.is_positive() {
+            return (None, None);
+        }
+        let icon = if extract_icon { winpos::extract_window_icon_png(hwnd, 64) } else { None };
+        let info = TargetWindowInfo {
+            hwnd: hwnd.as_u64(),
+            app_name: winpos::app_display_name(hwnd),
+            title: winpos::title(hwnd),
+            width: frame.width,
+            height: frame.height,
+            has_icon: icon.is_some(),
+        };
+        (Some(info), icon)
+    }
+
+    /// Persists `flyout-state.json` (and optionally `flyout-target-icon.png`) for the flyout
+    /// process to read on startup or after an action completes.
+    pub fn write_flyout_state(&mut self, last_message: Option<String>, extract_icon: bool) {
+        if !self.settings.persist {
+            return;
+        }
+        let dir = paths::local_state_dir();
+        let (mut target, icon) = self.snapshot_target_info(extract_icon);
+        let icon_path = dir.join(FLYOUT_ICON_FILE);
+        if extract_icon {
+            match icon {
+                Some(bytes) => {
+                    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&icon_path, bytes)).is_err()
+                    {
+                        if let Some(t) = target.as_mut() {
+                            t.has_icon = false;
+                        }
+                    }
+                }
+                None => {
+                    let _ = std::fs::remove_file(&icon_path);
+                }
+            }
+        } else if let Some(t) = target.as_mut() {
+            t.has_icon = icon_path.exists();
+        }
+        self.flyout_seq = self.flyout_seq.wrapping_add(1).max(1);
+        let state = FlyoutStateFile { seq: self.flyout_seq, target, last_message };
+        let store = JsonFileStore::new(dir.join(FLYOUT_STATE_FILE), StdFs);
+        if let Err(e) = store.save(&state) {
+            log::warn!("flyout-state.json not saved: {e}");
+        }
+    }
+
+    /// Sends a resize/capture status message to the open tray flyout (updating `flyout-state.json`),
+    /// or shows a floating toast when the flyout is closed and `show_toast_if_closed` is true.
+    pub fn report_flyout_or_toast(&mut self, message: &str, show_toast_if_closed: bool) {
+        if process::find_flyout_window().is_some() {
+            self.write_flyout_state(Some(message.to_string()), false);
+        } else if show_toast_if_closed {
+            self.show_toast(message, None);
+        }
     }
 
     /// Lists our own overlay/editor windows so occlusion checks ignore them.

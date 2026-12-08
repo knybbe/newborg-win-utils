@@ -5,7 +5,8 @@ use crate::snap;
 use crate::state::AppState;
 use newborg_core::display::monitor_for_rect;
 use newborg_core::feedback::{
-    capture_message, custom_size_ok, PlacementFeedback, Sound, CUSTOM_SIZE_INVALID, NO_TARGET,
+    capture_message, custom_size_ok, PlacementFeedback, Sound, CAPTURE_FAILED, CUSTOM_SIZE_INVALID,
+    NO_CAPTURE_TARGET, NO_TARGET,
 };
 use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::raster::{Canvas, Color};
@@ -53,10 +54,8 @@ fn deliver_capture(st: &mut AppState, img: CapturedImage) {
         }
     }
     st.play_sound(Sound::Capture);
-    if st.settings.value.screenshot.show_confirmation {
-        let message = capture_message(img.width, img.height, saved);
-        st.show_toast(&message, None);
-    }
+    let message = capture_message(img.width, img.height, saved);
+    st.report_flyout_or_toast(&message, st.settings.value.screenshot.show_confirmation);
 }
 
 /// Captures a specific window (tight visible frame, WGC + GDI/PrintWindow fallback).
@@ -67,26 +66,29 @@ pub fn capture_window(st: &mut AppState, target: Hwnd) {
     let skip = st.own_overlay_hwnds();
     match capture::capture_window(target, &skip) {
         Ok(img) => deliver_capture(st, img),
-        Err(e) => log::warn!("window capture failed for {:?}: {e}", target),
+        Err(e) => {
+            log::warn!("window capture failed for {:?}: {e}", target);
+            st.report_flyout_or_toast(CAPTURE_FAILED, false);
+        }
     }
 }
 
-/// Captures the current foreground window.
+/// Captures the active target window (live foreground, or remembered foreground when triggered
+/// from the tray flyout).
 pub fn capture_foreground_window(st: &mut AppState) {
-    let fg = winpos::foreground_window();
-    if fg.is_null() {
+    let Some(fg) = st.active_target_window(true) else {
         log::info!("no foreground window to capture");
+        st.report_flyout_or_toast(NO_CAPTURE_TARGET, false);
         return;
-    }
+    };
     capture_window(st, fg);
 }
 
 fn foreground_resize_target(st: &mut AppState) -> Option<Hwnd> {
-    let fg = winpos::foreground_window();
-    if winpos::unsnappable_reason(fg).is_some() {
-        st.show_toast(NO_TARGET, None);
+    let Some(fg) = st.active_target_window(false) else {
+        st.report_flyout_or_toast(NO_TARGET, true);
         return None;
-    }
+    };
     Some(fg)
 }
 
@@ -95,7 +97,7 @@ fn resize_window_exact(st: &mut AppState, target: Hwnd, width: i32, height: i32)
         st.refresh_monitors();
     }
     let Some(cur) = winpos::visible_frame(target) else {
-        st.show_toast(NO_TARGET, None);
+        st.report_flyout_or_toast(NO_TARGET, true);
         return;
     };
     let Some(mon) = monitor_for_rect(&st.monitors, &cur).cloned() else { return };
@@ -131,7 +133,7 @@ pub fn resize_window_to_aspect(
         st.refresh_monitors();
     }
     let Some(cur) = winpos::visible_frame(target) else {
-        st.show_toast(NO_TARGET, None);
+        st.report_flyout_or_toast(NO_TARGET, true);
         return;
     };
     let Some(mon) = monitor_for_rect(&st.monitors, &cur).cloned() else { return };
@@ -150,7 +152,7 @@ pub fn resize_window_to_aspect(
 /// remembering the last valid custom size in `settings.json`.
 pub fn resize_window_to_custom(st: &mut AppState, target: Hwnd, width: i32, height: i32) {
     if !custom_size_ok(width, height) {
-        st.show_toast(CUSTOM_SIZE_INVALID, None);
+        st.report_flyout_or_toast(CUSTOM_SIZE_INVALID, true);
         return;
     }
     if st.settings.value.screenshot.custom_width != width
@@ -192,7 +194,7 @@ pub fn resize_foreground_to_custom(st: &mut AppState, width: i32, height: i32) {
         return;
     }
     if !custom_size_ok(width, height) {
-        st.show_toast(CUSTOM_SIZE_INVALID, None);
+        st.report_flyout_or_toast(CUSTOM_SIZE_INVALID, true);
         return;
     }
     let Some(target) = foreground_resize_target(st) else { return };

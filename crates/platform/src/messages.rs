@@ -22,3 +22,7 @@ pub const WM_NB_DEFERRED: u32 = WM_APP + 8;
 pub const WM_NB_JOB_DONE: u32 = WM_APP + 9;
 /// Self-test progress; wParam = step code.
 pub const WM_NB_SELFTEST: u32 = WM_APP + 10;
+/// Another top-level window became foreground (EVENT_SYSTEM_FOREGROUND); lParam = HWND.
+pub const WM_NB_FOREGROUND: u32 = WM_APP + 11;
+/// Sent by the tray flyout process right as it closes (prevents tray-icon toggle bounce).
+pub const WM_NB_FLYOUT_CLOSED: u32 = WM_APP + 12;

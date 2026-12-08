@@ -77,8 +77,10 @@ pub fn window_is_elevated_above_us(h: Hwnd) -> bool {
 
 pub const MUTEX_NAME: &str = "Local\\KimNyberg.NewborgWinUtils.SingleInstance";
 pub const SETTINGS_MUTEX_NAME: &str = "Local\\KimNyberg.NewborgWinUtils.SettingsInstance";
+pub const FLYOUT_MUTEX_NAME: &str = "Local\\KimNyberg.NewborgWinUtils.FlyoutInstance";
 pub const CONTROLLER_CLASS: &str = "NewborgWinUtils.Controller";
 pub const SETTINGS_WINDOW_TITLE: &str = "Newborg Win Utils Settings";
+pub const FLYOUT_WINDOW_TITLE: &str = "Newborg Win Utils Flyout";
 
 /// Holds the single-instance mutex for the lifetime of the process.
 pub struct SingleInstance {
@@ -158,6 +160,26 @@ pub fn single_instance_settings() -> InstanceCheck {
     }
 }
 
+/// Separate single-instance mutex for `newborg-settings.exe --flyout` so the flyout never
+/// blocks opening the full Settings window (and vice versa).
+pub fn single_instance_flyout() -> InstanceCheck {
+    let name = wide(FLYOUT_MUTEX_NAME);
+    // SAFETY: NUL-terminated name; handle is owned by SingleInstance on first launch.
+    let h = unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) };
+    // SAFETY: read immediately after CreateMutexW.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    match h {
+        Ok(handle) if !existed => InstanceCheck::First(SingleInstance { handle }),
+        other => {
+            if let Ok(handle) = other {
+                // SAFETY: closing duplicate mutex handle.
+                let _ = unsafe { CloseHandle(handle) };
+            }
+            InstanceCheck::AlreadyRunning { notified: false }
+        }
+    }
+}
+
 /// The open settings window, if any (found by title).
 pub fn find_settings_window() -> Option<Hwnd> {
     let title = wide(SETTINGS_WINDOW_TITLE);
@@ -166,8 +188,29 @@ pub fn find_settings_window() -> Option<Hwnd> {
     (!w.0.is_null()).then(|| Hwnd::from_raw(w))
 }
 
+/// The open tray flyout window, if any (found by title).
+pub fn find_flyout_window() -> Option<Hwnd> {
+    let title = wide(FLYOUT_WINDOW_TITLE);
+    // SAFETY: NUL-terminated window title.
+    let w = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) }.ok()?;
+    (!w.0.is_null()).then(|| Hwnd::from_raw(w))
+}
+
+/// The running tray controller window, if any.
+pub fn find_controller_window() -> Option<Hwnd> {
+    let class = wide(CONTROLLER_CLASS);
+    // SAFETY: NUL-terminated class name.
+    let w = unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }.ok()?;
+    (!w.0.is_null()).then(|| Hwnd::from_raw(w))
+}
+
 /// Launches `newborg-settings.exe` from the same directory as the running tray executable.
 pub fn launch_settings_exe() -> Result<(), String> {
+    launch_settings_exe_page(None)
+}
+
+/// Launches `newborg-settings.exe`, optionally selecting a starting page (`--page <tag>`).
+pub fn launch_settings_exe_page(page: Option<&str>) -> Result<(), String> {
     // If settings is already open, just bring it to front without spawning a process.
     let title = wide(SETTINGS_WINDOW_TITLE);
     // SAFETY: NUL-terminated window title.
@@ -186,18 +229,36 @@ pub fn launch_settings_exe() -> Result<(), String> {
     if !exe.exists() {
         return Err(format!("settings executable not found at {}", exe.display()));
     }
-    spawn_exe(&exe).map_err(|e| format!("failed to launch {}: {e}", exe.display()))
+    let args = page.filter(|p| !p.is_empty()).map(|p| format!("--page {p}")).unwrap_or_default();
+    spawn_exe_with_args(&exe, &args).map_err(|e| format!("failed to launch {}: {e}", exe.display()))
 }
 
-/// Starts an executable directly with `CreateProcessW` (no arguments, no shell). Used instead of
+/// Launches `newborg-settings.exe --flyout` with optional tray icon rect and target window HWND.
+pub fn launch_flyout_exe(
+    icon_rect: Option<newborg_core::geometry::PixelRect>,
+    target_hwnd: Option<Hwnd>,
+) -> Result<(), String> {
+    let dir = crate::paths::exe_dir().ok_or_else(|| "cannot resolve exe directory".to_string())?;
+    let exe = dir.join("newborg-settings.exe");
+    if !exe.exists() {
+        return Err(format!("settings executable not found at {}", exe.display()));
+    }
+    let args = newborg_core::flyout::SettingsLaunchArgs::format_flyout_args(
+        icon_rect,
+        target_hwnd.map(|h| h.as_u64()),
+    );
+    spawn_exe_with_args(&exe, &args).map_err(|e| format!("failed to launch flyout {}: {e}", exe.display()))
+}
+
+/// Starts an executable directly with `CreateProcessW` (no shell). Used instead of
 /// `std::process::Command`, whose Windows implementation links its batch-file path and embeds a
 /// `cmd.exe` string that the WACK "Blocked executables" test flags.
-fn spawn_exe(exe: &std::path::Path) -> Result<(), String> {
+fn spawn_exe_with_args(exe: &std::path::Path, args: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     let app: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // Command line must be writable and starts with the quoted program path.
-    let mut cmdline: Vec<u16> =
-        format!("\"{}\"", exe.display()).encode_utf16().chain(std::iter::once(0)).collect();
+    let line = if args.is_empty() { format!("\"{}\"", exe.display()) } else { format!("\"{}\" {args}", exe.display()) };
+    let mut cmdline: Vec<u16> = line.encode_utf16().chain(std::iter::once(0)).collect();
     let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
     let mut pi = PROCESS_INFORMATION::default();
     // SAFETY: NUL-terminated application path and writable NUL-terminated command line that

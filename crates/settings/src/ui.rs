@@ -3,11 +3,13 @@
 //! rounded cards (`CardBackground` / `CardStroke`), compact buttons, readable at 100–175% DPI.
 
 use crate::data::{
-    CAPS_UNRECOGNISED, CapsDone, CapsNotice, CapsView, DisplayRow, GridSource, PendingPaste, SettingsModel,
+    CAPS_UNRECOGNISED, CapsDone, CapsNotice, CapsView, DisplayRow, DuoSummary, GridSource, PendingPaste,
+    SettingsModel,
 };
 use newborg_core::conflicts::FancyZonesConflict;
 use newborg_core::duo::Arrangement;
 use newborg_core::features::{self, Module};
+use newborg_core::flyout::{self, DuoBadgeKind, ThemeOverride};
 use newborg_core::gridtransfer::ADJUSTED_NOTE;
 use newborg_core::hotkeys::{self, HotkeyAction, WindowMenuShortcut};
 use newborg_core::ipc::TrayCommand;
@@ -43,7 +45,7 @@ impl Page {
         }
     }
 
-    fn from_tag(tag: &str) -> Self {
+    pub fn from_tag(tag: &str) -> Self {
         match tag {
             "snap" => Self::Snap,
             "screenshot" => Self::Screenshot,
@@ -52,6 +54,26 @@ impl Page {
             "about" => Self::About,
             _ => Self::General,
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsInit {
+    pub page: Page,
+    pub theme: Option<ThemeOverride>,
+}
+
+impl Default for SettingsInit {
+    fn default() -> Self {
+        SettingsInit { page: Page::General, theme: None }
+    }
+}
+
+pub(crate) fn window_theme_of(override_theme: Option<ThemeOverride>) -> WindowTheme {
+    match override_theme {
+        Some(ThemeOverride::Light) => WindowTheme::Light,
+        Some(ThemeOverride::Dark) => WindowTheme::Dark,
+        None => WindowTheme::System,
     }
 }
 
@@ -125,11 +147,11 @@ pub struct SettingsApp {
 }
 
 impl Component for SettingsApp {
-    type Input = ();
+    type Input = SettingsInit;
     type Message = Msg;
 
-    fn create(_input: &(), _context: &ComponentContext<Self>) -> Self {
-        SettingsApp { page: Page::General, model: SettingsModel::load() }
+    fn create(input: &SettingsInit, _context: &ComponentContext<Self>) -> Self {
+        SettingsApp { page: input.page, model: SettingsModel::load() }
     }
 
     fn update(&mut self, msg: Msg, context: &ComponentContext<Self>) {
@@ -277,12 +299,12 @@ impl Component for SettingsApp {
         }
     }
 
-    fn view(&self, _input: &(), cx: &mut ViewContext<Self>) -> View {
+    fn view(&self, input: &SettingsInit, cx: &mut ViewContext<Self>) -> View {
         cx.window_title(SETTINGS_WINDOW_TITLE);
         cx.window_visuals(
             WindowVisuals::new()
                 .backdrop(WindowBackdrop::Mica)
-                .theme(WindowTheme::System)
+                .theme(window_theme_of(input.theme))
                 .client_size(920.0, 660.0)
                 .constraints(WindowConstraints {
                     min_width: Some(680.0),
@@ -1121,27 +1143,52 @@ impl SettingsApp {
             })
             .collect();
 
-        let preset_cards: Vec<KeyedView> = Arrangement::ALL
-            .into_iter()
-            .map(|arr| {
-                let remembered = self.model.duo.remembered == Some(arr);
-                let title =
-                    if remembered { format!("{} (Last kept)", arr.title()) } else { arr.title().to_string() };
-                KeyedView::new(
-                    format!("{arr:?}"),
-                    setting_row(
-                        &title,
-                        arr.subtitle(),
-                        Button::new()
-                            .is_enabled(self.model.duo.available)
-                            .on_click(cx.message(Msg::ApplyDuo(arr)))
-                            .content("Apply"),
-                    ),
-                )
-            })
-            .collect();
+        let duo = &self.model.duo;
+        let conn_text = if enabled {
+            flyout::duo_connection_text(&duo.connection, duo.remembered)
+        } else {
+            "Displays presets are turned off.".into()
+        };
+        let mut duo_card_items: Vec<KeyedView> = vec![
+            KeyedView::new(
+                "duo-head",
+                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(8.0).children((
+                    StackPanel::new()
+                        .grid_column(0)
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .children((
+                            SymbolIcon::new().symbol(Symbol::Video),
+                            TextBlock::new()
+                                .text("Zenbook Duo")
+                                .font_weight(FontWeight::SEMI_BOLD)
+                                .vertical_alignment(VerticalAlignment::Center),
+                        )),
+                    Border::new()
+                        .grid_column(1)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .content(duo_badge_view(flyout::duo_badge(&duo.connection))),
+                )),
+            ),
+            KeyedView::new(
+                "duo-text",
+                TextBlock::new().text(conn_text).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+            ),
+        ];
+        if let (Some(u), Some(l)) = (&duo.upper, &duo.lower) {
+            duo_card_items.push(KeyedView::new(
+                "duo-pair",
+                TextBlock::new()
+                    .text(format!("Upper: {u} · Lower: {l}"))
+                    .font_size(12.0)
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
 
-        let mut items: Vec<KeyedView> = vec![
+        let tiles = duo_tiles_grid(duo, enabled, |arr| cx.message(Msg::ApplyDuo(arr)));
+
+        let items: Vec<KeyedView> = vec![
             KeyedView::new(
                 "hdr",
                 page_header("Displays", "Zenbook Duo presets with 15-second automatic revert protection."),
@@ -1157,7 +1204,7 @@ impl SettingsApp {
                         .on_toggled(cx.callback(Msg::ToggleDisplays)),
                 ),
             ),
-            KeyedView::new("screens_hdr", section_heading("Detected screens")),
+            KeyedView::new("screens_hdr", section_heading_icon("Detected screens", Symbol::Video)),
             KeyedView::new(
                 "screens_card",
                 card(
@@ -1166,38 +1213,17 @@ impl SettingsApp {
                         StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
                             Button::new().on_click(cx.message(Msg::Refresh)).content("Refresh displays"),
                             Button::new()
-                                .is_enabled(self.model.duo.available)
+                                .is_enabled(duo.upper.is_some() && duo.lower.is_some())
                                 .on_click(cx.message(Msg::SwapDuo))
                                 .content("Swap upper / lower"),
                         )),
                     )),
                 ),
             ),
-            KeyedView::new("presets_hdr", section_heading("Duo presets")),
+            KeyedView::new("presets_hdr", section_heading_icon("Zenbook Duo", Symbol::DockBottom)),
+            KeyedView::new("duo_status", card(StackPanel::new().spacing(6.0).keyed_children(duo_card_items))),
+            KeyedView::new("duo_tiles", tiles),
         ];
-
-        if let Some(reason) = &self.model.duo.reason {
-            items.push(KeyedView::new(
-                "duo_reason",
-                InfoBar::new()
-                    .title("Duo presets unavailable")
-                    .message(reason.clone())
-                    .severity(InfoBarSeverity::Informational)
-                    .is_open(true)
-                    .is_closable(false),
-            ));
-        } else if let (Some(u), Some(l)) = (&self.model.duo.upper, &self.model.duo.lower) {
-            items.push(KeyedView::new(
-                "duo_pair",
-                InfoBar::new()
-                    .title("Duo pair ready")
-                    .message(format!("Upper: {u} · Lower: {l}"))
-                    .severity(InfoBarSeverity::Success)
-                    .is_open(true)
-                    .is_closable(false),
-            ));
-        }
-        items.extend(preset_cards);
 
         StackPanel::new().spacing(8.0).keyed_children(items)
     }
@@ -1547,6 +1573,114 @@ fn undo_view(message: &str, cx: &mut ViewContext<SettingsApp>) -> View {
             .on_click(cx.message(Msg::UndoGrid))
             .content("Undo"),
     ))
+}
+
+/// Connection status pill shared between Settings → Displays and the flyout Displays tab (#40).
+pub(crate) fn duo_badge_view(kind: DuoBadgeKind) -> View {
+    let (bg, stroke, fg) = match kind {
+        DuoBadgeKind::Connected => (
+            Brush::Solid(Color { a: 36, r: 16, g: 124, b: 16 }),
+            Brush::Solid(Color { a: 140, r: 16, g: 124, b: 16 }),
+            Brush::Theme(ThemeBrush::PrimaryText),
+        ),
+        DuoBadgeKind::OneScreen | DuoBadgeKind::Unsure => (
+            Brush::Solid(Color { a: 36, r: 216, g: 122, b: 0 }),
+            Brush::Solid(Color { a: 150, r: 216, g: 122, b: 0 }),
+            Brush::Theme(ThemeBrush::PrimaryText),
+        ),
+        DuoBadgeKind::NotConnected => (
+            Brush::Theme(ThemeBrush::SolidBackground),
+            Brush::Theme(ThemeBrush::CardStroke),
+            Brush::Theme(ThemeBrush::PrimaryText),
+        ),
+    };
+    Border::new()
+        .background(bg)
+        .border_brush(stroke)
+        .border_thickness(Thickness::uniform(1.0))
+        .corner_radius(CornerRadius::uniform(10.0))
+        .padding(Thickness::new(8.0, 2.0, 8.0, 2.0))
+        .content(
+            TextBlock::new()
+                .text(kind.label())
+                .font_size(11.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .foreground(fg),
+        )
+}
+
+/// 2×2 grid of Zenbook Duo arrangement tiles shared by Settings → Displays and the flyout (#39).
+pub(crate) fn duo_tiles_grid(
+    duo: &DuoSummary,
+    module_enabled: bool,
+    mut on_apply: impl FnMut(Arrangement) -> Callback<()>,
+) -> View {
+    let mut cells: Vec<KeyedView> = Vec::with_capacity(4);
+    for (idx, arr) in Arrangement::ALL.into_iter().enumerate() {
+        let state = flyout::arrangement_tile_state(&duo.connection, arr);
+        let enabled = module_enabled && state.enabled;
+        let remembered = duo.remembered == Some(arr);
+        let subtitle = state.disabled_reason.unwrap_or_else(|| arr.subtitle());
+
+        let mut stack_items: Vec<KeyedView> = Vec::new();
+        if let Some(png_bytes) = duo.diagram(arr) {
+            stack_items.push(KeyedView::new(
+                "diagram",
+                Image::new()
+                    .source_data(EncodedImage::new(png_bytes.clone()))
+                    .width(80.0)
+                    .height(44.0)
+                    .stretch(Stretch::Uniform)
+                    .horizontal_alignment(HorizontalAlignment::Center),
+            ));
+        }
+        stack_items.push(KeyedView::new(
+            "title",
+            TextBlock::new()
+                .text(arr.title())
+                .font_size(13.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .horizontal_alignment(HorizontalAlignment::Center),
+        ));
+        stack_items.push(KeyedView::new(
+            "sub",
+            TextBlock::new()
+                .text(subtitle)
+                .font_size(11.0)
+                .max_lines(2)
+                .text_wrapping(TextWrapping::Wrap)
+                .horizontal_alignment(HorizontalAlignment::Center),
+        ));
+
+        let mut btn = Button::new()
+            .automation_name(format!("{}: {subtitle}", arr.title()))
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .vertical_alignment(VerticalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .min_height(112.0)
+            .is_enabled(enabled)
+            .on_click(on_apply(arr));
+        if !enabled {
+            btn = btn.opacity(0.5);
+        }
+
+        let border_brush = if remembered { ThemeBrush::Accent } else { ThemeBrush::CardStroke };
+        let border_thick = if remembered { 2.0 } else { 1.0 };
+        let tile = Border::new()
+            .grid_row((idx / 2) as i32)
+            .grid_column((idx % 2) as i32)
+            .border_brush(border_brush)
+            .border_thickness(Thickness::uniform(border_thick))
+            .corner_radius(CornerRadius::uniform(8.0))
+            .content(btn.content(StackPanel::new().spacing(4.0).padding_or_margin_zero(stack_items)));
+        cells.push(KeyedView::new(format!("tile-{arr:?}"), tile));
+    }
+    Grid::new()
+        .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
+        .rows([GridLength::Auto, GridLength::Auto])
+        .column_spacing(8.0)
+        .row_spacing(8.0)
+        .keyed_children(cells)
 }
 
 fn page_header(title: &str, subtitle: &str) -> View {

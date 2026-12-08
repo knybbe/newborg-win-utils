@@ -1,11 +1,13 @@
 //! System tray icon via `Shell_NotifyIconW` (NOTIFYICON_VERSION_4, `TaskbarCreated` recovery).
 
 use crate::gdi::HiconGuard;
-use crate::util::{wide, Hwnd};
-use windows::core::PCWSTR;
+use crate::util::{rect_from, wide, Hwnd};
+use newborg_core::geometry::PixelRect;
+use windows::core::{GUID, PCWSTR};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER, NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::RegisterWindowMessageW;
 
@@ -97,6 +99,23 @@ impl TrayIcon {
             // SAFETY: modifying our existing tray icon.
             let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
         }
+    }
+
+    /// Physical-pixel bounding rectangle of the tray icon in the notification area, if visible.
+    pub fn rect(&self) -> Option<PixelRect> {
+        if !self.added {
+            return None;
+        }
+        let id = NOTIFYICONIDENTIFIER {
+            cbSize: std::mem::size_of::<NOTIFYICONIDENTIFIER>() as u32,
+            hWnd: self.owner.raw(),
+            uID: TRAY_ICON_ID,
+            guidItem: GUID::zeroed(),
+        };
+        // SAFETY: `id` has cbSize set and refers to our tray icon.
+        let r: RECT = unsafe { Shell_NotifyIconGetRect(&id) }.ok()?;
+        let pr = rect_from(&r);
+        pr.is_positive().then_some(pr)
     }
 }
 

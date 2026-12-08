@@ -15,6 +15,7 @@ pub mod editing;
 pub mod editor_session;
 pub mod features;
 pub mod feedback;
+pub mod flyout;
 pub mod geometry;
 pub mod gridtransfer;
 pub mod health;

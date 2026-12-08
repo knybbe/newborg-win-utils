@@ -3,8 +3,12 @@
 
 use crate::geometry::PixelRect;
 
-/// No usable target window (Mac `ScreenshotModule.current()`).
+/// No usable target window for resizing (Mac `ScreenshotModule.current()`).
 pub const NO_TARGET: &str = "Click the window you want to resize first.";
+/// No usable target window for capturing (Mac `CaptureError.noWindow`).
+pub const NO_CAPTURE_TARGET: &str = "Click the window you want to capture first.";
+/// Generic window capture failure (Mac `CaptureError.failed`).
+pub const CAPTURE_FAILED: &str = "The window couldn’t be captured.";
 /// Snap toast when the window refused to move at all (or is elevated above us, UIPI).
 pub const SNAP_CANNOT_MOVE: &str = "This window can’t be moved";
 /// Custom size refused: either field is not a whole number of at least [`MIN_CUSTOM_SIZE`].

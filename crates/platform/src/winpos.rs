@@ -1,19 +1,32 @@
 //! Top-level window queries and placement with DWM invisible-border compensation.
 
 use crate::guard::ffi_guard;
+use crate::png;
 use crate::process;
 use crate::util::{from_wide, rect_from, Hwnd};
 use newborg_core::geometry::PixelRect;
 use newborg_core::placement::FrameInsets;
-use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use std::ffi::c_void;
+use windows::core::{BOOL, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed, SetForegroundWindow, SetWindowPos,
-    ShowWindow, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, HWND_NOTOPMOST, HWND_TOPMOST,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE,
-    WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    DrawIconEx, EnumWindows, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow,
+    GetShellWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, WindowFromPoint, DI_NORMAL, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE,
+    HICON, HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SW_RESTORE, WM_GETICON, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 pub fn foreground_window() -> Hwnd {
@@ -25,6 +38,20 @@ pub fn foreground_window() -> Hwnd {
         }
         let root = GetAncestor(f, GA_ROOT);
         Hwnd::from_raw(if root.0.is_null() { f } else { root })
+    }
+}
+
+/// Top-level root ancestor of `h` (or `h` itself if already top-level / null).
+pub fn root_window(h: Hwnd) -> Hwnd {
+    if h.is_null() {
+        return Hwnd::NULL;
+    }
+    // SAFETY: GetAncestor tolerates stale handles.
+    let root = unsafe { GetAncestor(h.raw(), GA_ROOT) };
+    if root.0.is_null() {
+        h
+    } else {
+        Hwnd::from_raw(root)
     }
 }
 
@@ -119,14 +146,231 @@ pub fn is_maximized(h: Hwnd) -> bool {
     unsafe { IsZoomed(h.raw()).as_bool() }
 }
 
-const SHELL_CLASSES: [&str; 6] = [
+const SHELL_CLASSES: [&str; 8] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
     "Windows.UI.Core.CoreWindow",
     "XamlExplorerHostIslandWindow",
+    "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
 ];
+
+/// Executable file name (e.g. `"notepad.exe"`) of the process owning `h`.
+pub fn process_exe_name(h: Hwnd) -> Option<String> {
+    let mut pid = 0u32;
+    // SAFETY: valid out-pointer; stale handles leave pid = 0.
+    unsafe { GetWindowThreadProcessId(h.raw(), Some(&mut pid)) };
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: limited query right; handle is closed immediately below.
+    let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 512];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` is writable with capacity `len` u16 elements.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(proc_handle, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len)
+    }
+    .is_ok();
+    // SAFETY: closing the handle opened above.
+    let _ = unsafe { CloseHandle(proc_handle) };
+    if !ok || len == 0 {
+        return None;
+    }
+    let full = from_wide(&buf[..(len as usize).min(buf.len())]);
+    std::path::Path::new(&full).file_name().and_then(|n| n.to_str()).map(|s| s.to_string())
+}
+
+/// Friendly app name for the flyout target window card (process stem, with fallback to class).
+pub fn app_display_name(h: Hwnd) -> String {
+    if let Some(exe) = process_exe_name(h) {
+        let stem = std::path::Path::new(&exe).file_stem().and_then(|s| s.to_str()).unwrap_or(&exe);
+        if !stem.is_empty() {
+            // Capitalise all-lowercase stems like "notepad" -> "Notepad", preserving mixed case like "Code".
+            if stem.chars().all(|c| !c.is_uppercase()) {
+                let mut chars = stem.chars();
+                if let Some(first) = chars.next() {
+                    let mut pretty = first.to_uppercase().to_string();
+                    pretty.push_str(chars.as_str());
+                    return pretty;
+                }
+            }
+            return stem.to_string();
+        }
+    }
+    let cls = class_name(h);
+    if cls.is_empty() {
+        "Application".into()
+    } else {
+        cls
+    }
+}
+
+/// True when `h` belongs to `newborg-win-utils.exe` or `newborg-settings.exe`.
+pub fn is_newborg_window(h: Hwnd) -> bool {
+    if h.is_null() {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: valid out-pointer.
+    unsafe { GetWindowThreadProcessId(h.raw(), Some(&mut pid)) };
+    // SAFETY: no preconditions.
+    if pid != 0 && pid == unsafe { GetCurrentProcessId() } {
+        return true;
+    }
+    process_exe_name(h).is_some_and(|exe| {
+        exe.eq_ignore_ascii_case("newborg-win-utils.exe") || exe.eq_ignore_ascii_case("newborg-settings.exe")
+    })
+}
+
+/// True when `h` is a normal non-Newborg, non-shell visible top-level window that the tray should
+/// remember as the target for flyout actions (resize / window screenshot).
+pub fn is_trackable_target(h: Hwnd) -> bool {
+    if h.is_null() || !crate::window::is_window(h) {
+        return false;
+    }
+    // SAFETY: no preconditions.
+    if h.raw() == unsafe { GetShellWindow() } {
+        return false;
+    }
+    if !is_visible(h) || is_minimized(h) || is_cloaked(h) {
+        return false;
+    }
+    let (st, ex) = (style(h), ex_style(h));
+    if st & WS_CHILD.0 != 0 {
+        return false;
+    }
+    if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+        return false;
+    }
+    if ex & WS_EX_NOACTIVATE.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0 {
+        return false;
+    }
+    let class = class_name(h);
+    if SHELL_CLASSES.iter().any(|c| class == *c) {
+        return false;
+    }
+    if is_newborg_window(h) {
+        return false;
+    }
+    visible_frame(h).is_some_and(|r| r.is_positive())
+}
+
+/// Extracts `h`'s window icon as a square RGBA PNG (`size × size`), if cheaply available.
+pub fn extract_window_icon_png(h: Hwnd, size: u32) -> Option<Vec<u8>> {
+    if h.is_null() || size == 0 || size > 128 {
+        return None;
+    }
+    let mut icon = HICON::default();
+    for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {
+        let mut res: usize = 0;
+        // SAFETY: synchronous timeout-bounded WM_GETICON query; stale handles fail gracefully.
+        let ok = unsafe {
+            SendMessageTimeoutW(
+                h.raw(),
+                WM_GETICON,
+                WPARAM(kind as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                80,
+                Some(&mut res),
+            )
+        };
+        if ok.0 != 0 && res != 0 {
+            icon = HICON(res as *mut c_void);
+            break;
+        }
+    }
+    if icon.0.is_null() {
+        for idx in [GCLP_HICON, GCLP_HICONSM] {
+            // SAFETY: reading class icon handle of a window is permitted.
+            let raw = unsafe { GetClassLongPtrW(h.raw(), idx) };
+            if raw != 0 {
+                icon = HICON(raw as *mut c_void);
+                break;
+            }
+        }
+    }
+    if icon.0.is_null() {
+        return None;
+    }
+
+    let sz = size as i32;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: sz,
+            biHeight: -sz, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    // SAFETY: creating a temporary memory DC and top-down 32-bpp DIB; cleaned up before returning.
+    let dc = unsafe { CreateCompatibleDC(None) };
+    if dc.is_invalid() {
+        return None;
+    }
+    // SAFETY: `bmi` is a valid BITMAPINFO; `bits` receives the DIB pixel pointer.
+    let bmp = unsafe { CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) };
+    let Ok(bmp) = bmp else {
+        // SAFETY: cleaning up DC on failure.
+        let _ = unsafe { DeleteDC(dc) };
+        return None;
+    };
+    if bits.is_null() {
+        // SAFETY: cleaning up GDI objects.
+        unsafe {
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+        }
+        return None;
+    }
+    let byte_len = (size as usize) * (size as usize) * 4;
+    // SAFETY: `bits` points to `byte_len` writable bytes of the DIB.
+    unsafe {
+        std::ptr::write_bytes(bits as *mut u8, 0, byte_len);
+    }
+    // SAFETY: selecting our DIB into our memory DC, drawing the icon, and restoring.
+    let old = unsafe { SelectObject(dc, bmp.into()) };
+    // SAFETY: `dc` has the DIB selected; `icon` is a non-null HICON from the target window.
+    let drawn = unsafe { DrawIconEx(dc, 0, 0, icon, sz, sz, 0, None, DI_NORMAL) }.is_ok();
+    let mut bgra = Vec::new();
+    if drawn {
+        // SAFETY: reading `byte_len` bytes from the live DIB before releasing it.
+        let slice = unsafe { std::slice::from_raw_parts(bits as *const u8, byte_len) };
+        bgra.extend_from_slice(slice);
+    }
+    // SAFETY: restoring previous object and freeing DIB + memory DC.
+    unsafe {
+        let _ = SelectObject(dc, old);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+    }
+    if !drawn || bgra.is_empty() {
+        return None;
+    }
+    // Legacy non-alpha icons draw RGB with alpha = 0; fix up or bail if completely empty.
+    let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+    if !has_alpha {
+        let mut any_rgb = false;
+        for px in bgra.chunks_exact_mut(4) {
+            if px[0] != 0 || px[1] != 0 || px[2] != 0 {
+                px[3] = 255;
+                any_rgb = true;
+            }
+        }
+        if !any_rgb {
+            return None;
+        }
+    }
+    png::encode_bgra(size, size, &bgra).ok()
+}
 
 /// Why a window must not be snapped/moved, or `None` when it may be.
 pub fn unsnappable_reason(h: Hwnd) -> Option<&'static str> {

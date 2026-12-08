@@ -2,6 +2,7 @@
 //! ignored; missing keys take defaults).
 
 use crate::feedback::{custom_size_ok, DEFAULT_CUSTOM_SIZE};
+use crate::flyout::FlyoutTab;
 use crate::hotkeys::{HotkeyAction, HotkeyCombo, WindowMenuShortcut};
 use crate::screenshot::DimensionPreservation;
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,8 @@ pub struct AppSettings {
     /// Hotkey enable toggles (v0.1 combos are fixed; see `hotkeys`).
     pub hotkeys: BTreeMap<HotkeyAction, bool>,
     pub settings_window: Option<WindowPlacement>,
+    /// Last active tab in the tray flyout (Mac `@AppStorage("popoverTab")`).
+    pub flyout_tab: FlyoutTab,
 }
 
 impl Default for AppSettings {
@@ -175,6 +178,7 @@ impl Default for AppSettings {
             feedback: FeedbackSettings::default(),
             hotkeys: HotkeyAction::ALL.iter().map(|a| (*a, true)).collect(),
             settings_window: None,
+            flyout_tab: FlyoutTab::default(),
         }
     }
 }
@@ -287,5 +291,16 @@ mod tests {
         s.screenshot.enabled = false;
         assert!(!s.hotkey_enabled(HotkeyAction::WindowCapture));
         assert!(s.hotkey_enabled(HotkeyAction::LayoutEditor));
+    }
+
+    #[test]
+    fn flyout_tab_persists_in_settings_json() {
+        assert_eq!(AppSettings::default().flyout_tab, FlyoutTab::Screenshot);
+        let s: AppSettings = serde_json::from_str(r#"{"flyoutTab":"snap"}"#).unwrap();
+        assert_eq!(s.flyout_tab, FlyoutTab::Snap);
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""flyoutTab":"snap""#));
+        let d: AppSettings = serde_json::from_str(r#"{"flyoutTab":"displays"}"#).unwrap();
+        assert_eq!(d.flyout_tab, FlyoutTab::Displays);
     }
 }
