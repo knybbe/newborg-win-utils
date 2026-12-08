@@ -9,7 +9,7 @@ use newborg_core::flyout::{FlyoutStateFile, FlyoutTab, FLYOUT_STATE_FILE, LEGACY
 use newborg_core::geometry::PixelPoint;
 use newborg_core::gridtransfer::DisplayCatalog;
 use newborg_core::health::{HookHealth, RecoveryPolicy};
-use newborg_core::hotkeys::HotkeyStatusFile;
+use newborg_core::hotkeys::{HotkeyAction, HotkeyStatus, HotkeyStatusFile};
 use newborg_core::layout::LayoutDocument;
 use newborg_core::library::LayoutLibrary;
 use newborg_core::placement::PlacementJob;
@@ -206,6 +206,19 @@ impl AppState {
     pub fn register_hotkeys(&mut self) {
         if let Some(hk) = self.hotkeys.as_mut() {
             hk.sync(&self.settings.value);
+        }
+    }
+
+    /// Live registration status for `action` (read from `HotkeySet`, or derived from settings if
+    /// hotkeys have not been registered yet).
+    pub fn hotkey_status(&self, action: HotkeyAction) -> HotkeyStatus {
+        if let Some(status) = self.hotkeys.as_ref().and_then(|hk| hk.status_of(action)) {
+            return status;
+        }
+        if self.settings.value.hotkey_enabled(action) {
+            HotkeyStatus::Registered
+        } else {
+            HotkeyStatus::Disabled
         }
     }
 

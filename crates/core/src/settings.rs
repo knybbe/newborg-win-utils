@@ -159,8 +159,11 @@ pub struct AppSettings {
     pub displays: DisplaysSettings,
     pub keyboard: KeyboardSettings,
     pub feedback: FeedbackSettings,
-    /// Hotkey enable toggles (v0.1 combos are fixed; see `hotkeys`).
+    /// Hotkey enable toggles.
     pub hotkeys: BTreeMap<HotkeyAction, bool>,
+    /// User-chosen hotkey combinations (absent = default; WindowMenu stays synced with `window_menu.shortcut`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hotkey_combos: BTreeMap<HotkeyAction, HotkeyCombo>,
     pub settings_window: Option<WindowPlacement>,
     /// Last active tab in the tray flyout (Mac `@AppStorage("popoverTab")`).
     pub flyout_tab: FlyoutTab,
@@ -177,6 +180,7 @@ impl Default for AppSettings {
             keyboard: KeyboardSettings::default(),
             feedback: FeedbackSettings::default(),
             hotkeys: HotkeyAction::ALL.iter().map(|a| (*a, true)).collect(),
+            hotkey_combos: BTreeMap::new(),
             settings_window: None,
             flyout_tab: FlyoutTab::default(),
         }
@@ -193,11 +197,33 @@ impl AppSettings {
         module_on && self.hotkeys.get(&a).copied().unwrap_or(true)
     }
 
-    /// The key combination registered for `action` (the Window Menu one is user-chosen).
+    /// The key combination registered for `action`.
     pub fn hotkey_combo(&self, action: HotkeyAction) -> HotkeyCombo {
+        if let Some(&combo) = self.hotkey_combos.get(&action) {
+            if !combo.is_altgr() && action.choices().contains(&combo) {
+                return combo;
+            }
+        }
         match action {
             HotkeyAction::WindowMenu => self.window_menu.shortcut.combo(),
             other => other.combo(),
+        }
+    }
+
+    /// Sets the user-chosen shortcut for `action` (ignored unless it is one of `action.choices()`).
+    pub fn set_hotkey_combo(&mut self, action: HotkeyAction, combo: HotkeyCombo) {
+        if combo.is_altgr() || !action.choices().contains(&combo) {
+            return;
+        }
+        if action == HotkeyAction::WindowMenu {
+            if let Some(sc) = WindowMenuShortcut::from_combo(combo) {
+                self.window_menu.shortcut = sc;
+            }
+            self.hotkey_combos.remove(&action);
+        } else if combo == action.combo() {
+            self.hotkey_combos.remove(&action);
+        } else {
+            self.hotkey_combos.insert(action, combo);
         }
     }
 
@@ -205,6 +231,12 @@ impl AppSettings {
     pub fn sanitized(mut self) -> Self {
         self.schema_version = 1;
         self.snap.band = self.snap.clamped_band();
+        self.hotkey_combos.retain(|action, combo| !combo.is_altgr() && action.choices().contains(combo));
+        if let Some(wm) = self.hotkey_combos.remove(&HotkeyAction::WindowMenu) {
+            if let Some(sc) = WindowMenuShortcut::from_combo(wm) {
+                self.window_menu.shortcut = sc;
+            }
+        }
         if let Some(id) = &self.screenshot.region_aspect {
             if crate::screenshot::AspectRatio::by_id(id).is_none() {
                 self.screenshot.region_aspect = None;
@@ -302,5 +334,36 @@ mod tests {
         assert!(json.contains(r#""flyoutTab":"snap""#));
         let d: AppSettings = serde_json::from_str(r#"{"flyoutTab":"displays"}"#).unwrap();
         assert_eq!(d.flyout_tab, FlyoutTab::Displays);
+    }
+
+    #[test]
+    fn hotkey_combos_round_trip_and_sanitize() {
+        let mut s = AppSettings::default();
+        let alt_w = HotkeyAction::WindowCapture.choices()[1];
+        let alt_r = HotkeyAction::RegionCapture.choices()[2];
+        let alt_e = HotkeyAction::LayoutEditor.choices()[1];
+        let alt_m = HotkeyAction::WindowMenu.choices()[1];
+        s.set_hotkey_combo(HotkeyAction::WindowCapture, alt_w);
+        s.set_hotkey_combo(HotkeyAction::RegionCapture, alt_r);
+        s.set_hotkey_combo(HotkeyAction::LayoutEditor, alt_e);
+        s.set_hotkey_combo(HotkeyAction::WindowMenu, alt_m);
+        assert_eq!(s.hotkey_combo(HotkeyAction::WindowCapture), alt_w);
+        assert_eq!(s.hotkey_combo(HotkeyAction::RegionCapture), alt_r);
+        assert_eq!(s.hotkey_combo(HotkeyAction::LayoutEditor), alt_e);
+        assert_eq!(s.hotkey_combo(HotkeyAction::WindowMenu), alt_m);
+        assert_eq!(s.window_menu.shortcut, WindowMenuShortcut::CtrlAltShiftSpace);
+
+        let json = serde_json::to_string(&s).unwrap();
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
+
+        // AltGr and unknown combos are dropped by sanitize.
+        let mut dirty = back;
+        dirty.hotkey_combos.insert(
+            HotkeyAction::WindowCapture,
+            HotkeyCombo { ctrl: true, alt: true, shift: false, win: false, key: 'W' },
+        );
+        let clean = dirty.sanitized();
+        assert_eq!(clean.hotkey_combo(HotkeyAction::WindowCapture), HotkeyAction::WindowCapture.combo());
     }
 }

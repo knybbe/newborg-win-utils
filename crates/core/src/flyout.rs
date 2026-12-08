@@ -11,9 +11,13 @@ use serde::{Deserialize, Serialize};
 /// Logical width of the flyout in DIPs (matches Mac popover 380 pt).
 pub const FLYOUT_WIDTH_DIP: f64 = 380.0;
 /// Preferred logical height of the flyout in DIPs (clamped to screen work area).
-pub const FLYOUT_PREFERRED_HEIGHT_DIP: f64 = 580.0;
+pub const FLYOUT_PREFERRED_HEIGHT_DIP: f64 = 640.0;
 /// Minimum logical height of the flyout in DIPs.
 pub const FLYOUT_MIN_HEIGHT_DIP: f64 = 320.0;
+/// Preferred logical client size of the Settings window in DIPs.
+pub const SETTINGS_PREFERRED_SIZE_DIP: (f64, f64) = (920.0, 660.0);
+/// Minimum logical client size of the Settings window in DIPs.
+pub const SETTINGS_MIN_SIZE_DIP: (f64, f64) = (680.0, 500.0);
 /// Margin from the taskbar / screen edge in logical DIPs.
 pub const FLYOUT_MARGIN_DIP: i32 = 12;
 
@@ -174,6 +178,39 @@ pub fn flyout_height_dip(work_height_px: i32, scale_percent: u32) -> f64 {
 pub fn flyout_size_px(work_height_px: i32, scale_percent: u32) -> (i32, i32) {
     let h_dip = flyout_height_dip(work_height_px, scale_percent);
     (scale_px(FLYOUT_WIDTH_DIP.round() as i32, scale_percent), scale_px(h_dip.round() as i32, scale_percent))
+}
+
+/// Clamps a window's outer physical-pixel rectangle so it fits completely inside `work` (preventing
+/// cascaded windows from extending below the taskbar or off-screen at high DPI scales).
+pub fn clamp_window_to_work_area(rect: PixelRect, work: PixelRect) -> PixelRect {
+    let w = rect.width.min(work.width).max(1);
+    let h = rect.height.min(work.height).max(1);
+    let max_x = work.max_x() - w;
+    let max_y = work.max_y() - h;
+    let x = if work.x <= max_x { rect.x.clamp(work.x, max_x) } else { work.x };
+    let y = if work.y <= max_y { rect.y.clamp(work.y, max_y) } else { work.y };
+    PixelRect::new(x, y, w, h)
+}
+
+/// Computes the initial Settings window client size in DIPs that fits inside `work_px` at
+/// `scale_percent` (leaving room for titlebar/frame chrome so the window never overflows at 200%).
+pub fn settings_initial_client_dip(work_px: PixelRect, scale_percent: u32) -> (f64, f64) {
+    let scale = f64::from(scale_percent.max(100)) / 100.0;
+    let max_w = (f64::from(work_px.width.max(1)) / scale - 24.0).max(320.0);
+    let max_h = (f64::from(work_px.height.max(1)) / scale - 48.0).max(320.0);
+    let w = SETTINGS_PREFERRED_SIZE_DIP.0.min(max_w);
+    let h = SETTINGS_PREFERRED_SIZE_DIP.1.min(max_h);
+    (w, h)
+}
+
+/// Label shown in Settings › General › Theme, reflecting any `--theme` dev override.
+pub fn theme_row_label(system_light: bool, override_theme: Option<ThemeOverride>) -> &'static str {
+    match override_theme {
+        Some(ThemeOverride::Light) => "Light (override)",
+        Some(ThemeOverride::Dark) => "Dark (override)",
+        None if system_light => "Light (follows Windows)",
+        None => "Dark (follows Windows)",
+    }
 }
 
 /// Picks which monitor should anchor the flyout: the one containing `icon_rect` (if valid),
@@ -769,5 +806,45 @@ mod tests {
         let json = String::from_utf8(serde_json::to_vec(&parsed).unwrap()).unwrap();
         assert_eq!(json, r#"{"seq":9,"lastMessage":null}"#);
         assert!(!json.contains("secret") && !json.contains("Notepad") && !json.contains("hwnd"));
+    }
+
+    #[test]
+    fn settings_window_clamps_to_work_area_and_scale() {
+        // Exact QA repro at 200% on 2560x1600 (work height 1528): cascaded bottom 1625 > 1528.
+        let work = PixelRect::new(0, 0, 2560, 1528);
+        let cascaded = PixelRect::new(256, 245, 1844, 1380);
+        let clamped = clamp_window_to_work_area(cascaded, work);
+        assert_eq!(clamped, PixelRect::new(256, 148, 1844, 1380));
+        assert!(work.contains_rect(&clamped));
+
+        // Oversized window shrinks to fit work area.
+        let small_work = PixelRect::new(0, 0, 1920, 1032);
+        let huge = PixelRect::new(200, 200, 2000, 1400);
+        let clamped_huge = clamp_window_to_work_area(huge, small_work);
+        assert_eq!(clamped_huge, PixelRect::new(0, 0, 1920, 1032));
+
+        // Negative-coordinate secondary monitor.
+        let left_work = PixelRect::new(-1920, 0, 1920, 1032);
+        let off = PixelRect::new(-2000, 500, 1200, 800);
+        let clamped_left = clamp_window_to_work_area(off, left_work);
+        assert_eq!(clamped_left, PixelRect::new(-1920, 232, 1200, 800));
+
+        // Initial client DIP sizing shrinks cleanly on 1080p @ 200% (960x516 DIP work area).
+        let (w, h) = settings_initial_client_dip(PixelRect::new(0, 0, 1920, 1032), 200);
+        assert!(w <= 960.0 - 24.0 + 0.1);
+        assert!(h <= 516.0 - 48.0 + 0.1);
+        // Plenty of space at 150% on 2560x1600 -> preferred size.
+        assert_eq!(
+            settings_initial_client_dip(PixelRect::new(0, 0, 2560, 1528), 150),
+            SETTINGS_PREFERRED_SIZE_DIP
+        );
+    }
+
+    #[test]
+    fn theme_row_label_reflects_override() {
+        assert_eq!(theme_row_label(true, None), "Light (follows Windows)");
+        assert_eq!(theme_row_label(false, None), "Dark (follows Windows)");
+        assert_eq!(theme_row_label(true, Some(ThemeOverride::Dark)), "Dark (override)");
+        assert_eq!(theme_row_label(false, Some(ThemeOverride::Light)), "Light (override)");
     }
 }

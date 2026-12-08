@@ -113,6 +113,11 @@ impl GridTransferError {
             Self::DoesNotFit(_) => "doesNotFit",
         }
     }
+
+    /// True when the grid came from a newer schema version and the user needs a newer Newborg build.
+    pub fn needs_update(&self) -> bool {
+        matches!(self, Self::NewerVersion(_))
+    }
 }
 
 /// The spec's refusal sentence for a pixel-size mismatch.
@@ -126,15 +131,15 @@ pub fn pixel_mismatch_message(grid: (i32, i32), target_name: &str, target: (i32,
 impl fmt::Display for GridTransferError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => write!(f, "The clipboard is empty. Use “Copy grid” in Newborg first."),
+            Self::Empty => write!(f, "The clipboard is empty. Use “Copy Grid” in Newborg first."),
             Self::TooLarge => write!(f, "The clipboard holds too much text to be a Newborg snap grid."),
             Self::NotAGrid => write!(
                 f,
-                "The clipboard doesn’t contain a Newborg snap grid. Use “Copy grid” in Newborg first."
+                "The clipboard doesn’t contain a Newborg snap grid. Use “Copy Grid” in Newborg first."
             ),
             Self::NewerVersion(v) => write!(
                 f,
-                "This grid was made by a newer version of Newborg (format version {v}). Update Newborg Win Utils to paste it."
+                "This grid came from a newer version of Newborg (format version {v}). Update Newborg Win Utils to paste it."
             ),
             Self::Malformed(m) => write!(f, "The snap grid on the clipboard is damaged ({m})."),
             Self::InvalidZones(e) => write!(f, "The snap grid on the clipboard has invalid zones: {e}"),
@@ -729,7 +734,12 @@ mod tests {
     #[test]
     fn friendly_messages() {
         assert!(GridTransferError::Empty.to_string().contains("clipboard is empty"));
+        assert!(GridTransferError::Empty.to_string().contains("Copy Grid"));
         assert!(GridTransferError::NotAGrid.to_string().contains("doesn’t contain a Newborg snap grid"));
+        assert!(GridTransferError::NotAGrid.to_string().contains("Copy Grid"));
+        assert!(GridTransferError::NewerVersion(2).needs_update());
+        assert!(!GridTransferError::NotAGrid.needs_update());
+        assert!(GridTransferError::NewerVersion(2).to_string().contains("newer version of Newborg"));
     }
 
     #[test]

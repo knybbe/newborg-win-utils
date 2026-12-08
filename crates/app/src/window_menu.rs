@@ -7,13 +7,30 @@ use newborg_core::display::monitor_for_rect;
 use newborg_core::geometry::PixelPoint;
 use newborg_core::placement::{center_in, move_to_work_area};
 use newborg_core::window_menu::{WindowCommand, WindowMenu};
-use newborg_platform::{dialogs, menu, winpos};
+use newborg_platform::{dialogs, menu, winpos, Hwnd};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Captures the current foreground window before showing the popup menu, displays the native
-/// menu anchored near its caption bar, and executes the chosen command.
+/// Resolves the active target window (live foreground, falling back to the last tracked
+/// non-Newborg window — the same tracker the flyout uses) and opens the Window Menu for it.
 pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
+    let target = {
+        let st = app.borrow();
+        if !st.settings.value.window_menu.enabled {
+            return;
+        }
+        st.active_target_window(false)
+    };
+    let Some(target) = target else {
+        log::info!("window menu skipped: no active target window");
+        return;
+    };
+    show_for_target(app, target);
+}
+
+/// Displays the native Window Menu anchored near `target`'s caption bar and executes the chosen
+/// command.
+pub fn show_for_target(app: &Rc<RefCell<AppState>>, target: Hwnd) {
     // Build the menu under a short borrow, then release AppState BEFORE the modal popup loop so
     // timers (watchdog, snap session) keep running and nothing re-enters a held borrow.
     let prepared = {
@@ -21,7 +38,6 @@ pub fn show_for_foreground(app: &Rc<RefCell<AppState>>) {
         if !st.settings.value.window_menu.enabled {
             return;
         }
-        let target = winpos::foreground_window();
         if let Some(why) = winpos::unsnappable_reason(target) {
             log::info!("window menu skipped for {:?}: {why}", target);
             return;

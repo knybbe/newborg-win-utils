@@ -63,6 +63,10 @@ impl HotkeySet {
         &self.statuses
     }
 
+    pub fn status_of(&self, action: HotkeyAction) -> Option<HotkeyStatus> {
+        self.statuses.iter().find(|(a, _)| *a == action).map(|(_, s)| *s)
+    }
+
     /// Current registration snapshot in the `hotkeys-status.json` format read by Settings.
     pub fn status_file(&self) -> HotkeyStatusFile {
         HotkeyStatusFile { entries: self.entries.clone() }

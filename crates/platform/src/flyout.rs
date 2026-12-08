@@ -5,21 +5,24 @@
 use crate::guard::ffi_guard;
 use crate::messages::WM_NB_FLYOUT_CLOSED;
 use crate::process;
-use crate::util::{loword, Hwnd};
+use crate::util::{loword, rect_from, Hwnd};
 use newborg_core::geometry::PixelRect;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EnumThreadWindows, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId,
-    PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    UnhookWindowsHookEx, GWL_EXSTYLE, GWL_STYLE, HC_ACTION, HHOOK, HWND_TOPMOST, MSG, PM_REMOVE,
-    SWP_FRAMECHANGED, SWP_SHOWWINDOW, WA_INACTIVE, WH_GETMESSAGE, WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN,
-    WM_NCDESTROY, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
+    CallNextHookEx, EnumThreadWindows, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, UnhookWindowsHookEx, GWL_EXSTYLE, GWL_STYLE, HC_ACTION, HHOOK, HWND_TOPMOST, MSG,
+    PM_REMOVE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WA_INACTIVE, WH_GETMESSAGE,
+    WM_ACTIVATE, WM_CLOSE, WM_KEYDOWN, WM_NCDESTROY, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
 };
 
 const FLYOUT_SUBCLASS_ID: usize = 0x4E42_464C; // "NBFL"
@@ -97,6 +100,46 @@ pub fn close_window(hwnd: Hwnd) {
         // SAFETY: posting WM_CLOSE to a window handle fails gracefully if already gone.
         let _ = unsafe { PostMessageW(Some(hwnd.raw()), WM_CLOSE, WPARAM(0), LPARAM(0)) };
     }
+}
+
+/// Clamps `hwnd`'s outer rectangle to its monitor's work area (taskbar excluded) so cascaded
+/// windows never extend below the taskbar or off-screen at high DPI scales. Returns `true` when
+/// the window was moved or resized.
+pub fn clamp_window_to_monitor_work_area(hwnd: Hwnd) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut cur = RECT::default();
+    // SAFETY: reading our own window's outer rect into a valid RECT.
+    if unsafe { GetWindowRect(hwnd.raw(), &mut cur) }.is_err() {
+        return false;
+    }
+    // SAFETY: MonitorFromWindow with MONITOR_DEFAULTTONEAREST always returns a valid HMONITOR.
+    let mon = unsafe { MonitorFromWindow(hwnd.raw(), MONITOR_DEFAULTTONEAREST) };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: valid HMONITOR and MONITORINFO with cbSize initialised.
+    if !unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+        return false;
+    }
+    let current = rect_from(&cur);
+    let work = rect_from(&mi.rcWork);
+    let clamped = newborg_core::flyout::clamp_window_to_work_area(current, work);
+    if clamped == current {
+        return false;
+    }
+    // SAFETY: repositioning our own top-level window within its monitor's work area.
+    unsafe {
+        SetWindowPos(
+            hwnd.raw(),
+            None,
+            clamped.x,
+            clamped.y,
+            clamped.width,
+            clamped.height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    }
+    .is_ok()
 }
 
 extern "system" fn flyout_getmsg_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {

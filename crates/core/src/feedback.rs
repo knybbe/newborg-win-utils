@@ -13,6 +13,8 @@ pub const CAPTURE_FAILED: &str = "The window couldn’t be captured.";
 pub const SNAP_CANNOT_MOVE: &str = "This window can’t be moved";
 /// Custom size refused: either field is not a whole number of at least [`MIN_CUSTOM_SIZE`].
 pub const CUSTOM_SIZE_INVALID: &str = "Enter a width and height of at least 50 px.";
+/// Short inline hint shown when custom size fields are below [`MIN_CUSTOM_SIZE`] or invalid.
+pub const CUSTOM_SIZE_HINT: &str = "At least 50 px";
 /// Mac `ScreenshotPanel`: the Apply button ignores sizes below 50.
 pub const MIN_CUSTOM_SIZE: i32 = 50;
 /// Largest custom size accepted (the result is clamped to the screen anyway).
@@ -62,6 +64,20 @@ pub fn parse_custom_size(width: &str, height: &str) -> Option<(i32, i32)> {
 pub fn custom_size_ok(width: i32, height: i32) -> bool {
     (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(&width)
         && (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(&height)
+}
+
+/// Returns `None` when both custom size fields are valid, or a short hint explaining why Apply
+/// is disabled (`"At least 50 px"` when either side is below 50 px or non-numeric).
+pub fn custom_size_hint(width: &str, height: &str) -> Option<&'static str> {
+    if parse_custom_size(width, height).is_some() {
+        return None;
+    }
+    let too_large = |s: &str| s.trim().parse::<i32>().ok().is_some_and(|v| v > MAX_CUSTOM_SIZE);
+    if too_large(width) || too_large(height) {
+        Some("At most 32768 px")
+    } else {
+        Some(CUSTOM_SIZE_HINT)
+    }
 }
 
 /// The two feedback sounds (Mac system sounds 1057 and 1108).
@@ -132,6 +148,13 @@ mod tests {
         assert_eq!(parse_custom_size("40000", "100"), None);
         assert!(custom_size_ok(50, 32_768));
         assert!(!custom_size_ok(50, 49));
+        assert_eq!(custom_size_hint("800", "600"), None);
+        assert_eq!(custom_size_hint("50", "50"), None);
+        assert_eq!(custom_size_hint("49", "600"), Some("At least 50 px"));
+        assert_eq!(custom_size_hint("10", "600"), Some("At least 50 px"));
+        assert_eq!(custom_size_hint("", "600"), Some("At least 50 px"));
+        assert_eq!(custom_size_hint("abc", "600"), Some("At least 50 px"));
+        assert_eq!(custom_size_hint("40000", "600"), Some("At most 32768 px"));
     }
 
     #[test]

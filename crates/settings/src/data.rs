@@ -8,11 +8,11 @@ use newborg_core::duo::{
     self, Arrangement, CombinationKey, DisplayProfiles, DuoConnection, DuoEnrollment, EndpointIdentity,
 };
 use newborg_core::features;
-use newborg_core::flyout;
+use newborg_core::flyout::{self, ThemeOverride};
 use newborg_core::gridtransfer::{
     self, DisplayCatalog, GridTransfer, ImportPlan, UndoGrid, inactive_displays, plan_import,
 };
-use newborg_core::hotkeys::{HotkeyAction, HotkeyStatusFile};
+use newborg_core::hotkeys::{HotkeyAction, HotkeyCombo, HotkeyStatusFile};
 use newborg_core::ipc::{StartupView, TrayCommand};
 use newborg_core::keymap::{
     self, Caps2CtrlState, HelperExit, HelperRequest, backup_file_name, backup_json, caps2ctrl_state_of,
@@ -184,6 +184,18 @@ pub struct RowNotice {
     pub row_key: String,
     pub text: String,
     pub is_err: bool,
+    /// Optional action link `(label, url)` shown below the InfoBar (e.g. schema v2+ update link).
+    pub link: Option<(String, String)>,
+}
+
+/// Result of Import… / Export All… shown directly beside those buttons on the Snap page.
+#[derive(Clone, Debug)]
+pub struct ImportExportNotice {
+    pub title: String,
+    pub message: String,
+    pub details: Option<String>,
+    pub is_err: bool,
+    pub details_open: bool,
 }
 
 pub fn encode_thumbnail(
@@ -342,7 +354,6 @@ pub struct DuoSummary {
     pub lower: Option<String>,
     pub remembered: Option<Arrangement>,
     pub diagrams: [Option<Arc<[u8]>>; 4],
-    pub total_screens: usize,
     pub externals: Vec<ExternalScreenItem>,
     pub enrolled_upper_id: Option<u32>,
     pub enrolled_lower_id: Option<u32>,
@@ -357,7 +368,6 @@ impl DuoSummary {
             lower: None,
             remembered: None,
             diagrams: [None, None, None, None],
-            total_screens: 0,
             externals: Vec::new(),
             enrolled_upper_id: None,
             enrolled_lower_id: None,
@@ -390,7 +400,6 @@ pub fn build_duo_summary(
             lower: None,
             remembered: None,
             diagrams,
-            total_screens: 0,
             externals: Vec::new(),
             enrolled_upper_id: None,
             enrolled_lower_id: None,
@@ -398,7 +407,6 @@ pub fn build_duo_summary(
         };
     };
     let endpoints = cfg.endpoints();
-    let total_screens = endpoints.len();
     let labels = duo::identify_labels(&endpoints);
     let externals: Vec<ExternalScreenItem> = labels
         .iter()
@@ -439,7 +447,6 @@ pub fn build_duo_summary(
         lower,
         remembered,
         diagrams,
-        total_screens,
         externals,
         enrolled_upper_id,
         enrolled_lower_id,
@@ -458,6 +465,7 @@ pub struct SettingsModel {
     pub startup: StartupView,
     pub packaged: bool,
     pub system_light: bool,
+    pub theme_override: Option<ThemeOverride>,
     pub accent: Color,
     pub app_glyph: Option<Arc<[u8]>>,
     pub tray_running: bool,
@@ -484,6 +492,7 @@ pub struct SettingsModel {
     pub pending_import: Option<PendingImport>,
     pub undo: Option<UndoEntry>,
     pub row_notice: Option<RowNotice>,
+    pub import_export_notice: Option<ImportExportNotice>,
     /// Manual Check for Updates state (About & Updates).
     pub update_checking: bool,
     pub update_result: Option<UpdateCheckResult>,
@@ -498,7 +507,7 @@ pub struct SettingsModel {
 }
 
 impl SettingsModel {
-    pub fn load() -> Self {
+    pub fn load(theme_override: Option<ThemeOverride>) -> Self {
         let dir = paths::local_state_dir();
         let settings_store = JsonFileStore::new(dir.join("settings.json"), StdFs);
         let layouts_store = JsonFileStore::new(dir.join("layouts.json"), StdFs)
@@ -511,8 +520,13 @@ impl SettingsModel {
         let profiles = Persisted::load(profiles_store, DisplayProfiles::default);
         let library = LayoutLibrary::new(layouts.value.clone());
         let system_light = theme::is_app_light_theme();
+        let effective_dark = match theme_override {
+            Some(ThemeOverride::Light) => false,
+            Some(ThemeOverride::Dark) => true,
+            None => !system_light,
+        };
         let accent = theme::accent_color();
-        let app_glyph = encode_app_glyph(accent, !system_light);
+        let app_glyph = encode_app_glyph(accent, effective_dark);
 
         let mut model = SettingsModel {
             settings,
@@ -525,6 +539,7 @@ impl SettingsModel {
             startup: startup::query(),
             packaged: process::is_packaged(),
             system_light,
+            theme_override,
             accent,
             app_glyph,
             tray_running: ipc::find_tray_ipc_window().is_some(),
@@ -540,6 +555,7 @@ impl SettingsModel {
             pending_import: None,
             undo: None,
             row_notice: None,
+            import_export_notice: None,
             update_checking: false,
             update_result: None,
             duo_pick_upper: None,
@@ -554,6 +570,15 @@ impl SettingsModel {
         model.refresh_diagnostics();
         model.refresh_hardware();
         model
+    }
+
+    /// True when the Settings window is effectively rendered in light theme (accounting for `--theme`).
+    pub fn effective_light(&self) -> bool {
+        match self.theme_override {
+            Some(ThemeOverride::Light) => true,
+            Some(ThemeOverride::Dark) => false,
+            None => self.system_light,
+        }
     }
 
     /// Counts JSON diagnostic reports in `logs/reports/` (never polled).
@@ -744,7 +769,8 @@ impl SettingsModel {
         self.startup = startup::query();
         self.system_light = theme::is_app_light_theme();
         self.accent = theme::accent_color();
-        self.app_glyph = encode_app_glyph(self.accent, !self.system_light);
+        let dark = !self.effective_light();
+        self.app_glyph = encode_app_glyph(self.accent, dark);
         self.tray_running = ipc::find_tray_ipc_window().is_some();
 
         // Reload layouts in case the tray editor just saved a layout.
@@ -764,7 +790,6 @@ impl SettingsModel {
         }
         self.catalog = catalog;
 
-        let dark = !self.system_light;
         self.display_rows = build_snap_rows(&self.monitors, &self.library, &self.catalog, self.accent, dark);
         // A pending paste for a screen that is gone can't be applied any more.
         let paste_target_gone = self.pending_paste.as_ref().is_some_and(|p| {
@@ -962,6 +987,12 @@ impl SettingsModel {
         });
     }
 
+    pub fn set_hotkey_combo(&mut self, action: HotkeyAction, combo: HotkeyCombo) {
+        self.save_and_notify(|s| {
+            s.set_hotkey_combo(action, combo);
+        });
+    }
+
     pub fn toggle_startup(&mut self, enabled: bool) {
         match startup::set_enabled(enabled) {
             Ok(view) => {
@@ -993,7 +1024,33 @@ impl SettingsModel {
     }
 
     fn set_row_notice(&mut self, row_key: String, text: impl Into<String>, is_err: bool) {
-        self.row_notice = Some(RowNotice { row_key, text: text.into(), is_err });
+        self.row_notice = Some(RowNotice { row_key, text: text.into(), is_err, link: None });
+    }
+
+    fn set_row_notice_with_link(
+        &mut self,
+        row_key: String,
+        text: impl Into<String>,
+        is_err: bool,
+        link: Option<(String, String)>,
+    ) {
+        self.row_notice = Some(RowNotice { row_key, text: text.into(), is_err, link });
+    }
+
+    fn set_import_export_notice(
+        &mut self,
+        title: impl Into<String>,
+        message: impl Into<String>,
+        details: Option<String>,
+        is_err: bool,
+    ) {
+        self.import_export_notice = Some(ImportExportNotice {
+            title: title.into(),
+            message: message.into(),
+            details,
+            is_err,
+            details_open: false,
+        });
     }
 
     /// Owner window for clipboard writes (`SetClipboardData` needs one of ours).
@@ -1017,9 +1074,10 @@ impl SettingsModel {
         }
     }
 
-    /// "Copy grid": the row's active grid as `newborg-snap-grid` JSON on the clipboard.
+    /// "Copy Grid": the row's active grid as `newborg-snap-grid` JSON on the clipboard.
     pub fn copy_grid_to_clipboard(&mut self, source: &GridSource) {
         self.refresh_hardware();
+        self.row_notice = None;
         let row_key = source.row_key();
         let Some((layout, name)) = self.grid_of(source) else {
             let text = match source {
@@ -1048,6 +1106,7 @@ impl SettingsModel {
     pub fn paste_grid(&mut self, device: &str) {
         self.refresh_hardware();
         self.pending_paste = None;
+        self.row_notice = None;
         let row_key = device.to_string();
         let Some(m) = self.monitors.iter().find(|m| m.device == device).cloned() else {
             self.notice = Some(("That screen is no longer connected.".into(), true));
@@ -1063,7 +1122,10 @@ impl SettingsModel {
         let grid = match gridtransfer::decode(&text) {
             Ok(g) => g,
             Err(e) => {
-                self.set_row_notice(row_key, e.to_string(), true);
+                let link = e
+                    .needs_update()
+                    .then(|| (update::LABS_LINK_LABEL.to_string(), update::LABS_PAGE_URL.to_string()));
+                self.set_row_notice_with_link(row_key, e.to_string(), true, link);
                 return;
             }
         };
@@ -1072,7 +1134,7 @@ impl SettingsModel {
             Ok(plan) => {
                 self.row_notice = None;
                 let style =
-                    ThumbStyle { accent: self.accent, dark_theme: !self.system_light, inactive: false };
+                    ThumbStyle { accent: self.accent, dark_theme: !self.effective_light(), inactive: false };
                 let thumbnail = encode_thumbnail(
                     Some(&plan.layout),
                     m.key.pixel_width,
@@ -1098,6 +1160,7 @@ impl SettingsModel {
 
     pub fn cancel_paste(&mut self) {
         self.pending_paste = None;
+        self.row_notice = None;
     }
 
     /// "Apply" on the confirmation card.
@@ -1181,11 +1244,12 @@ impl SettingsModel {
         }
     }
 
-    /// "Copy grid to <screen>": from a connected or inactive row onto a connected display with
+    /// "Copy Grid to <screen>": from a connected or inactive row onto a connected display with
     /// the same pixel size (exact or proportionally fitted, see `docs/snap-grid-format.md`).
     pub fn copy_layout(&mut self, from: &GridSource, to_device: &str) {
         self.refresh_hardware();
         self.pending_paste = None;
+        self.row_notice = None;
         let Some(dst) = self.monitors.iter().find(|m| m.device == to_device).cloned() else {
             self.notice = Some(("That screen is no longer connected.".into(), true));
             return;
@@ -1240,18 +1304,22 @@ impl SettingsModel {
     /// stores `pending_import` so the UI asks Keep Both / Replace / Cancel.
     pub fn import_layouts(&mut self) {
         self.refresh_hardware();
+        self.import_export_notice = None;
         let owner = Self::clipboard_owner();
         let Some(path) = dialogs::pick_open_json_file(owner, "Import Layouts") else { return };
         match std::fs::metadata(&path) {
             Ok(meta) if meta.len() > LayoutDocument::MAX_BYTES as u64 => {
-                self.notice = Some((
-                    format!("{}: {}", layout_rows::IMPORT_ERROR_TITLE, LayoutDocumentError::TooLarge),
-                    true,
-                ));
+                let (msg, details) = layout_rows::import_error_summary(&LayoutDocumentError::TooLarge);
+                self.set_import_export_notice(layout_rows::IMPORT_ERROR_TITLE, msg, details, true);
                 return;
             }
             Err(e) => {
-                self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+                self.set_import_export_notice(
+                    layout_rows::IMPORT_ERROR_TITLE,
+                    "Couldn’t read the selected file.",
+                    Some(e.to_string()),
+                    true,
+                );
                 return;
             }
             Ok(_) => {}
@@ -1259,14 +1327,20 @@ impl SettingsModel {
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => {
-                self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+                self.set_import_export_notice(
+                    layout_rows::IMPORT_ERROR_TITLE,
+                    "Couldn’t read the selected file.",
+                    Some(e.to_string()),
+                    true,
+                );
                 return;
             }
         };
         let doc = match layout_rows::decode_import(&bytes) {
             Ok(d) => d,
             Err(e) => {
-                self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+                let (msg, details) = layout_rows::import_error_summary(&e);
+                self.set_import_export_notice(layout_rows::IMPORT_ERROR_TITLE, msg, details, true);
                 return;
             }
         };
@@ -1282,38 +1356,50 @@ impl SettingsModel {
         let Some(pending) = self.pending_import.take() else { return };
         if let Some(s) = strategy {
             self.commit_import(pending.doc, s);
+        } else {
+            self.import_export_notice = None;
         }
     }
 
     fn commit_import(&mut self, doc: LayoutDocument, strategy: ImportConflict) {
         if self.layouts.load_error().is_some() {
-            self.notice = Some((
-                format!(
-                    "{}: Layouts can't be saved until the configuration files are repaired.",
-                    layout_rows::IMPORT_ERROR_TITLE
-                ),
+            self.set_import_export_notice(
+                layout_rows::IMPORT_ERROR_TITLE,
+                "Layouts can’t be saved until the configuration files are repaired.",
+                None,
                 true,
-            ));
+            );
             return;
         }
         let count = doc.layouts.len();
         let before = self.library.clone();
         if let Err(e) = self.library.import_document(&doc, strategy) {
-            self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+            self.set_import_export_notice(
+                layout_rows::IMPORT_ERROR_TITLE,
+                "Couldn’t import those layouts.",
+                Some(e.to_string()),
+                true,
+            );
             return;
         }
         if let Err(e) = self.persist_library() {
             self.library = before;
-            self.notice = Some((format!("{}: {e}", layout_rows::IMPORT_ERROR_TITLE), true));
+            self.set_import_export_notice(
+                layout_rows::IMPORT_ERROR_TITLE,
+                "Couldn’t save the imported layouts.",
+                Some(e),
+                true,
+            );
             return;
         }
         self.refresh_hardware();
-        self.notice = Some((layout_rows::imported_message(count), false));
+        self.set_import_export_notice("Done", layout_rows::imported_message(count), None, false);
     }
 
     /// "Export All…": save every layout and assignment in the shared v1 JSON format.
     pub fn export_all_layouts(&mut self) {
         self.refresh_hardware();
+        self.import_export_notice = None;
         if self.library.document.layouts.is_empty() {
             return;
         }
@@ -1328,19 +1414,29 @@ impl SettingsModel {
         let bytes = match doc.encode() {
             Ok(b) => b,
             Err(e) => {
-                self.notice = Some((format!("Couldn't export layouts: {e}"), true));
+                self.set_import_export_notice(
+                    "Couldn’t export layouts",
+                    "Couldn’t prepare the layouts file.",
+                    Some(e.to_string()),
+                    true,
+                );
                 return;
             }
         };
         if let Err(e) = write_file_atomic(&path, &bytes) {
-            self.notice = Some((format!("Couldn't export layouts: {e}"), true));
+            self.set_import_export_notice(
+                "Couldn’t export layouts",
+                "Couldn’t write to the chosen location.",
+                Some(e.to_string()),
+                true,
+            );
             return;
         }
         let file_name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| layout_rows::EXPORT_FILE_NAME.to_string());
-        self.notice = Some((layout_rows::exported_message(count, &file_name), false));
+        self.set_import_export_notice("Done", layout_rows::exported_message(count, &file_name), None, false);
     }
 
     /// Runs on a background thread when the user presses "Check for Updates".

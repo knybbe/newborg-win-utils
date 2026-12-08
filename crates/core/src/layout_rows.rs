@@ -150,6 +150,49 @@ pub fn exported_message(count: usize, file_name: &str) -> String {
     format!("Exported {what} to “{file_name}”.")
 }
 
+/// Plain-English summary + optional technical detail (shown behind an expandable "Details" section)
+/// for a layout import error.
+pub fn import_error_summary(err: &LayoutDocumentError) -> (String, Option<String>) {
+    match err {
+        LayoutDocumentError::TooLarge => {
+            ("This file is too large to be a Newborg layouts export (limit is 5 MB).".into(), None)
+        }
+        LayoutDocumentError::UnsupportedSchema(v) => (
+            format!("This file was made by a newer or unsupported version of Newborg (format version {v})."),
+            None,
+        ),
+        LayoutDocumentError::UnsupportedCoordinateSpace(_) => {
+            ("This file isn’t a compatible Newborg layouts export.".into(), Some(err.to_string()))
+        }
+        LayoutDocumentError::TooManyLayouts => (err.to_string(), None),
+        LayoutDocumentError::InvalidLayout(..) => {
+            ("One of the layouts in this file isn’t valid.".into(), Some(err.to_string()))
+        }
+        LayoutDocumentError::DuplicateLayoutId | LayoutDocumentError::DanglingAssignment => {
+            ("This file isn’t a valid Newborg layouts export.".into(), Some(err.to_string()))
+        }
+        LayoutDocumentError::Malformed(detail) => {
+            ("This file isn’t a Newborg layouts export.".into(), Some(detail.clone()))
+        }
+    }
+}
+
+/// UI Automation name for a row's "Copy Grid" button (includes the screen name so multiple rows
+/// are distinguishable by assistive tech and UIA).
+pub fn copy_grid_automation_name(screen_name: &str) -> String {
+    format!("Copy Grid of {screen_name} to clipboard")
+}
+
+/// UI Automation name for a connected row's "Paste Grid…" button.
+pub fn paste_grid_automation_name(screen_name: &str) -> String {
+    format!("Paste Grid… onto {screen_name}")
+}
+
+/// UI Automation name for a row's "Copy to" dropdown button.
+pub fn copy_to_automation_name(screen_name: &str) -> String {
+    format!("Copy Grid of {screen_name} to another screen")
+}
+
 // MARK: Thumbnails (Mac `LayoutThumbnail`)
 
 /// Colours of a thumbnail. `inactive` thumbnails are drawn grey (the UI also dims them).
@@ -177,8 +220,19 @@ pub fn render_thumbnail(
     let sh = (ph * s).round() as i32;
     let ox = (out_w - sw) / 2;
     let ink = if style.dark_theme { Color::WHITE } else { Color::BLACK };
-    c.fill_rounded_rect(&PixelRect::new(ox, 0, sw, sh), 4.0, ink.with_alpha(18));
-    let zone = if style.inactive { Color::rgba(128, 128, 128, 255) } else { style.accent };
+    let (bg_alpha, border_alpha) = if style.dark_theme { (28, 64) } else { (18, 48) };
+    let frame = PixelRect::new(ox, 0, sw, sh);
+    c.fill_rounded_rect(&frame, 4.0, ink.with_alpha(bg_alpha));
+    c.stroke_rounded_rect(&frame, 4.0, 1.0, ink.with_alpha(border_alpha));
+    let (zone, zone_fill_alpha, zone_stroke_alpha) = if style.inactive {
+        if style.dark_theme {
+            (Color::rgba(185, 185, 185, 255), 72, 190)
+        } else {
+            (Color::rgba(128, 128, 128, 255), 64, 180)
+        }
+    } else {
+        (style.accent, 64, 180)
+    };
     if let Some(l) = layout {
         for z in &l.zones {
             let x0 = ox + (f64::from(z.rect.x) * s).round() as i32 + 1;
@@ -186,8 +240,8 @@ pub fn render_thumbnail(
             let x1 = ox + (f64::from(z.rect.max_x()) * s).round() as i32 - 1;
             let y1 = (f64::from(z.rect.max_y()) * s).round() as i32 - 1;
             let r = PixelRect::new(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1));
-            c.fill_rounded_rect(&r, 3.0, zone.with_alpha(64));
-            c.stroke_rounded_rect(&r, 3.0, 1.0, zone.with_alpha(180));
+            c.fill_rounded_rect(&r, 3.0, zone.with_alpha(zone_fill_alpha));
+            c.stroke_rounded_rect(&r, 3.0, 1.0, zone.with_alpha(zone_stroke_alpha));
         }
     }
     c
@@ -323,9 +377,37 @@ mod tests {
         assert_eq!(bgra.len(), 240 * 140 * 4);
         let empty = render_thumbnail(None, 1920, 1080, 240, 140, style);
         assert!(empty.pixel(60, 60).is_some_and(|p| p >> 24 == 18));
+        // Dark-mode empty placeholder has a stronger fill and a visible frame.
+        let dark_style =
+            ThumbStyle { accent: Color::rgba(0, 120, 212, 255), dark_theme: true, inactive: false };
+        let dark_empty = render_thumbnail(None, 1920, 1080, 240, 140, dark_style);
+        assert!(dark_empty.pixel(60, 60).is_some_and(|p| p >> 24 == 28));
         // Straight alpha: premultiplied 50 % white becomes (255, 255, 255, 128).
         let mut one = Canvas::new(1, 1);
         one.fill_rect(&PixelRect::new(0, 0, 1, 1), Color::rgba(255, 255, 255, 128));
         assert_eq!(canvas_to_bgra(&one), [255, 255, 255, 128]);
+    }
+
+    #[test]
+    fn import_error_summary_and_uia_names() {
+        let (msg, detail) = import_error_summary(&LayoutDocumentError::Malformed(
+            "key must be a string at line 1 column 3".into(),
+        ));
+        assert_eq!(msg, "This file isn’t a Newborg layouts export.");
+        assert_eq!(detail.as_deref(), Some("key must be a string at line 1 column 3"));
+
+        let (msg, detail) = import_error_summary(&LayoutDocumentError::TooLarge);
+        assert!(msg.contains("5 MB"));
+        assert_eq!(detail, None);
+
+        assert_eq!(
+            copy_grid_automation_name("Built-in display"),
+            "Copy Grid of Built-in display to clipboard"
+        );
+        assert_eq!(paste_grid_automation_name("Built-in display"), "Paste Grid… onto Built-in display");
+        assert_eq!(
+            copy_to_automation_name("Built-in display"),
+            "Copy Grid of Built-in display to another screen"
+        );
     }
 }

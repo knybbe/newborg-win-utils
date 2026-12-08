@@ -9,7 +9,7 @@ use crate::ui::{duo_badge_view, duo_tiles_grid, window_theme_of};
 use newborg_core::display::MonitorInfo;
 use newborg_core::duo::{Arrangement, DisplayProfiles, DuoConnection};
 use newborg_core::features::Module;
-use newborg_core::feedback::{CUSTOM_SIZE_INVALID, parse_custom_size};
+use newborg_core::feedback::{CUSTOM_SIZE_INVALID, custom_size_hint, parse_custom_size};
 use newborg_core::flyout::{
     self, CAPTURING_LABEL, COPY_SCREENSHOT_LABEL, FLYOUT_MARGIN_DIP, FLYOUT_STATE_FILE, FLYOUT_WIDTH_DIP,
     FlyoutStateFile, FlyoutTab, NO_WINDOW_SUBTITLE, NO_WINDOW_TITLE, SettingsPage, TargetWindowInfo,
@@ -19,6 +19,7 @@ use newborg_core::geometry::{PixelRect, scale_px};
 use newborg_core::gridtransfer::DisplayCatalog;
 use newborg_core::ipc::TrayCommand;
 use newborg_core::layout::LayoutDocument;
+use newborg_core::layout_rows;
 use newborg_core::library::LayoutLibrary;
 use newborg_core::raster::Color as CoreColor;
 use newborg_core::screenshot::{AspectRatio, DimensionPreservation, WindowSizePreset};
@@ -440,28 +441,28 @@ impl Component for FlyoutApp {
         let header = self.view_header(cx);
         let top_controls = self.view_top_controls(cx);
         let panel_view = self.view_panel(cx);
-        let footer = self.view_footer(cx);
+        let bottom = self.view_pinned_bottom(cx);
 
         let scroller = ScrollViewer::new()
             .grid_row(2)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
-            .content(Border::new().padding(Thickness::new(0.0, 0.0, 0.0, 4.0)).content(panel_view));
+            .content(Border::new().padding(Thickness::new(0.0, 0.0, 0.0, 2.0)).content(panel_view));
 
         Border::new()
             .border_brush(ThemeBrush::CardStroke)
             .border_thickness(Thickness::uniform(1.0))
             .corner_radius(CornerRadius::uniform(8.0))
-            .padding(Thickness::uniform(14.0))
+            .padding(Thickness::uniform(12.0))
             .content(
                 Grid::new()
                     .rows([GridLength::Auto, GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-                    .row_spacing(10.0)
+                    .row_spacing(8.0)
                     .children((
                         Border::new().grid_row(0).content(header),
                         Border::new().grid_row(1).content(top_controls),
                         scroller,
-                        Border::new().grid_row(3).content(footer),
+                        Border::new().grid_row(3).content(bottom),
                     )),
             )
     }
@@ -666,7 +667,7 @@ impl FlyoutApp {
             ));
 
         let ratios = AspectRatio::standard_presets();
-        let aspect_cols = 4usize;
+        let aspect_cols = 5usize;
         let aspect_rows = ratios.len().div_ceil(aspect_cols);
         let mut aspect_cells: Vec<KeyedView> = Vec::with_capacity(ratios.len());
         for (i, r) in ratios.into_iter().enumerate() {
@@ -680,18 +681,18 @@ impl FlyoutApp {
                     .automation_name(format!("Aspect ratio {label}"))
                     .horizontal_alignment(HorizontalAlignment::Stretch)
                     .on_click(cx.message(FlyoutMsg::ResizeAspect(id)))
-                    .content(TextBlock::new().text(label).font_size(12.0))
+                    .content(TextBlock::new().text(label).font_size(11.5))
                     .tooltip(r.name),
             ));
         }
         let aspect_grid = Grid::new()
-            .columns([GridLength::Star(1.0); 4])
+            .columns([GridLength::Star(1.0); 5])
             .rows(vec![GridLength::Auto; aspect_rows])
-            .column_spacing(6.0)
-            .row_spacing(6.0)
+            .column_spacing(4.0)
+            .row_spacing(4.0)
             .keyed_children(aspect_cells);
 
-        let aspect_card = flyout_card(StackPanel::new().spacing(8.0).children((aspect_header, aspect_grid)));
+        let aspect_card = flyout_card(StackPanel::new().spacing(6.0).children((aspect_header, aspect_grid)));
 
         // Exact size (pixels) card
         let presets = WindowSizePreset::standard_presets();
@@ -711,15 +712,15 @@ impl FlyoutApp {
                     .horizontal_content_alignment(HorizontalAlignment::Center)
                     .on_click(cx.message(FlyoutMsg::ResizePreset(id)))
                     .content(
-                        StackPanel::new().spacing(1.0).children((
+                        StackPanel::new().spacing(0.0).children((
                             TextBlock::new()
                                 .text(size_desc)
-                                .font_size(12.0)
+                                .font_size(11.5)
                                 .font_weight(FontWeight::SEMI_BOLD)
                                 .horizontal_alignment(HorizontalAlignment::Center),
                             TextBlock::new()
                                 .text(name)
-                                .font_size(10.5)
+                                .font_size(10.0)
                                 .max_lines(1)
                                 .text_trimming(TextTrimming::CharacterEllipsis)
                                 .horizontal_alignment(HorizontalAlignment::Center),
@@ -730,11 +731,18 @@ impl FlyoutApp {
         let preset_grid = Grid::new()
             .columns([GridLength::Star(1.0), GridLength::Star(1.0)])
             .rows(vec![GridLength::Auto; preset_rows])
-            .column_spacing(6.0)
-            .row_spacing(6.0)
+            .column_spacing(4.0)
+            .row_spacing(4.0)
             .keyed_children(preset_cells);
 
-        let custom_valid = parse_custom_size(&self.custom_w, &self.custom_h).is_some();
+        let custom_hint = custom_size_hint(&self.custom_w, &self.custom_h);
+        let custom_valid = custom_hint.is_none();
+        let mut apply_btn =
+            Button::new().grid_column(4).automation_name("Apply custom size").is_enabled(custom_valid);
+        if custom_valid {
+            apply_btn = apply_btn.on_click(cx.message(FlyoutMsg::ApplyCustomSize));
+        }
+        let apply_view = apply_btn.content("Apply");
         let custom_row = Grid::new()
             .columns([
                 GridLength::Pixel(78.0),
@@ -744,31 +752,36 @@ impl FlyoutApp {
                 GridLength::Auto,
             ])
             .column_spacing(6.0)
-            .children((
-                TextBox::new()
-                    .grid_column(0)
-                    .automation_name("Custom width")
-                    .placeholder_text("Width")
-                    .text(self.custom_w.clone())
-                    .on_text_changed(cx.callback(FlyoutMsg::CustomWidthChanged)),
-                TextBlock::new().grid_column(1).text("×").vertical_alignment(VerticalAlignment::Center),
-                TextBox::new()
-                    .grid_column(2)
-                    .automation_name("Custom height")
-                    .placeholder_text("Height")
-                    .text(self.custom_h.clone())
-                    .on_text_changed(cx.callback(FlyoutMsg::CustomHeightChanged)),
-                Border::new().grid_column(3),
-                Button::new()
-                    .grid_column(4)
-                    .automation_name("Apply custom size")
-                    .is_enabled(custom_valid)
-                    .on_click(cx.message(FlyoutMsg::ApplyCustomSize))
-                    .content("Apply"),
-            ));
+            .keyed_children([
+                KeyedView::new(
+                    "custom-w",
+                    TextBox::new()
+                        .grid_column(0)
+                        .automation_name("Custom width")
+                        .placeholder_text("Width")
+                        .text(self.custom_w.clone())
+                        .on_text_changed(cx.callback(FlyoutMsg::CustomWidthChanged)),
+                ),
+                KeyedView::new(
+                    "custom-x",
+                    TextBlock::new().grid_column(1).text("×").vertical_alignment(VerticalAlignment::Center),
+                ),
+                KeyedView::new(
+                    "custom-h",
+                    TextBox::new()
+                        .grid_column(2)
+                        .automation_name("Custom height")
+                        .placeholder_text("Height")
+                        .text(self.custom_h.clone())
+                        .on_text_changed(cx.callback(FlyoutMsg::CustomHeightChanged)),
+                ),
+                KeyedView::new("custom-spacer", Border::new().grid_column(3)),
+                KeyedView::new(if custom_valid { "apply-on" } else { "apply-off" }, apply_view),
+            ]);
 
-        let exact_card = flyout_card(
-            StackPanel::new().spacing(8.0).children((
+        let mut exact_items: Vec<KeyedView> = vec![
+            KeyedView::new(
+                "exact-hdr",
                 StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
                     SymbolIcon::new().symbol(Symbol::Orientation),
                     TextBlock::new()
@@ -777,44 +790,71 @@ impl FlyoutApp {
                         .font_weight(FontWeight::SEMI_BOLD)
                         .vertical_alignment(VerticalAlignment::Center),
                 )),
-                preset_grid,
-                custom_row,
-            )),
-        );
+            ),
+            KeyedView::new("presets", preset_grid),
+            KeyedView::new("custom", custom_row),
+        ];
+        if let Some(hint) = custom_hint {
+            exact_items.push(KeyedView::new(
+                "custom-hint",
+                TextBlock::new()
+                    .text(hint)
+                    .font_size(11.5)
+                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        let exact_card = flyout_card(StackPanel::new().spacing(6.0).keyed_children(exact_items));
 
-        let capture_btn = Button::new()
-            .automation_name(COPY_SCREENSHOT_LABEL)
-            .style(ButtonStyle::Accent)
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .is_enabled(!self.is_capturing)
-            .on_click(cx.message(FlyoutMsg::CaptureWindow))
-            .content(
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .horizontal_alignment(HorizontalAlignment::Center)
-                    .children((
-                        SymbolIcon::new().symbol(Symbol::Camera),
-                        TextBlock::new()
-                            .text(if self.is_capturing { CAPTURING_LABEL } else { COPY_SCREENSHOT_LABEL })
-                            .font_weight(FontWeight::SEMI_BOLD),
-                    )),
-            );
-
-        let mut items: Vec<KeyedView> = vec![
+        let items: Vec<KeyedView> = vec![
             KeyedView::new("target", target_card),
             KeyedView::new("aspect", aspect_card),
             KeyedView::new("exact", exact_card),
-            KeyedView::new("capture", capture_btn),
         ];
-        if let Some(msg) = &self.status_message {
+
+        StackPanel::new().spacing(8.0).keyed_children(items)
+    }
+
+    /// Fixed area above the Quit footer (outside the ScrollViewer): on the Screenshot tab this
+    /// pins the "Resized to…" status line and the Copy Window Screenshot button so they are
+    /// always visible without scrolling.
+    fn view_pinned_bottom(&self, cx: &mut ViewContext<Self>) -> View {
+        let mut items: Vec<KeyedView> = Vec::new();
+        if self.tab == FlyoutTab::Screenshot && self.settings.value.screenshot.enabled {
+            if let Some(msg) = &self.status_message {
+                items.push(KeyedView::new(
+                    "status",
+                    TextBlock::new().text(msg.clone()).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+                ));
+            }
             items.push(KeyedView::new(
-                "status",
-                TextBlock::new().text(msg.clone()).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+                "capture",
+                Button::new()
+                    .automation_name(COPY_SCREENSHOT_LABEL)
+                    .style(ButtonStyle::Accent)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                    .is_enabled(!self.is_capturing)
+                    .on_click(cx.message(FlyoutMsg::CaptureWindow))
+                    .content(
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .horizontal_alignment(HorizontalAlignment::Center)
+                            .children((
+                                SymbolIcon::new().symbol(Symbol::Camera),
+                                TextBlock::new()
+                                    .text(if self.is_capturing {
+                                        CAPTURING_LABEL
+                                    } else {
+                                        COPY_SCREENSHOT_LABEL
+                                    })
+                                    .font_weight(FontWeight::SEMI_BOLD),
+                            )),
+                    ),
             ));
         }
-
-        StackPanel::new().spacing(10.0).keyed_children(items)
+        items.push(KeyedView::new("footer", self.view_footer(cx)));
+        StackPanel::new().spacing(6.0).keyed_children(items)
     }
 
     fn view_target_card(&self) -> View {
@@ -934,6 +974,7 @@ impl FlyoutApp {
         items.push(KeyedView::new(
             "snap-settings",
             Button::new()
+                .automation_name("Layouts & Options…")
                 .style(ButtonStyle::Subtle)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .on_click(cx.message(FlyoutMsg::OpenSettings(Some(SettingsPage::Snap))))
@@ -974,6 +1015,8 @@ impl FlyoutApp {
                     TextBlock::new()
                         .text("No zones yet")
                         .font_size(11.5)
+                        .foreground(Brush::Theme(ThemeBrush::PrimaryText))
+                        .opacity(0.75)
                         .horizontal_alignment(HorizontalAlignment::Center)
                         .vertical_alignment(VerticalAlignment::Center),
                 ))
@@ -1029,7 +1072,7 @@ impl FlyoutApp {
             actions.push(KeyedView::new(
                 "copy-to",
                 DropDownButton::new()
-                    .automation_name("Copy layout to another screen")
+                    .automation_name(layout_rows::copy_to_automation_name(&row.name))
                     .content("Copy to")
                     .menu(copy_menu),
             ));
@@ -1120,6 +1163,6 @@ fn flyout_card(content: impl Into<View>) -> View {
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(Thickness::uniform(1.0))
         .corner_radius(CornerRadius::uniform(8.0))
-        .padding(Thickness::uniform(12.0))
+        .padding(Thickness::uniform(10.0))
         .content(content)
 }

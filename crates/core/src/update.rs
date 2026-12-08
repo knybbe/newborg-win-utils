@@ -14,6 +14,10 @@ use std::fmt;
 
 /// Where the Windows feed is published (GitHub Pages mirror of Newborg Labs).
 pub const FEED_URL: &str = "https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/version.json";
+/// Human-facing Newborg Labs page for Windows downloads (opened on update failure or schema v2+ paste).
+pub const LABS_PAGE_URL: &str = "https://knybbe.github.io/newborg-labs/microsoft/";
+/// Label for the browser link button shown when updates can't be fetched or a newer version is needed.
+pub const LABS_LINK_LABEL: &str = "Open Newborg Labs";
 /// The only host the update check talks to or links to (feed, redirects and `msixbundleURL`).
 pub const UPDATE_HOST: &str = "knybbe.github.io";
 /// Whole request budget, like the Mac `timeoutInterval: 15`. It is a deadline for the whole
@@ -26,7 +30,8 @@ pub const MAX_FEED_BYTES: usize = 256 * 1024;
 /// Release notes are shown with at most this many lines (Mac `.lineLimit(4)`).
 pub const NOTES_MAX_LINES: usize = 4;
 
-pub const MSG_NOT_PUBLISHED: &str = "No public release has been published yet.";
+pub const MSG_NOT_PUBLISHED: &str =
+    "No public release is published yet — check Newborg Labs for the latest builds.";
 pub const MSG_UNREACHABLE: &str = "Couldn’t reach the update server. Check your connection and try again.";
 pub const MSG_NO_RESPONSE: &str = "No response from the update server.";
 pub const MSG_TOO_LARGE: &str = "The update information is too large.";
@@ -556,6 +561,7 @@ mod tests {
     #[test]
     fn update_host_allowlist_and_redirects() {
         assert!(is_allowed_update_url(FEED_URL));
+        assert!(is_allowed_update_url(LABS_PAGE_URL));
         assert!(!is_allowed_update_url("http://knybbe.github.io/x"));
         assert!(!is_allowed_update_url("https://github.io/x"));
         assert!(!is_allowed_update_url("https://other.github.io/x"));

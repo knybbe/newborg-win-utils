@@ -11,7 +11,7 @@ use newborg_core::duo::{
     keep_dialog_countdown, keep_dialog_title, CountdownState, KeepCountdown, KEEP_DIALOG_GO_BACK,
     KEEP_DIALOG_KEEP,
 };
-use newborg_core::feedback::{parse_custom_size, CUSTOM_SIZE_INVALID};
+use newborg_core::feedback::{custom_size_hint, parse_custom_size, CUSTOM_SIZE_INVALID};
 use newborg_core::geometry::PixelRect;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -46,6 +46,7 @@ use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, SystemParametersInfoForDpi,
     MDT_EFFECTIVE_DPI,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, FOS_FILEMUSTEXIST,
@@ -55,7 +56,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetClientRect, GetSystemMetrics, GetWindowRect, GetWindowTextW,
     IsDialogMessageW, IsWindowVisible, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW,
     PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, TranslateMessage,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, EN_CHANGE, ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR,
     MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG,
     MWMO_INPUTAVAILABLE, NONCLIENTMETRICSW, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
@@ -356,7 +357,11 @@ const DIALOG_EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX
 /// Per-dialog behaviour (buttons, deadlines, close). Called without any host borrow held, so it
 /// may destroy the window.
 trait DialogLogic {
+    /// Called once after all controls have been created and themed, before showing the dialog.
+    fn on_open(&self, _host: &DialogHost, _hwnd: Hwnd) {}
     fn command(&self, host: &DialogHost, hwnd: Hwnd, id: usize);
+    /// Called when an EDIT control sends `EN_CHANGE`.
+    fn edit_changed(&self, _host: &DialogHost, _hwnd: Hwnd, _id: usize) {}
     /// Deadline work (the Keep countdown). Returns the milliseconds until it is due again, or
     /// `None` when the dialog has no deadline. Must be idempotent: it runs on every wake-up.
     fn poll(&self, _host: &DialogHost, _hwnd: Hwnd) -> Option<u64> {
@@ -569,6 +574,14 @@ impl DialogHost {
         }
     }
 
+    fn set_enabled(&self, id: usize, enabled: bool) {
+        let h = self.control(id);
+        if !h.is_null() {
+            // SAFETY: enabling/disabling our own child control.
+            let _ = unsafe { EnableWindow(h.raw(), enabled) };
+        }
+    }
+
     /// Creates the child controls for the initial layout.
     fn create_controls(&self, hwnd: Hwnd, font: &Font, layout: &FormLayout) {
         let mut created = Vec::new();
@@ -728,7 +741,12 @@ impl WindowHandler for DialogHost {
                 None
             }
             WM_COMMAND => {
-                self.logic.clone().command(self, hwnd, wparam & 0xffff);
+                let id = wparam & 0xffff;
+                if hiword(wparam) == EN_CHANGE as u16 {
+                    self.logic.clone().edit_changed(self, hwnd, id);
+                } else {
+                    self.logic.clone().command(self, hwnd, id);
+                }
                 Some(0)
             }
             WM_TIMER if wparam == TIMER_POLL => {
@@ -790,6 +808,7 @@ fn open_dialog(def: DialogDef, logic: Rc<dyn DialogLogic>) -> Option<(Hwnd, Rc<D
         host.relayout(hwnd, actual, None);
     }
     host.apply_theme(hwnd, !crate::theme::is_app_light_theme(), true);
+    host.logic.clone().on_open(&host, hwnd);
     show(hwnd, SW_SHOW.0);
     // SAFETY: bring the dialog to the front so it can be clicked/typed into right away.
     let _ = unsafe { SetForegroundWindow(hwnd.raw()) };
@@ -1123,7 +1142,27 @@ struct CustomSizeLogic {
     result: Cell<Option<Option<(i32, i32)>>>,
 }
 
+impl CustomSizeLogic {
+    fn sync_validity(&self, host: &DialogHost) {
+        let w_txt = read_control_text(host.control(ID_EDIT_BASE));
+        let h_txt = read_control_text(host.control(ID_EDIT_BASE + 1));
+        let hint = custom_size_hint(&w_txt, &h_txt);
+        host.set_enabled(ID_OK, hint.is_none());
+        host.set_text(ID_STATUS, hint.unwrap_or(""));
+    }
+}
+
 impl DialogLogic for CustomSizeLogic {
+    fn on_open(&self, host: &DialogHost, _hwnd: Hwnd) {
+        self.sync_validity(host);
+    }
+
+    fn edit_changed(&self, host: &DialogHost, _hwnd: Hwnd, id: usize) {
+        if id == ID_EDIT_BASE || id == ID_EDIT_BASE + 1 {
+            self.sync_validity(host);
+        }
+    }
+
     fn command(&self, host: &DialogHost, hwnd: Hwnd, id: usize) {
         match id {
             ID_OK => {
@@ -1133,7 +1172,7 @@ impl DialogLogic for CustomSizeLogic {
                     self.result.set(Some(Some(size)));
                     destroy(hwnd);
                 } else {
-                    host.set_text(ID_STATUS, CUSTOM_SIZE_INVALID);
+                    self.sync_validity(host);
                 }
             }
             ID_CANCEL => self.close(host, hwnd),
