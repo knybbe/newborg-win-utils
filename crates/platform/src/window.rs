@@ -335,13 +335,14 @@ pub fn run_message_loop() -> i32 {
         if r == -1 {
             return 1;
         }
-        if crate::dialogs::pre_translate(&msg) {
-            continue;
+        crate::diagnostics::note_message_enter(msg.message, msg.wParam.0);
+        if !crate::dialogs::pre_translate(&msg) {
+            // SAFETY: standard translate/dispatch of a message we just retrieved.
+            unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
         }
-        // SAFETY: standard translate/dispatch of a message we just retrieved.
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        crate::diagnostics::note_message_leave();
     }
 }

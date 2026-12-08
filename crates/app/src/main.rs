@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod caps2ctrl;
 #[cfg(windows)]
+mod cli;
+#[cfg(windows)]
 mod controller;
 #[cfg(windows)]
 mod displays;
@@ -34,12 +36,25 @@ fn main() {
     logging::init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Developer CLI flags that run before the single-instance check (no tray, no UI).
+    if newborg_core::diagnostics::is_caps2ctrl_status_arg(&args) {
+        std::process::exit(cli::run_caps2ctrl_status());
+    }
     // Elevated Caps2Ctrl helper (launched by Settings with "runas"): registry only, no COM,
     // no window, no single-instance check.
     match newborg_core::keymap::HelperRequest::parse(&args) {
         Ok(None) => {}
         Ok(Some(req)) => std::process::exit(caps2ctrl::run(Ok(req))),
         Err(e) => std::process::exit(caps2ctrl::run(Err(e))),
+    }
+    if let Some(secs) = newborg_core::diagnostics::parse_perf_probe_arg(&args) {
+        std::process::exit(cli::run_perf_probe(secs));
+    }
+    if let Some(millis) = newborg_core::diagnostics::parse_simulate_hang_arg(&args) {
+        std::process::exit(cli::run_simulate_hang(millis));
+    }
+    if let Some(out_path) = newborg_core::diagnostics::parse_dump_windows_arg(&args) {
+        std::process::exit(cli::run_dump_windows(out_path.as_deref()));
     }
 
     let _com = match ComGuard::init_sta() {

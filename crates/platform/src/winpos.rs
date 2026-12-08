@@ -4,6 +4,7 @@ use crate::guard::ffi_guard;
 use crate::png;
 use crate::process;
 use crate::util::{from_wide, rect_from, Hwnd};
+use newborg_core::diagnostics::WindowDumpEntry;
 use newborg_core::geometry::PixelRect;
 use newborg_core::placement::FrameInsets;
 use std::ffi::c_void;
@@ -527,4 +528,42 @@ pub fn is_occluded(h: Hwnd, rect: &PixelRect, skip: &[Hwnd]) -> bool {
         }
     }
     false
+}
+
+extern "system" fn dump_enum_proc(h: HWND, data: LPARAM) -> BOOL {
+    ffi_guard(BOOL(1), || {
+        // SAFETY: `data` points to the `Vec<WindowDumpEntry>` owned by `dump_all_windows` for the
+        // duration of the synchronous `EnumWindows` call.
+        let Some(out) = (unsafe { (data.0 as *mut Vec<WindowDumpEntry>).as_mut() }) else {
+            return BOOL(0);
+        };
+        let w = Hwnd::from_raw(h);
+        let mut pid = 0u32;
+        // SAFETY: valid out-pointer.
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        out.push(WindowDumpEntry {
+            hwnd: w.as_u64(),
+            pid,
+            exe: process_exe_name(w),
+            class: class_name(w),
+            title: title(w),
+            visible: is_visible(w),
+            minimized: is_minimized(w),
+            maximized: is_maximized(w),
+            cloaked: is_cloaked(w),
+            elevated: process::window_is_elevated_above_us(w),
+            window_rect: window_rect(w),
+            dwm_frame: visible_frame(w),
+            unsnappable_reason: unsnappable_reason(w).map(str::to_string),
+        });
+        BOOL(1)
+    })
+}
+
+/// Enumerates all top-level windows in z-order for `--dump-windows` (#56).
+pub fn dump_all_windows() -> Vec<WindowDumpEntry> {
+    let mut out = Vec::new();
+    // SAFETY: `dump_enum_proc` only accesses `out`, which outlives the synchronous EnumWindows call.
+    let _ = unsafe { EnumWindows(Some(dump_enum_proc), LPARAM(&mut out as *mut Vec<WindowDumpEntry> as isize)) };
+    out
 }

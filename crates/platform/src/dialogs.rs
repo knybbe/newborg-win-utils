@@ -66,6 +66,7 @@ pub fn unregister_modeless(hwnd: Hwnd) {
 }
 
 pub fn message_box_info(owner: Hwnd, title: &str, text: &str) {
+    let _modal = crate::diagnostics::ModalScope::enter();
     let t = wide(title);
     let m = wide(text);
     // SAFETY: NUL-terminated UTF-16 strings; owner may be None.
@@ -80,6 +81,7 @@ pub fn message_box_info(owner: Hwnd, title: &str, text: &str) {
 }
 
 pub fn message_box_error(owner: Hwnd, title: &str, text: &str) {
+    let _modal = crate::diagnostics::ModalScope::enter();
     let t = wide(title);
     let m = wide(text);
     // SAFETY: NUL-terminated UTF-16 strings; owner may be None.
@@ -95,6 +97,7 @@ pub fn message_box_error(owner: Hwnd, title: &str, text: &str) {
 
 /// Topmost, clickable Yes/No confirmation (used on Esc in the full-screen layout editor).
 pub fn confirm_yes_no(owner: Hwnd, title: &str, text: &str) -> bool {
+    let _modal = crate::diagnostics::ModalScope::enter();
     let t = wide(title);
     let m = wide(text);
     // SAFETY: NUL-terminated UTF-16 strings; MB_TOPMOST keeps it clickable above the editor.
@@ -250,6 +253,7 @@ impl WindowHandler for KeepRevertHandler {
 /// order: "Go Back" on the left / Esc, "Keep Arrangement" on the right / Return). Automatically
 /// returns [`KeepRevertChoice::Revert`] when the countdown reaches 0 or if the window is closed.
 pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
+    let _modal = crate::diagnostics::ModalScope::enter();
     let heading = keep_dialog_title(preset_title);
     let handler = Rc::new(KeepRevertHandler {
         heading: heading.clone(),
@@ -384,6 +388,7 @@ impl WindowHandler for RectEditHandler {
 
 /// Modal numeric entry dialog for editing `(x, y, width, height)` in pixels of a selected zone.
 pub fn edit_zone_rect_dialog(owner: Hwnd, current: PixelRect) -> Option<PixelRect> {
+    let _modal = crate::diagnostics::ModalScope::enter();
     let _ = BM_CLICK;
     let handler = Rc::new(RectEditHandler { edits: Cell::new([Hwnd::NULL; 4]), result: Cell::new(None) });
     // SAFETY: GetSystemMetrics has no preconditions.
@@ -527,6 +532,7 @@ const ID_DISCARD: usize = 3;
 /// Topmost modal confirmation with custom button labels (used on Esc in the full-screen layout
 /// editor: "Discard" / "Keep Editing"). Returns `true` only when the user clicks `discard_label`.
 pub fn confirm_discard(owner: Hwnd, title: &str, text: &str, discard_label: &str, keep_label: &str) -> bool {
+    let _modal = crate::diagnostics::ModalScope::enter();
     let handler = Rc::new(DiscardHandler { result: Cell::new(None) });
     // SAFETY: GetSystemMetrics has no preconditions.
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
@@ -650,6 +656,7 @@ impl WindowHandler for CustomSizeHandler {
 /// Modal numeric entry dialog for resizing a window to a custom width × height in pixels
 /// (minimum 50 px each side). Returns `None` on Cancel.
 pub fn custom_size_dialog(owner: Hwnd, initial: (i32, i32)) -> Option<(i32, i32)> {
+    let _modal = crate::diagnostics::ModalScope::enter();
     let handler = Rc::new(CustomSizeHandler {
         edits: Cell::new([Hwnd::NULL; 2]),
         error_label: Cell::new(Hwnd::NULL),
@@ -793,6 +800,7 @@ fn dialog_result_path(dialog: &IFileDialog) -> Option<PathBuf> {
 
 /// Native Windows Open dialog filtered to `.json` files. Returns `None` when cancelled.
 pub fn pick_open_json_file(owner: Hwnd, title: &str) -> Option<PathBuf> {
+    let _modal = crate::diagnostics::ModalScope::enter();
     // SAFETY: COM is STA-initialized on the UI thread; FileOpenDialog is the standard Shell dialog.
     let dialog: IFileOpenDialog =
         unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;
@@ -808,6 +816,7 @@ pub fn pick_open_json_file(owner: Hwnd, title: &str) -> Option<PathBuf> {
 /// Native Windows Save dialog filtered to `.json` files with `default_name` pre-filled.
 /// Returns `None` when cancelled.
 pub fn pick_save_json_file(owner: Hwnd, title: &str, default_name: &str) -> Option<PathBuf> {
+    let _modal = crate::diagnostics::ModalScope::enter();
     // SAFETY: COM is STA-initialized on the UI thread; FileSaveDialog is the standard Shell dialog.
     let dialog: IFileSaveDialog =
         unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) }.ok()?;

@@ -2,6 +2,7 @@
 //! process via `WM_COPYDATA` (`NewborgWinUtils.Tray`).
 
 use newborg_core::conflicts::{FancyZonesConflict, FancyZonesInfo, fancyzones_conflict};
+use newborg_core::diagnostics::ReportWriter;
 use newborg_core::display::MonitorInfo;
 use newborg_core::duo::{
     self, Arrangement, CombinationKey, DisplayProfiles, DuoConnection, DuoEnrollment, EndpointIdentity,
@@ -492,6 +493,8 @@ pub struct SettingsModel {
     pub duo_status: Option<String>,
     pub duo_diagnostics_copied: bool,
     duo_explicitly_forgotten: bool,
+    /// Number of JSON diagnostic reports in `logs/reports/` (refreshed on open and About page).
+    pub diagnostic_report_count: usize,
 }
 
 impl SettingsModel {
@@ -544,11 +547,18 @@ impl SettingsModel {
             duo_status: None,
             duo_diagnostics_copied: false,
             duo_explicitly_forgotten: false,
+            diagnostic_report_count: 0,
         };
         model.refresh_hotkey_status();
         model.refresh_keyboard();
+        model.refresh_diagnostics();
         model.refresh_hardware();
         model
+    }
+
+    /// Counts JSON diagnostic reports in `logs/reports/` (never polled).
+    pub fn refresh_diagnostics(&mut self) {
+        self.diagnostic_report_count = ReportWriter::new(paths::reports_dir()).count_reports();
     }
 
     /// Reads `hotkeys-status.json` written by the tray (missing or unreadable = empty).

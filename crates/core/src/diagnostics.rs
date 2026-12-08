@@ -5,6 +5,10 @@
 //! (e.g. `hang-20261208T171530.123Z.json`). Rotation keeps the newest 30 files and at most 5 MB.
 
 use crate::geometry::PixelRect;
+use crate::keymap::{
+    caps2ctrl_state, entry_physical_key, entry_produced, format_entry, parse_scancode_map, Caps2CtrlState,
+    HELPER_FLAG,
+};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -68,7 +72,7 @@ impl UtcTimestamp {
 
     /// Converts Unix epoch milliseconds to a UTC calendar timestamp (Howard Hinnant's algorithm).
     pub fn from_unix_millis(ms: i64) -> Self {
-        if ms < 0 || ms > 253_402_300_799_999 {
+        if !(0..=253_402_300_799_999).contains(&ms) {
             return Self::EPOCH;
         }
         let total_secs = ms / 1_000;
@@ -271,6 +275,58 @@ impl ReportWriter {
                 p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
             })
             .count()
+    }
+
+    /// Writes a structured `panic-*.json` report and rotates old reports.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_panic_report(
+        &self,
+        process_name: &str,
+        pid: u32,
+        message: &str,
+        location: Option<&str>,
+        thread_name: &str,
+        backtrace: Option<&str>,
+        ts: UtcTimestamp,
+    ) -> io::Result<PathBuf> {
+        let mut obj = base_report("panic", process_name, pid, ts);
+        obj.insert("message".into(), serde_json::Value::String(message.to_string()));
+        if let Some(loc) = location {
+            obj.insert("location".into(), serde_json::Value::String(loc.to_string()));
+        }
+        obj.insert("thread".into(), serde_json::Value::String(thread_name.to_string()));
+        if let Some(bt) = backtrace {
+            obj.insert("backtrace".into(), serde_json::Value::String(bt.to_string()));
+        }
+        self.write_json("panic", &serde_json::Value::Object(obj), ts)
+    }
+
+    /// Writes a structured `hang-*.json` report and rotates old reports.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_hang_report(
+        &self,
+        process_name: &str,
+        pid: u32,
+        phase: &str,
+        duration_secs: f64,
+        last_msg: u32,
+        last_wparam: usize,
+        last_timer_id: Option<u64>,
+        ts: UtcTimestamp,
+    ) -> io::Result<PathBuf> {
+        let mut obj = base_report("hang", process_name, pid, ts);
+        obj.insert("phase".into(), serde_json::Value::String(phase.to_string()));
+        let dur_key = if phase == "started" { "durationSoFar" } else { "duration" };
+        obj.insert(dur_key.into(), serde_json::Value::from(round3(duration_secs)));
+        obj.insert("lastMessageHex".into(), serde_json::Value::String(format!("0x{last_msg:04X}")));
+        if let Some(name) = win32_message_name(last_msg) {
+            obj.insert("lastMessage".into(), serde_json::Value::String(name.to_string()));
+        }
+        obj.insert("lastWparam".into(), serde_json::Value::String(format!("0x{last_wparam:X}")));
+        if let Some(tid) = last_timer_id {
+            obj.insert("lastTimerId".into(), serde_json::Value::from(tid));
+        }
+        self.write_json("hang", &serde_json::Value::Object(obj), ts)
     }
 }
 
@@ -713,6 +769,60 @@ pub fn compute_perf_report(
     }
 }
 
+/// Returns true when `--caps2ctrl status` was requested on the command line (#54).
+pub fn is_caps2ctrl_status_arg(args: &[String]) -> bool {
+    let Some(pos) = args.iter().position(|a| a == HELPER_FLAG) else {
+        return false;
+    };
+    matches!(args.get(pos + 1).map(String::as_str), Some("status"))
+}
+
+/// Formats `CAPS2CTRL_ENTRY` / `CAPS2CTRL_STATUS` lines mirroring Mac `Caps2CtrlCLI.swift` (#54).
+/// Returns `(lines, exit_code)` where exit_code is `0` on valid registry data, `2` on malformed.
+pub fn format_caps2ctrl_status(raw: Option<&[u8]>, registry_path: &str) -> (Vec<String>, i32) {
+    let entries = match raw {
+        None => Vec::new(),
+        Some(bytes) => match parse_scancode_map(bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                return (
+                    vec![format!(
+                        "CAPS2CTRL_STATUS on=false state=unrecognised entries=0 isOn=false path={registry_path:?} error={e:?}"
+                    )],
+                    2,
+                );
+            }
+        },
+    };
+    let mut lines = Vec::with_capacity(entries.len() + 1);
+    for &entry in &entries {
+        lines.push(format!(
+            "CAPS2CTRL_ENTRY {} physical=0x{:04X} produced=0x{:04X}",
+            format_entry(entry),
+            entry_physical_key(entry),
+            entry_produced(entry),
+        ));
+    }
+    let st = caps2ctrl_state(&entries);
+    let status_line = match st {
+        Caps2CtrlState::On => format!(
+            "CAPS2CTRL_STATUS on=true state=on entries={} isOn=true path={registry_path:?}",
+            entries.len()
+        ),
+        Caps2CtrlState::Off => format!(
+            "CAPS2CTRL_STATUS on=false state=off entries={} isOn=false path={registry_path:?}",
+            entries.len()
+        ),
+        Caps2CtrlState::CapsMappedElsewhere(e) => format!(
+            "CAPS2CTRL_STATUS on=false state=elsewhere entries={} isOn=false capsEntry={} path={registry_path:?}",
+            entries.len(),
+            format_entry(e)
+        ),
+    };
+    lines.push(status_line);
+    (lines, 0)
+}
+
 /// Parses `--perf-probe [seconds]`, returning `Some(window_secs)` when the flag is present.
 pub fn parse_perf_probe_arg(args: &[String]) -> Option<f64> {
     let pos = args.iter().position(|a| a == "--perf-probe")?;
@@ -921,8 +1031,8 @@ mod tests {
 
         // Recovery -> HangEnded with exact completed duration.
         assert_eq!(
-            p.evaluate(None, Some(BusyInterval::new(20.0, 24.2)), 25.0),
-            vec![HangAction::HangEnded { duration_secs: 4.2 }]
+            p.evaluate(None, Some(BusyInterval::new(20.0, 24.25)), 25.0),
+            vec![HangAction::HangEnded { duration_secs: 4.25 }]
         );
         assert!(!p.is_hang_open());
 
@@ -938,11 +1048,11 @@ mod tests {
 
         // Hang that started and ended between two checks -> reported after the fact.
         assert_eq!(
-            p.evaluate(None, Some(BusyInterval::new(50.0, 52.6)), 53.0),
-            vec![HangAction::HangEnded { duration_secs: 2.6 }]
+            p.evaluate(None, Some(BusyInterval::new(50.0, 52.5)), 53.0),
+            vec![HangAction::HangEnded { duration_secs: 2.5 }]
         );
         // Not reported a second time.
-        assert!(p.evaluate(None, Some(BusyInterval::new(50.0, 52.6)), 54.0).is_empty());
+        assert!(p.evaluate(None, Some(BusyInterval::new(50.0, 52.5)), 54.0).is_empty());
 
         // Third hang after cooldown (22.5 + 60 = 82.5) -> sample=true again.
         assert_eq!(
@@ -1071,5 +1181,28 @@ mod tests {
         assert_eq!(report_count_label(0), "No crash or hang reports.");
         assert_eq!(report_count_label(1), "1 report saved.");
         assert_eq!(report_count_label(4), "4 reports saved.");
+    }
+
+    #[test]
+    fn caps2ctrl_status_flag_and_formatting() {
+        assert!(is_caps2ctrl_status_arg(&["--caps2ctrl".into(), "status".into()]));
+        assert!(!is_caps2ctrl_status_arg(&["--caps2ctrl".into(), "on".into()]));
+        assert!(!is_caps2ctrl_status_arg(&["--caps2ctrl".into()]));
+
+        let (lines, code) = format_caps2ctrl_status(None, r"HKLM\...\Scancode Map");
+        assert_eq!(code, 0);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with("CAPS2CTRL_STATUS on=false state=off entries=0 isOn=false"));
+
+        let on_bytes = crate::keymap::serialize_scancode_map(&[crate::keymap::CAPS2CTRL_ENTRY]).unwrap();
+        let (lines, code) = format_caps2ctrl_status(Some(&on_bytes), r"HKLM\...\Scancode Map");
+        assert_eq!(code, 0);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("CAPS2CTRL_ENTRY 0x003A001D"));
+        assert!(lines[1].starts_with("CAPS2CTRL_STATUS on=true state=on entries=1 isOn=true"));
+
+        let (lines, code) = format_caps2ctrl_status(Some(&[1, 2, 3]), r"HKLM\...\Scancode Map");
+        assert_eq!(code, 2);
+        assert!(lines[0].contains("state=unrecognised"));
     }
 }

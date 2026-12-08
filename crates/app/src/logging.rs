@@ -42,8 +42,9 @@ impl Log for RotatingLogger {
     }
 }
 
-/// Initializes the local rotating log file (`%LOCALAPPDATA%\NewborgWinUtils\logs\newborg.log`)
-/// and installs a global panic hook that records panics to the log before unwinding.
+/// Initializes the local rotating log file (`%LOCALAPPDATA%\NewborgWinUtils\logs\newborg.log`),
+/// installs the preallocated SEH crash handler (`crash-*.json`), and installs a global panic hook
+/// that records panics to both `newborg.log` and `logs/reports/panic-*.json`.
 pub fn init() {
     let dir = paths::logs_dir();
     let writer =
@@ -53,16 +54,6 @@ pub fn init() {
         log::set_max_level(LevelFilter::Info);
     }
 
-    std::panic::set_hook(Box::new(|info| {
-        let payload = info
-            .payload()
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("<non-string panic>");
-        match info.location() {
-            Some(loc) => log::error!("PANIC at {}:{}: {payload}", loc.file(), loc.line()),
-            None => log::error!("PANIC: {payload}"),
-        }
-    }));
+    newborg_platform::diagnostics::install_crash_handler(&paths::reports_dir(), "newborg-win-utils");
+    newborg_platform::diagnostics::install_panic_hook("newborg-win-utils", true);
 }

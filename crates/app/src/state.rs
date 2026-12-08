@@ -8,7 +8,7 @@ use newborg_core::feedback::{PlacementFeedback, Sound};
 use newborg_core::flyout::{FlyoutStateFile, TargetWindowInfo, FLYOUT_ICON_FILE, FLYOUT_STATE_FILE};
 use newborg_core::geometry::PixelPoint;
 use newborg_core::gridtransfer::DisplayCatalog;
-use newborg_core::health::HookHealth;
+use newborg_core::health::{HookHealth, RecoveryPolicy};
 use newborg_core::hotkeys::HotkeyStatusFile;
 use newborg_core::layout::LayoutDocument;
 use newborg_core::library::LayoutLibrary;
@@ -43,6 +43,7 @@ pub struct AppState {
     pub drag: DragMachine,
     pub selector: ZoneSelector,
     pub health: HookHealth,
+    pub recovery: RecoveryPolicy,
     pub ping_seq: usize,
     pub input_thread: Option<InputThread>,
     pub fallback_poll_active: bool,
@@ -120,6 +121,7 @@ impl AppState {
             drag: DragMachine::new(),
             selector: ZoneSelector::new(band, 3),
             health: HookHealth::default(),
+            recovery: RecoveryPolicy::default(),
             ping_seq: 0,
             input_thread: None,
             fallback_poll_active: false,

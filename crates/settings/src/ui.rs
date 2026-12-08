@@ -172,6 +172,7 @@ impl Component for SettingsApp {
                     Page::Snap => self.model.refresh_conflicts(),
                     Page::General => self.model.refresh_keyboard(),
                     Page::WindowMenu | Page::Screenshot => self.model.refresh_hotkey_status(),
+                    Page::About => self.model.refresh_diagnostics(),
                     _ => {}
                 }
             }
@@ -1514,6 +1515,13 @@ impl SettingsApp {
             section_heading_icon("Diagnostics", Symbol::Repair),
             card(
                 StackPanel::new().spacing(8.0).children((
+                    TextBlock::new()
+                        .text(newborg_core::diagnostics::report_count_label(
+                            self.model.diagnostic_report_count,
+                        ))
+                        .font_size(13.0)
+                        .font_weight(FontWeight::SEMI_BOLD)
+                        .text_wrapping(TextWrapping::Wrap),
                     Button::new()
                         .horizontal_alignment(HorizontalAlignment::Left)
                         .on_click(cx.message(Msg::OpenLogs))

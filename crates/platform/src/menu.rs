@@ -58,6 +58,7 @@ fn populate(menu: HMENU, items: &[MenuItem]) -> Result<(), String> {
 /// Shows a native popup menu anchored at virtual-screen `point` and returns the chosen command
 /// id, or `None` if dismissed.
 pub fn show_popup(owner: Hwnd, point: PixelPoint, items: &[MenuItem]) -> Option<u32> {
+    let _modal = crate::diagnostics::ModalScope::enter();
     // SAFETY: creating a temporary popup menu destroyed before returning.
     let menu = unsafe { CreatePopupMenu() }.ok()?;
     if let Err(e) = populate(menu, items) {

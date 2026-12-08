@@ -6,7 +6,7 @@ use newborg_core::display::monitor_at;
 use newborg_core::drag::{DragInput, DragOutput, ResetReason, SnapTarget, WindowId};
 use newborg_core::feedback::{placement_feedback, PlacementFeedback, SNAP_CANNOT_MOVE};
 use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
-use newborg_core::health::HealthAction;
+use newborg_core::health::{HealthAction, RecoveryDecision, RecoveryTarget, RecoveryTrigger};
 use newborg_core::placement::{PlacementJob, PlacementVerdict};
 use newborg_platform::util::now_ms;
 use newborg_platform::{input, window, winpos, Hwnd};
@@ -53,6 +53,7 @@ pub fn handle_movesize(st: &mut AppState, start: bool, hwnd: Hwnd) {
 pub fn handle_ll_status(st: &mut AppState, installed: bool) {
     if installed {
         st.health.ll_installed(now_ms());
+        st.recovery.record_healthy(RecoveryTarget::MouseHook);
         if st.fallback_poll_active {
             window::kill_timer(st.controller, TIMER_FALLBACK_POLL);
             st.fallback_poll_active = false;
@@ -67,6 +68,7 @@ pub fn handle_ll_status(st: &mut AppState, installed: bool) {
 pub fn handle_pointer_message(st: &mut AppState) {
     let sample = input::take_pointer_sample();
     st.health.ll_event(now_ms());
+    st.recovery.record_healthy(RecoveryTarget::MouseHook);
     let left_down = !sample.saw_button_up && input::left_button_down();
     process_pointer(st, sample.point, left_down);
 }
@@ -85,9 +87,21 @@ pub fn handle_session_tick(st: &mut AppState) {
     if st.drag.is_tracking() {
         if let Some(pt) = input::cursor_pos() {
             if let Some(HealthAction::ReinstallMouseHook) = st.health.check_mouse_hook(now, pt) {
-                log::warn!("recovery: WH_MOUSE_LL went silent during drag; reinstalling");
-                if let Some(it) = st.input_thread.as_ref() {
-                    let _ = it.begin_pointer_tracking();
+                match st.recovery.decide(RecoveryTarget::MouseHook, RecoveryTrigger::Watchdog, now) {
+                    RecoveryDecision::Allow => {
+                        log::warn!("recovery: WH_MOUSE_LL went silent during drag; reinstalling");
+                        let ok = st.input_thread.as_ref().is_some_and(|it| it.begin_pointer_tracking());
+                        st.recovery.record_attempt(RecoveryTarget::MouseHook, ok, now);
+                    }
+                    RecoveryDecision::RateLimited => {
+                        log::warn!("recovery: WH_MOUSE_LL reinstall rate-limited");
+                    }
+                    RecoveryDecision::BackingOff { until_ms } => {
+                        log::warn!(
+                            "recovery: WH_MOUSE_LL reinstall backing off for {} ms",
+                            until_ms.saturating_sub(now)
+                        );
+                    }
                 }
             }
         }

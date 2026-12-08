@@ -55,6 +55,23 @@ pub fn logs_dir() -> PathBuf {
     local_state_dir().join("logs")
 }
 
+/// Directory for JSON diagnostic reports (`logs/reports`: crash, panic, hang, WER).
+pub fn reports_dir() -> PathBuf {
+    logs_dir().join("reports")
+}
+
+/// Windows Error Reporting `ReportArchive` directory (`%LOCALAPPDATA%\Microsoft\Windows\WER\ReportArchive`).
+/// When `NEWBORG_STATE_DIR` is set (tests/isolated runs), returns `<state_dir>/wer-archive` so
+/// tests never read or touch the real `%LOCALAPPDATA%`.
+pub fn wer_report_archive_dir() -> Option<PathBuf> {
+    if let Some(dir) = state_dir_override() {
+        return Some(dir.join("wer-archive"));
+    }
+    let base = known_folder(&FOLDERID_LocalAppData)
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
+    Some(base.join("Microsoft").join("Windows").join("WER").join("ReportArchive"))
+}
+
 /// Directory for saved screenshots (`Pictures\Newborg Screenshots`).
 pub fn screenshots_dir() -> PathBuf {
     if let Some(pics) = known_folder(&FOLDERID_Pictures) {

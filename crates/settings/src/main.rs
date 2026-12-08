@@ -20,6 +20,11 @@ fn main() {
 
     let start = Instant::now();
     ensure_per_monitor_v2();
+    newborg_platform::diagnostics::install_crash_handler(
+        &newborg_platform::paths::reports_dir(),
+        "newborg-settings",
+    );
+    newborg_platform::diagnostics::install_panic_hook("newborg-settings", false);
 
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let launch = SettingsLaunchArgs::parse(&raw_args);

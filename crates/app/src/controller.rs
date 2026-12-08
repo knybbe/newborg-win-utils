@@ -8,13 +8,17 @@ use crate::screenshot::{self, TIMER_TOAST_HIDE};
 use crate::snap::{self, TIMER_FALLBACK_POLL, TIMER_PLACEMENT_VERIFY, TIMER_SESSION};
 use crate::state::AppState;
 use crate::window_menu;
+use newborg_core::diagnostics::{
+    harvest_wer_reports, MAX_SIMULATE_HANG_MS, MIN_SIMULATE_HANG_MS, WER_HARVEST_DELAY_MS,
+};
 use newborg_core::drag::ResetReason;
 use newborg_core::duo::Arrangement;
-use newborg_core::health::HealthAction;
+use newborg_core::health::{HealthAction, RecoveryDecision, RecoveryTarget, RecoveryTrigger};
 use newborg_core::hotkeys::HotkeyAction;
 use newborg_core::ipc::TrayCommand;
 use newborg_core::raster::{draw_app_glyph, Canvas, Color};
 use newborg_core::window_menu::MenuItem;
+use newborg_platform::diagnostics::HangWatchdog;
 use newborg_platform::gdi::{create_icon_from_canvas, small_icon_size, HiconGuard};
 use newborg_platform::hotkey::HotkeySet;
 use newborg_platform::input::InputThread;
@@ -43,6 +47,7 @@ use std::rc::Rc;
 
 const TIMER_WATCHDOG: usize = 1;
 const TIMER_TOPOLOGY_SETTLE: usize = 2;
+const TIMER_WER_HARVEST: usize = 3;
 
 // Tray menu command IDs
 const CMD_TOGGLE_SNAP: u32 = 10;
@@ -63,7 +68,7 @@ fn build_tray_icon(system_light: bool, accent: Color) -> Option<HiconGuard> {
 }
 
 /// Spawns (or respawns) the dedicated input thread and installs hooks.
-pub fn spawn_input_thread(st: &mut AppState) {
+pub fn spawn_input_thread(st: &mut AppState) -> bool {
     if let Some(old) = st.input_thread.take() {
         old.stop();
     }
@@ -71,9 +76,48 @@ pub fn spawn_input_thread(st: &mut AppState) {
         Ok(it) => {
             st.input_thread = Some(it);
             log::info!("input thread started");
+            true
         }
         Err(e) => {
             log::error!("failed to start input thread: {e}");
+            false
+        }
+    }
+}
+
+/// Applies `RecoveryPolicy` rate limiting & exponential backoff before reinstalling/restarting
+/// the input thread (#31).
+fn try_recover_input_thread(
+    st: &mut AppState,
+    trigger: RecoveryTrigger,
+    rehook_first: bool,
+    label: &str,
+) {
+    let now = now_ms();
+    match st.recovery.decide(RecoveryTarget::InputThread, trigger, now) {
+        RecoveryDecision::Allow => {
+            let ok = if rehook_first {
+                match st.input_thread.as_ref() {
+                    Some(it) if it.rehook() => true,
+                    Some(_) => {
+                        log::warn!("recovery ({label}): rehook failed; restarting input thread");
+                        spawn_input_thread(st)
+                    }
+                    None => spawn_input_thread(st),
+                }
+            } else {
+                spawn_input_thread(st)
+            };
+            st.recovery.record_attempt(RecoveryTarget::InputThread, ok, now);
+        }
+        RecoveryDecision::RateLimited => {
+            log::warn!("recovery ({label}): rate-limited (too many reinstalls in window)");
+        }
+        RecoveryDecision::BackingOff { until_ms } => {
+            log::warn!(
+                "recovery ({label}): backing off for {} ms",
+                until_ms.saturating_sub(now)
+            );
         }
     }
 }
@@ -339,6 +383,12 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
             let _ = st.layouts.repair();
             let _ = st.profiles.repair();
         }
+        TrayCommand::SimulateHang { millis } => {
+            let ms = millis.clamp(MIN_SIMULATE_HANG_MS, MAX_SIMULATE_HANG_MS);
+            log::warn!("dev: simulating UI thread hang for {ms} ms");
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
+            log::warn!("dev: simulated UI thread hang complete");
+        }
     }
 }
 
@@ -347,7 +397,7 @@ fn handle_watchdog(st: &mut AppState) {
     if let Some(HealthAction::RestartInputThread) = st.health.check_input_thread(now) {
         log::warn!("recovery: input thread unresponsive to ping; restarting input thread");
         snap::reset(st, ResetReason::Watchdog);
-        spawn_input_thread(st);
+        try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog ping timeout");
     }
     st.ping_seq = st.ping_seq.wrapping_add(1);
     if let Some(it) = st.input_thread.as_ref() {
@@ -356,11 +406,11 @@ fn handle_watchdog(st: &mut AppState) {
         } else {
             log::warn!("recovery: PostThreadMessage ping failed; restarting input thread");
             snap::reset(st, ResetReason::Watchdog);
-            spawn_input_thread(st);
+            try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog ping failed");
         }
     } else {
         log::warn!("recovery: input thread missing; starting input thread");
-        spawn_input_thread(st);
+        try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog missing thread");
     }
     snap::handle_session_tick(st);
     let panics = guard::caught_panics();
@@ -373,14 +423,7 @@ fn handle_watchdog(st: &mut AppState) {
 fn recover_system_event(st: &mut AppState, reason: ResetReason, label: &str) {
     log::info!("recovery ({label}): resetting drag state and re-registering hooks");
     snap::reset(st, reason);
-    if let Some(it) = st.input_thread.as_ref() {
-        if !it.rehook() {
-            log::warn!("recovery ({label}): rehook failed; restarting input thread");
-            spawn_input_thread(st);
-        }
-    } else {
-        spawn_input_thread(st);
-    }
+    try_recover_input_thread(st, RecoveryTrigger::SystemEvent, true, label);
     st.refresh_monitors();
 }
 
@@ -462,6 +505,7 @@ impl ControllerHandler {
                     || wparam == TIMER_TOPOLOGY_SETTLE
                     || wparam == TIMER_IDENTIFY_HIDE
                     || wparam == TIMER_ACTION_TOAST_HIDE
+                    || wparam == TIMER_WER_HARVEST
                 {
                     set_timer(hwnd, wparam, 250);
                 }
@@ -518,7 +562,9 @@ impl WindowHandler for ControllerHandler {
                 Some(0)
             }
             WM_NB_PONG => {
-                self.app.borrow_mut().health.pong();
+                let mut st = self.app.borrow_mut();
+                st.health.pong();
+                st.recovery.record_healthy(RecoveryTarget::InputThread);
                 Some(0)
             }
             WM_NB_OPEN_SETTINGS => {
@@ -614,6 +660,24 @@ impl WindowHandler for ControllerHandler {
                         kill_timer(hwnd, TIMER_ACTION_TOAST_HIDE);
                         self.app.borrow_mut().action_toast.hide();
                     }
+                    TIMER_WER_HARVEST => {
+                        // One-shot 60 s after tray start: harvest WER Report.wer on a background
+                        // thread so startup and the UI thread are never blocked (no polling).
+                        kill_timer(hwnd, TIMER_WER_HARVEST);
+                        if let Some(archive_dir) = paths::wer_report_archive_dir() {
+                            let reports_dir = paths::reports_dir();
+                            let state_dir = paths::local_state_dir();
+                            let _ = std::thread::Builder::new()
+                                .name("newborg-wer-harvest".into())
+                                .spawn(move || {
+                                    let count =
+                                        harvest_wer_reports(&archive_dir, &reports_dir, &state_dir);
+                                    if count > 0 {
+                                        log::info!("diagnostics: harvested {count} WER report(s)");
+                                    }
+                                });
+                        }
+                    }
                     TIMER_TOPOLOGY_SETTLE => {
                         let fire = {
                             let mut st = self.app.borrow_mut();
@@ -683,6 +747,7 @@ impl WindowHandler for ControllerHandler {
                 kill_timer(hwnd, TIMER_IDENTIFY_HIDE);
                 kill_timer(hwnd, TIMER_ACTION_TOAST_HIDE);
                 kill_timer(hwnd, TIMER_TOPOLOGY_SETTLE);
+                kill_timer(hwnd, TIMER_WER_HARVEST);
                 unregister_session_notification(hwnd);
                 let mut st = self.app.borrow_mut();
                 snap::reset(&mut st, ResetReason::Shutdown);
@@ -766,8 +831,10 @@ pub fn run_tray_app() -> i32 {
 
         spawn_input_thread(&mut st);
         set_timer(ctrl_hwnd, TIMER_WATCHDOG, 5_000);
+        set_timer(ctrl_hwnd, TIMER_WER_HARVEST, WER_HARVEST_DELAY_MS);
     }
 
+    let _hang_watchdog = HangWatchdog::start(paths::reports_dir(), "newborg-win-utils");
     log::info!("Newborg Win Utils v{} ready", newborg_core::VERSION);
     newborg_platform::window::run_message_loop()
 }
