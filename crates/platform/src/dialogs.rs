@@ -4,7 +4,10 @@
 
 use crate::util::{from_wide, now_ms, wide, Hwnd};
 use crate::window::{create_window, destroy, kill_timer, set_timer, show, WindowHandler, WindowSpec};
-use newborg_core::duo::{CountdownState, KeepCountdown};
+use newborg_core::duo::{
+    keep_dialog_countdown, keep_dialog_title, CountdownState, KeepCountdown, KEEP_DIALOG_GO_BACK,
+    KEEP_DIALOG_KEEP,
+};
 use newborg_core::feedback::{parse_custom_size, CUSTOM_SIZE_INVALID};
 use newborg_core::geometry::PixelRect;
 use std::cell::{Cell, RefCell};
@@ -184,12 +187,12 @@ pub enum KeepRevertChoice {
     Revert,
 }
 
-const ID_KEEP: usize = 1001;
-const ID_REVERT: usize = 1002;
+const ID_KEEP: usize = 1; // IDOK: Return activates Keep Arrangement
+const ID_REVERT: usize = 2; // IDCANCEL: Esc activates Go Back
 const TIMER_COUNTDOWN: usize = 1;
 
 struct KeepRevertHandler {
-    preset: String,
+    heading: String,
     countdown: KeepCountdown,
     label: Cell<Hwnd>,
     choice: Cell<Option<KeepRevertChoice>>,
@@ -217,10 +220,7 @@ impl WindowHandler for KeepRevertHandler {
             WM_TIMER if wparam == TIMER_COUNTDOWN => {
                 match self.countdown.tick(now_ms()) {
                     CountdownState::Remaining(secs) => {
-                        let txt = wide(&format!(
-                            "Keep the \"{}\" display arrangement?\nReverting automatically in {} s…",
-                            self.preset, secs
-                        ));
+                        let txt = wide(&format!("{}\n{}", self.heading, keep_dialog_countdown(secs)));
                         let lbl = self.label.get();
                         if !lbl.is_null() {
                             // SAFETY: updating our own STATIC label with a NUL-terminated UTF-16 string.
@@ -246,11 +246,13 @@ impl WindowHandler for KeepRevertHandler {
     }
 }
 
-/// Shows a topmost 15-second Keep/Revert dialog on the primary display. Automatically returns
-/// [`KeepRevertChoice::Revert`] when the countdown reaches 0 or if the window is closed.
+/// Shows a topmost 15-second Keep / Go Back dialog on the primary display (Mac wording and button
+/// order: "Go Back" on the left / Esc, "Keep Arrangement" on the right / Return). Automatically
+/// returns [`KeepRevertChoice::Revert`] when the countdown reaches 0 or if the window is closed.
 pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
+    let heading = keep_dialog_title(preset_title);
     let handler = Rc::new(KeepRevertHandler {
-        preset: preset_title.to_string(),
+        heading: heading.clone(),
         countdown: KeepCountdown::start(now_ms()),
         label: Cell::new(Hwnd::NULL),
         choice: Cell::new(None),
@@ -262,7 +264,7 @@ pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
     let y = (sh - h) / 2;
     let spec = WindowSpec {
         class_name: "NewborgWinUtils.KeepRevert",
-        title: "Keep display changes?",
+        title: &heading,
         style: (WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE).0,
         ex_style: (WS_EX_TOPMOST | WS_EX_DLGMODALFRAME).0,
         x,
@@ -278,29 +280,27 @@ pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
         return KeepRevertChoice::Revert;
     };
     let font = create_ui_font(15);
-    let initial = format!(
-        "Keep the \"{preset_title}\" display arrangement?\nReverting automatically in {} s…",
-        KeepCountdown::SECONDS
-    );
+    let initial = format!("{heading}\n{}", keep_dialog_countdown(KeepCountdown::SECONDS));
     if let Some(lbl) = create_child(hwnd, "STATIC", &initial, 0, PixelRect::new(16, 16, 360, 48), 100, font) {
         handler.label.set(lbl);
     }
+    // Mac button order: "Go Back" (Esc) on the left, "Keep Arrangement" (Return) on the right.
     let _ = create_child(
         hwnd,
         "BUTTON",
-        "Keep changes",
-        (BS_DEFPUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(150, 74, 112, 30),
-        ID_KEEP as isize,
+        KEEP_DIALOG_GO_BACK,
+        (BS_PUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
+        PixelRect::new(16, 74, 104, 30),
+        ID_REVERT as isize,
         font,
     );
     let _ = create_child(
         hwnd,
         "BUTTON",
-        "Revert",
-        (BS_PUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
-        PixelRect::new(270, 74, 100, 30),
-        ID_REVERT as isize,
+        KEEP_DIALOG_KEEP,
+        (BS_DEFPUSHBUTTON | WS_TABSTOP.0 as i32) as u32,
+        PixelRect::new(224, 74, 148, 30),
+        ID_KEEP as isize,
         font,
     );
     show(hwnd, SW_SHOW.0);

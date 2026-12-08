@@ -1,5 +1,5 @@
 {
-  "description": "Duo arrangement planner: reference (primary) display, connection and preset -> desktop origins (physical px, keyed by display id) and mirrors (display -> master id or null), or an error kind. Left/Right/Tent ported from Mac DisplaysEngineTests; Top Strip follows the Windows spec (pair stacked above the primary).",
+  "description": "Duo arrangement planner: reference (primary) display, connection and preset -> desktop origins (physical px, keyed by display id), mirrors (display -> master id or null), and paths to deactivate, or an error kind. Matches Mac DisplaysEngineTests; Top Strip places only the upper screen above the main display and deactivates the lower screen when both are active.",
   "endpoints": {
     "reference": {
       "id": 1,
@@ -65,10 +65,10 @@
       "offset": 10,
       "expect": {
         "origins": {
-          "7": {"x": -194, "y": -2400},
-          "8": {"x": -194, "y": -1200}
+          "7": {"x": -194, "y": -1200}
         },
-        "mirrors": {"7": null, "8": null}
+        "mirrors": {"7": null},
+        "deactivate": [8]
       }
     },
     {
@@ -77,10 +77,22 @@
       "offset": 0,
       "expect": {
         "origins": {
-          "7": {"x": -204, "y": -2400},
-          "8": {"x": -204, "y": -1200}
+          "7": {"x": -204, "y": -1200}
         },
-        "mirrors": {"7": null, "8": null}
+        "mirrors": {"7": null},
+        "deactivate": [8]
+      }
+    },
+    {
+      "arrangement": "topStrip",
+      "connection": "upperOnly",
+      "offset": 0,
+      "expect": {
+        "origins": {
+          "7": {"x": -204, "y": -1200}
+        },
+        "mirrors": {"7": null},
+        "deactivate": []
       }
     },
     {
@@ -104,7 +116,7 @@
       "arrangement": "topStrip",
       "connection": "lowerOnly",
       "offset": 0,
-      "expect": {"error": "needsBothScreens"}
+      "expect": {"error": "needsUpperScreen"}
     },
     {
       "arrangement": "left",

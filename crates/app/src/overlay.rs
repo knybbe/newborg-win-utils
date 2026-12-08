@@ -2,14 +2,24 @@
 //! and a lightweight non-activating confirmation toast flyout.
 
 use newborg_core::display::MonitorInfo;
+use newborg_core::duo::{identify_labels, Endpoint, IDENTIFY_DURATION_MS};
 use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::layout::Zone;
 use newborg_core::raster::{Canvas, Color};
 use newborg_core::selection::ZoneSelection;
 use newborg_platform::gdi::{draw_text_on_canvas, TextAlign};
-use newborg_platform::layered::{create_clickthrough_overlay, LayeredSurface};
-use newborg_platform::window::wm::{SW_HIDE, SW_SHOWNOACTIVATE};
+use newborg_platform::layered::{
+    create_clickthrough_overlay, create_nonactivating_layered, LayeredSurface,
+};
+use newborg_platform::messages::WM_NB_UNDO_DUO;
+use newborg_platform::util::lparam_point;
+use newborg_platform::window::wm::{
+    MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_SETCURSOR,
+};
+use newborg_platform::window::{CursorKind, WindowHandler};
 use newborg_platform::{window, Hwnd};
+use std::cell::Cell;
+use std::rc::Rc;
 
 struct MonitorOverlay {
     device: String,
@@ -302,5 +312,254 @@ impl ToastFlyout {
         if let Some(h) = self.hwnd.take() {
             window::destroy(h);
         }
+    }
+}
+
+/// Numbered layered overlays shown on every connected screen for 8 seconds during Duo setup (#38).
+#[derive(Default)]
+pub struct IdentifyOverlays {
+    hwnds: Vec<Hwnd>,
+}
+
+impl IdentifyOverlays {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn hwnds(&self) -> Vec<Hwnd> {
+        self.hwnds.iter().copied().filter(|&h| window::is_window(h)).collect()
+    }
+
+    pub fn show_for(
+        &mut self,
+        endpoints: &[Endpoint],
+        monitors: &[MonitorInfo],
+        accent: Color,
+        owner: Hwnd,
+        timer_id: usize,
+    ) {
+        self.destroy();
+        if endpoints.is_empty() {
+            return;
+        }
+        let labels = identify_labels(endpoints);
+        for (id, label) in labels {
+            let Some(ep) = endpoints.iter().find(|e| e.id == id) else { continue };
+            if !ep.bounds.is_positive() {
+                continue;
+            }
+            let scale = monitors
+                .iter()
+                .find(|m| m.bounds == ep.bounds || m.bounds.contains_point(ep.bounds.center()))
+                .map(|m| m.scale_percent)
+                .unwrap_or(100);
+            let w = scale_px(320, scale).min((ep.bounds.width - 32).max(160));
+            let h = scale_px(240, scale).min((ep.bounds.height - 32).max(120));
+            let x = ep.bounds.x + (ep.bounds.width - w) / 2;
+            let y = ep.bounds.y + (ep.bounds.height - h) / 2;
+
+            let Ok(hwnd) = create_clickthrough_overlay("NewborgWinUtils.Identify", x, y, w, h) else {
+                continue;
+            };
+            let mut canvas = Canvas::new(w, h);
+            let bg = PixelRect::new(0, 0, w, h);
+            let radius = scale_px(24, scale) as f32;
+            canvas.fill_rounded_rect(&bg, radius, Color::rgba(22, 24, 30, 236));
+            canvas.stroke_rounded_rect(&bg, radius, scale_px(3, scale).max(2) as f32, accent.with_alpha(230));
+
+            let num_h = (h * 56) / 100;
+            let num_rect = PixelRect::new(0, scale_px(16, scale), w, num_h);
+            draw_text_on_canvas(
+                &mut canvas,
+                &label,
+                &num_rect,
+                scale_px(116, scale).min(num_h - 8),
+                true,
+                TextAlign::Center,
+                Color::WHITE,
+            );
+
+            let subtitle = if ep.is_reference {
+                format!("{} (Main)", ep.name)
+            } else {
+                ep.name.clone()
+            };
+            let name_y = scale_px(16, scale) + num_h;
+            let name_rect = PixelRect::new(scale_px(18, scale), name_y, w - scale_px(36, scale), h - name_y - scale_px(14, scale));
+            draw_text_on_canvas(
+                &mut canvas,
+                &subtitle,
+                &name_rect,
+                scale_px(18, scale),
+                false,
+                TextAlign::Center,
+                Color::rgba(216, 222, 232, 255),
+            );
+
+            let mut surface = LayeredSurface::new();
+            if surface.present(hwnd, PixelPoint::new(x, y), &canvas).is_ok() {
+                window::show(hwnd, SW_SHOWNOACTIVATE.0);
+                LayeredSurface::show_topmost_noactivate(hwnd);
+                self.hwnds.push(hwnd);
+            } else {
+                window::destroy(hwnd);
+            }
+        }
+        if !self.hwnds.is_empty() {
+            window::set_timer(owner, timer_id, IDENTIFY_DURATION_MS);
+        }
+    }
+
+    pub fn hide(&mut self) {
+        self.destroy();
+    }
+
+    pub fn destroy(&mut self) {
+        for h in self.hwnds.drain(..) {
+            window::destroy(h);
+        }
+    }
+}
+
+struct ActionToastHandler {
+    owner: Hwnd,
+    button_rect: Cell<PixelRect>,
+}
+
+impl WindowHandler for ActionToastHandler {
+    fn on_message(&self, hwnd: Hwnd, msg: u32, _wparam: usize, lparam: isize) -> Option<isize> {
+        match msg {
+            WM_MOUSEACTIVATE => Some(MA_NOACTIVATE as isize),
+            WM_SETCURSOR => {
+                window::set_cursor(CursorKind::Hand);
+                Some(1)
+            }
+            WM_LBUTTONUP => {
+                let pt = lparam_point(lparam);
+                if self.button_rect.get().contains_point(pt) {
+                    window::show(hwnd, SW_HIDE.0);
+                    window::post(self.owner, WM_NB_UNDO_DUO, 0, 0);
+                } else {
+                    window::show(hwnd, SW_HIDE.0);
+                }
+                Some(0)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Non-activating clickable toast with a right-aligned "Undo" pill button (used after automatic
+/// Duo arrangement restore, #42). Auto-hides after 6 seconds.
+#[derive(Default)]
+pub struct ActionToast {
+    hwnd: Option<Hwnd>,
+    handler: Option<Rc<ActionToastHandler>>,
+    surface: LayeredSurface,
+    canvas: Canvas,
+}
+
+impl ActionToast {
+    pub const DURATION_MS: u32 = 6_000;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn hwnd(&self) -> Option<Hwnd> {
+        self.hwnd.filter(|&h| window::is_window(h))
+    }
+
+    pub fn show(
+        &mut self,
+        text: &str,
+        button_label: &str,
+        monitor: &MonitorInfo,
+        accent: Color,
+        owner: Hwnd,
+        timer_id: usize,
+    ) {
+        let btn_w = scale_px(76, monitor.scale_percent);
+        let btn_h = scale_px(30, monitor.scale_percent);
+        let pad = scale_px(14, monitor.scale_percent);
+        let chars = text.chars().count() as i32;
+        let text_w = scale_px((chars * 8 + 20).clamp(150, 360), monitor.scale_percent);
+        let max_w = (monitor.work.width - 32).max(260);
+        let w = (pad + text_w + pad + btn_w + pad).min(max_w);
+        let h = scale_px(48, monitor.scale_percent);
+        let margin = scale_px(20, monitor.scale_percent);
+        let x = monitor.work.max_x() - w - margin;
+        let y = monitor.work.max_y() - h - margin;
+
+        let btn_rect = PixelRect::new(w - pad - btn_w, (h - btn_h) / 2, btn_w, btn_h);
+
+        let hwnd = match self.hwnd() {
+            Some(h) => {
+                if let Some(handler) = &self.handler {
+                    handler.button_rect.set(btn_rect);
+                }
+                h
+            }
+            None => {
+                let handler = Rc::new(ActionToastHandler { owner, button_rect: Cell::new(btn_rect) });
+                match create_nonactivating_layered("NewborgWinUtils.ActionToast", x, y, w, h, handler.clone()) {
+                    Ok(h) => {
+                        self.hwnd = Some(h);
+                        self.handler = Some(handler);
+                        h
+                    }
+                    Err(e) => {
+                        log::warn!("action toast creation failed: {e}");
+                        return;
+                    }
+                }
+            }
+        };
+
+        self.canvas.resize(w, h);
+        let bg = PixelRect::new(0, 0, w, h);
+        self.canvas.fill_rounded_rect(&bg, 10.0, Color::rgba(28, 28, 32, 240));
+        self.canvas.stroke_rounded_rect(&bg, 10.0, 1.5, accent.with_alpha(210));
+
+        let text_r = PixelRect::new(pad, 0, (btn_rect.x - pad * 2).max(40), h);
+        draw_text_on_canvas(
+            &mut self.canvas,
+            text,
+            &text_r,
+            scale_px(14, monitor.scale_percent),
+            false,
+            TextAlign::Left,
+            Color::WHITE,
+        );
+
+        self.canvas.fill_rounded_rect(&btn_rect, 6.0, accent.with_alpha(225));
+        draw_text_on_canvas(
+            &mut self.canvas,
+            button_label,
+            &btn_rect,
+            scale_px(13, monitor.scale_percent),
+            true,
+            TextAlign::Center,
+            Color::WHITE,
+        );
+
+        if self.surface.present(hwnd, PixelPoint::new(x, y), &self.canvas).is_ok() {
+            window::show(hwnd, SW_SHOWNOACTIVATE.0);
+            LayeredSurface::show_topmost_noactivate(hwnd);
+            window::set_timer(owner, timer_id, Self::DURATION_MS);
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if let Some(h) = self.hwnd() {
+            window::show(h, SW_HIDE.0);
+        }
+    }
+
+    pub fn destroy(&mut self) {
+        if let Some(h) = self.hwnd.take() {
+            window::destroy(h);
+        }
+        self.handler = None;
     }
 }

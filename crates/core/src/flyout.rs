@@ -311,7 +311,15 @@ pub struct ArrangementTileState {
 pub fn arrangement_tile_state(conn: &DuoConnection, arr: Arrangement) -> ArrangementTileState {
     match conn {
         DuoConnection::Both(_, _) => ArrangementTileState { enabled: true, disabled_reason: None },
-        DuoConnection::UpperOnly(_) | DuoConnection::LowerOnly(_) => match arr {
+        DuoConnection::UpperOnly(_) => match arr {
+            Arrangement::Left | Arrangement::Right | Arrangement::TopStrip => {
+                ArrangementTileState { enabled: true, disabled_reason: None }
+            }
+            Arrangement::Tent => {
+                ArrangementTileState { enabled: false, disabled_reason: Some("Needs both screens") }
+            }
+        },
+        DuoConnection::LowerOnly(_) => match arr {
             Arrangement::Left | Arrangement::Right => {
                 ArrangementTileState { enabled: true, disabled_reason: None }
             }
@@ -319,7 +327,7 @@ pub fn arrangement_tile_state(conn: &DuoConnection, arr: Arrangement) -> Arrange
                 ArrangementTileState { enabled: false, disabled_reason: Some("Needs both screens") }
             }
             Arrangement::TopStrip => {
-                ArrangementTileState { enabled: false, disabled_reason: Some("Needs both screens") }
+                ArrangementTileState { enabled: false, disabled_reason: Some("Needs the upper screen") }
             }
         },
         DuoConnection::NotEnrolled | DuoConnection::Absent | DuoConnection::Ambiguous => {
@@ -641,14 +649,25 @@ mod tests {
         assert!(duo_connection_text(&DuoConnection::NotEnrolled, None).starts_with("Tell Newborg"));
         assert!(duo_connection_text(&DuoConnection::Ambiguous, None).contains("same identity"));
 
-        // Tile availability
-        let one = DuoConnection::UpperOnly(u.clone());
-        assert!(arrangement_tile_state(&one, Arrangement::Left).enabled);
-        assert!(arrangement_tile_state(&one, Arrangement::Right).enabled);
-        assert!(!arrangement_tile_state(&one, Arrangement::Tent).enabled);
-        assert!(arrangement_tile_state(&one, Arrangement::Tent).disabled_reason.is_some());
-        assert!(!arrangement_tile_state(&one, Arrangement::TopStrip).enabled);
-        assert!(arrangement_tile_state(&one, Arrangement::TopStrip).disabled_reason.is_some());
+        // Tile availability: UpperOnly allows Left, Right, TopStrip (not Tent).
+        let one_u = DuoConnection::UpperOnly(u.clone());
+        assert!(arrangement_tile_state(&one_u, Arrangement::Left).enabled);
+        assert!(arrangement_tile_state(&one_u, Arrangement::Right).enabled);
+        assert!(!arrangement_tile_state(&one_u, Arrangement::Tent).enabled);
+        assert!(arrangement_tile_state(&one_u, Arrangement::Tent).disabled_reason.is_some());
+        assert!(arrangement_tile_state(&one_u, Arrangement::TopStrip).enabled);
+        assert_eq!(arrangement_tile_state(&one_u, Arrangement::TopStrip).disabled_reason, None);
+
+        // LowerOnly allows Left, Right (not Tent or TopStrip).
+        let one_l = DuoConnection::LowerOnly(l.clone());
+        assert!(arrangement_tile_state(&one_l, Arrangement::Left).enabled);
+        assert!(arrangement_tile_state(&one_l, Arrangement::Right).enabled);
+        assert!(!arrangement_tile_state(&one_l, Arrangement::Tent).enabled);
+        assert!(!arrangement_tile_state(&one_l, Arrangement::TopStrip).enabled);
+        assert_eq!(
+            arrangement_tile_state(&one_l, Arrangement::TopStrip).disabled_reason,
+            Some("Needs the upper screen")
+        );
 
         let both = DuoConnection::Both(u, l);
         for arr in Arrangement::ALL {

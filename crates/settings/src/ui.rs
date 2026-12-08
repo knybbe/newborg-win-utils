@@ -7,7 +7,7 @@ use crate::data::{
     SettingsModel,
 };
 use newborg_core::conflicts::FancyZonesConflict;
-use newborg_core::duo::Arrangement;
+use newborg_core::duo::{self, Arrangement};
 use newborg_core::features::{self, Module};
 use newborg_core::flyout::{self, DuoBadgeKind, ThemeOverride};
 use newborg_core::gridtransfer::ADJUSTED_NOTE;
@@ -134,7 +134,16 @@ pub enum Msg {
     // Displays
     ToggleDisplays(bool),
     ApplyDuo(Arrangement),
+    IdentifyDuoScreens,
+    PickDuoUpper(Option<usize>),
+    PickDuoLower(Option<usize>),
+    SaveDuoScreens,
+    ForgetDuoScreens,
     SwapDuo,
+    ToggleDuoAutoRestore(bool),
+    SetTopStripOffset(f64),
+    CopyDisplayDiagnostics,
+    OpenDisplaySettings,
     // About & Updates
     CheckForUpdates,
     UpdatesChecked(UpdateCheckResult),
@@ -277,10 +286,26 @@ impl Component for SettingsApp {
                 self.model.refresh_hardware();
             }
             Msg::ApplyDuo(arr) => self.model.notify_tray(&TrayCommand::ApplyDuoPreset { arrangement: arr }),
-            Msg::SwapDuo => {
-                self.model.notify_tray(&TrayCommand::SwapDuoScreens);
-                self.model.refresh_hardware();
+            Msg::IdentifyDuoScreens => self.model.identify_duo_screens(),
+            Msg::PickDuoUpper(idx) => {
+                self.model.duo_pick_upper = idx
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| self.model.duo.externals.get(i))
+                    .map(|e| e.id);
             }
+            Msg::PickDuoLower(idx) => {
+                self.model.duo_pick_lower = idx
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| self.model.duo.externals.get(i))
+                    .map(|e| e.id);
+            }
+            Msg::SaveDuoScreens => self.model.save_duo_enrollment(),
+            Msg::ForgetDuoScreens => self.model.forget_duo_enrollment(),
+            Msg::SwapDuo => self.model.swap_duo_enrollment(),
+            Msg::ToggleDuoAutoRestore(on) => self.model.set_duo_auto_restore(on),
+            Msg::SetTopStripOffset(v) => self.model.set_top_strip_offset(v.round() as i32),
+            Msg::CopyDisplayDiagnostics => self.model.copy_display_diagnostics(),
+            Msg::OpenDisplaySettings => self.model.open_display_settings(),
             Msg::CheckForUpdates => {
                 if !self.model.update_checking {
                     self.model.update_checking = true;
@@ -394,7 +419,7 @@ impl Component for SettingsApp {
                     .spacing(16.0)
                     .margin(Thickness::uniform(24.0))
                     .max_width(760.0)
-                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .horizontal_alignment(HorizontalAlignment::Stretch)
                     .keyed_children(body_items),
             );
 
@@ -975,6 +1000,7 @@ impl SettingsApp {
                 "Screenshot",
                 "Capture windows or regions directly to the clipboard and optional folder.",
             ),
+            section_heading_icon("Capture", Symbol::Camera),
             setting_row(
                 "Enable Screenshot",
                 "Allow window and region capture via tray menu and hotkeys.",
@@ -1026,9 +1052,9 @@ impl SettingsApp {
                     .selected_index(aspect_idx)
                     .on_selection_changed(cx.callback(Msg::SetRegionAspect)),
             ),
-            section_heading(EXACT_SIZE_TITLE),
+            section_heading_icon(EXACT_SIZE_TITLE, Symbol::Crop),
             card(StackPanel::new().spacing(4.0).keyed_children(preset_views)),
-            section_heading("Global hotkeys"),
+            section_heading_icon("Global hotkeys", Symbol::Keyboard),
             StackPanel::new().spacing(8.0).keyed_children(hotkey_cards),
         ))
     }
@@ -1050,12 +1076,16 @@ impl SettingsApp {
                             .vertical_alignment(VerticalAlignment::Center)
                             .text("Enabled")
                             .font_weight(FontWeight::SEMI_BOLD),
-                        ToggleSwitch::new()
+                        Border::new()
                             .grid_column(1)
                             .vertical_alignment(VerticalAlignment::Center)
-                            .automation_name("Enabled")
-                            .is_on(wm.enabled)
-                            .on_toggled(cx.callback(Msg::ToggleWindowMenu)),
+                            .horizontal_alignment(HorizontalAlignment::Right)
+                            .content(
+                                ToggleSwitch::new()
+                                    .automation_name("Enabled")
+                                    .is_on(wm.enabled)
+                                    .on_toggled(cx.callback(Msg::ToggleWindowMenu)),
+                            ),
                     ),
                 ),
             ),
@@ -1068,13 +1098,18 @@ impl SettingsApp {
                             .vertical_alignment(VerticalAlignment::Center)
                             .text("Shortcut")
                             .font_weight(FontWeight::SEMI_BOLD),
-                        ComboBox::new()
+                        Border::new()
                             .grid_column(1)
-                            .automation_name("Shortcut")
-                            .width(200.0)
-                            .items_source(sc_labels)
-                            .selected_index(sc_idx)
-                            .on_selection_changed(cx.callback(Msg::SetWindowMenuShortcut)),
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .horizontal_alignment(HorizontalAlignment::Right)
+                            .content(
+                                ComboBox::new()
+                                    .automation_name("Shortcut")
+                                    .width(200.0)
+                                    .items_source(sc_labels)
+                                    .selected_index(sc_idx)
+                                    .on_selection_changed(cx.callback(Msg::SetWindowMenuShortcut)),
+                            ),
                     ),
                 ),
             ),
@@ -1123,6 +1158,8 @@ impl SettingsApp {
 
     fn view_displays(&self, cx: &mut ViewContext<Self>) -> View {
         let enabled = self.model.settings.value.displays.enabled;
+        let profiles = &self.model.profiles.value;
+        let duo = &self.model.duo;
         let screen_rows: Vec<KeyedView> = self
             .model
             .monitors
@@ -1143,7 +1180,131 @@ impl SettingsApp {
             })
             .collect();
 
-        let duo = &self.model.duo;
+        // #38 Your Duo screens (Identify, Upper/Lower ComboBoxes, Save, Forget, Swap).
+        let mut picker_labels = vec!["Choose…".to_string()];
+        picker_labels.extend(duo.externals.iter().map(|e| format!("{} · {}", e.label, e.name)));
+        let upper_idx = self
+            .model
+            .duo_pick_upper
+            .and_then(|id| duo.externals.iter().position(|e| e.id == id))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let lower_idx = self
+            .model
+            .duo_pick_lower
+            .and_then(|id| duo.externals.iter().position(|e| e.id == id))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let can_save = self.model.duo_pick_upper.is_some()
+            && self.model.duo_pick_lower.is_some()
+            && self.model.duo_pick_upper != self.model.duo_pick_lower;
+        let can_swap = profiles.enrollment.is_some() || duo.proposed_pair.is_some();
+
+        let mut setup_items: Vec<KeyedView> = vec![KeyedView::new(
+            "intro",
+            TextBlock::new().text(duo::DUO_SETUP_INTRO).font_size(13.0).text_wrapping(TextWrapping::Wrap),
+        )];
+        if let Some(warn) = duo::external_screens_warning(duo.externals.len()) {
+            setup_items.push(KeyedView::new(
+                "ext-warn",
+                TextBlock::new()
+                    .text(warn)
+                    .font_size(12.0)
+                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                    .text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+        setup_items.push(KeyedView::new(
+            "identify",
+            Button::new()
+                .automation_name("Identify Screens")
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .is_enabled(duo.total_screens > 0)
+                .on_click(cx.message(Msg::IdentifyDuoScreens))
+                .content("Identify Screens"),
+        ));
+        setup_items.push(KeyedView::new(
+            "pick-upper",
+            Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(16.0).children((
+                TextBlock::new()
+                    .grid_column(0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text("Upper screen")
+                    .font_weight(FontWeight::SEMI_BOLD),
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .content(
+                        ComboBox::new()
+                            .automation_name("Upper screen")
+                            .width(240.0)
+                            .items_source(picker_labels.clone())
+                            .selected_index(upper_idx)
+                            .on_selection_changed(cx.callback(Msg::PickDuoUpper)),
+                    ),
+            )),
+        ));
+        setup_items.push(KeyedView::new(
+            "pick-lower",
+            Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(16.0).children((
+                TextBlock::new()
+                    .grid_column(0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text("Lower screen")
+                    .font_weight(FontWeight::SEMI_BOLD),
+                Border::new()
+                    .grid_column(1)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .horizontal_alignment(HorizontalAlignment::Right)
+                    .content(
+                        ComboBox::new()
+                            .automation_name("Lower screen")
+                            .width(240.0)
+                            .items_source(picker_labels)
+                            .selected_index(lower_idx)
+                            .on_selection_changed(cx.callback(Msg::PickDuoLower)),
+                    ),
+            )),
+        ));
+        let mut setup_btns: Vec<KeyedView> = vec![KeyedView::new(
+            "save",
+            Button::new()
+                .automation_name("Save Duo Screens")
+                .style(ButtonStyle::Accent)
+                .is_enabled(can_save)
+                .on_click(cx.message(Msg::SaveDuoScreens))
+                .content("Save Duo Screens"),
+        )];
+        if profiles.enrollment.is_some() {
+            setup_btns.push(KeyedView::new(
+                "forget",
+                Button::new()
+                    .automation_name("Forget Duo screens")
+                    .on_click(cx.message(Msg::ForgetDuoScreens))
+                    .content("Forget"),
+            ));
+        }
+        setup_btns.push(KeyedView::new(
+            "swap",
+            Button::new()
+                .automation_name("Swap upper and lower screens")
+                .is_enabled(can_swap)
+                .on_click(cx.message(Msg::SwapDuo))
+                .content("Swap upper / lower"),
+        ));
+        setup_items.push(KeyedView::new(
+            "setup-btns",
+            StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).keyed_children(setup_btns),
+        ));
+        if let Some(status) = &self.model.duo_status {
+            setup_items.push(KeyedView::new(
+                "setup-status",
+                TextBlock::new().text(status.clone()).font_size(12.0).text_wrapping(TextWrapping::Wrap),
+            ));
+        }
+
+        // #39, #40 Connection status + 2×2 arrangement tiles.
         let conn_text = if enabled {
             flyout::duo_connection_text(&duo.connection, duo.remembered)
         } else {
@@ -1189,6 +1350,9 @@ impl SettingsApp {
         }
 
         let tiles = duo_tiles_grid(duo, enabled, |arr| cx.message(Msg::ApplyDuo(arr)));
+        let offset = duo::clamp_top_strip_offset(profiles.top_strip_offset);
+        let copy_label =
+            if self.model.duo_diagnostics_copied { "Copied" } else { "Copy Display Diagnostics" };
 
         let items: Vec<KeyedView> = vec![
             KeyedView::new(
@@ -1199,32 +1363,98 @@ impl SettingsApp {
                 "enable",
                 setting_row(
                     "Enable Displays presets",
-                    "Arrange the Duo screens with one click. Changes revert automatically after 15 seconds unless you click Keep.",
+                    "Arrange the Duo screens with one click. Changes go back automatically after 15 seconds unless you click Keep Arrangement.",
                     ToggleSwitch::new()
                         .automation_name("Enable Displays presets")
                         .is_on(enabled)
                         .on_toggled(cx.callback(Msg::ToggleDisplays)),
                 ),
             ),
-            KeyedView::new("screens_hdr", section_heading_icon("Detected screens", Symbol::Video)),
+            KeyedView::new("setup_hdr", section_heading_icon("Your Duo screens", Symbol::Video)),
+            KeyedView::new("setup_card", card(StackPanel::new().spacing(10.0).keyed_children(setup_items))),
+            KeyedView::new("presets_hdr", section_heading_icon("Zenbook Duo", Symbol::DockBottom)),
+            KeyedView::new("duo_status", card(StackPanel::new().spacing(6.0).keyed_children(duo_card_items))),
+            KeyedView::new("duo_tiles", tiles),
+            KeyedView::new("auto_hdr", section_heading_icon("Automatic restore", Symbol::Sync)),
+            KeyedView::new(
+                "auto_card",
+                setting_row(
+                    duo::AUTO_RESTORE_TOGGLE_LABEL,
+                    duo::AUTO_RESTORE_NOTE,
+                    ToggleSwitch::new()
+                        .automation_name(duo::AUTO_RESTORE_TOGGLE_LABEL)
+                        .is_on(profiles.auto_restore)
+                        .on_toggled(cx.callback(Msg::ToggleDuoAutoRestore)),
+                ),
+            ),
+            KeyedView::new("top_hdr", section_heading_icon("Top Strip", Symbol::AlignCenter)),
+            KeyedView::new(
+                "top_card",
+                card(StackPanel::new().spacing(8.0).children((
+                    Grid::new()
+                        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Pixel(64.0)])
+                        .column_spacing(12.0)
+                        .children((
+                            TextBlock::new()
+                                .grid_column(0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .text("Horizontal offset")
+                                .font_weight(FontWeight::SEMI_BOLD),
+                            Slider::new()
+                                .grid_column(1)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .horizontal_alignment(HorizontalAlignment::Stretch)
+                                .automation_name("Top Strip horizontal offset")
+                                .minimum(f64::from(duo::TOP_STRIP_OFFSET_MIN))
+                                .maximum(f64::from(duo::TOP_STRIP_OFFSET_MAX))
+                                .step_frequency(f64::from(duo::TOP_STRIP_OFFSET_STEP))
+                                .value(f64::from(offset))
+                                .on_value_changed(cx.callback(Msg::SetTopStripOffset)),
+                            TextBlock::new()
+                                .grid_column(2)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .horizontal_alignment(HorizontalAlignment::Right)
+                                .text(format!("{offset} px")),
+                        )),
+                    TextBlock::new()
+                        .text(duo::TOP_STRIP_NOTE)
+                        .font_size(12.0)
+                        .text_wrapping(TextWrapping::Wrap),
+                ))),
+            ),
+            KeyedView::new("diag_hdr", section_heading_icon("Troubleshooting", Symbol::Repair)),
+            KeyedView::new(
+                "diag_card",
+                card(StackPanel::new().spacing(8.0).children((
+                    StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                        Button::new()
+                            .automation_name("Copy Display Diagnostics")
+                            .on_click(cx.message(Msg::CopyDisplayDiagnostics))
+                            .content(copy_label),
+                        Button::new()
+                            .automation_name("Open Display settings")
+                            .on_click(cx.message(Msg::OpenDisplaySettings))
+                            .content("Open Display settings"),
+                    )),
+                    TextBlock::new()
+                        .text(duo::DIAGNOSTICS_PRIVACY_NOTE)
+                        .font_size(12.0)
+                        .text_wrapping(TextWrapping::Wrap),
+                ))),
+            ),
+            KeyedView::new("screens_hdr", section_heading_icon("Detected screens", Symbol::Refresh)),
             KeyedView::new(
                 "screens_card",
                 card(
                     StackPanel::new().spacing(8.0).children((
                         StackPanel::new().spacing(4.0).keyed_children(screen_rows),
-                        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                            Button::new().on_click(cx.message(Msg::Refresh)).content("Refresh displays"),
-                            Button::new()
-                                .is_enabled(duo.upper.is_some() && duo.lower.is_some())
-                                .on_click(cx.message(Msg::SwapDuo))
-                                .content("Swap upper / lower"),
-                        )),
+                        Button::new()
+                            .horizontal_alignment(HorizontalAlignment::Left)
+                            .on_click(cx.message(Msg::Refresh))
+                            .content("Refresh displays"),
                     )),
                 ),
             ),
-            KeyedView::new("presets_hdr", section_heading_icon("Zenbook Duo", Symbol::DockBottom)),
-            KeyedView::new("duo_status", card(StackPanel::new().spacing(6.0).keyed_children(duo_card_items))),
-            KeyedView::new("duo_tiles", tiles),
         ];
 
         StackPanel::new().spacing(8.0).keyed_children(items)
@@ -1699,15 +1929,6 @@ fn page_header(title: &str, subtitle: &str) -> View {
     ))
 }
 
-fn section_heading(title: &str) -> View {
-    TextBlock::new()
-        .text(title)
-        .font_size(15.0)
-        .font_weight(FontWeight::SEMI_BOLD)
-        .margin(Thickness::new(0.0, 12.0, 0.0, 4.0))
-        .into()
-}
-
 fn section_heading_icon(title: &str, symbol: Symbol) -> View {
     StackPanel::new()
         .orientation(Orientation::Horizontal)
@@ -1725,6 +1946,7 @@ fn section_heading_icon(title: &str, symbol: Symbol) -> View {
 
 fn card(content: impl Into<View>) -> View {
     Border::new()
+        .horizontal_alignment(HorizontalAlignment::Stretch)
         .background(ThemeBrush::CardBackground)
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(Thickness::uniform(1.0))

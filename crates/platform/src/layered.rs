@@ -116,6 +116,33 @@ pub fn create_clickthrough_overlay(class_name: &str, x: i32, y: i32, w: i32, h: 
     create_window(&spec, Rc::new(PassiveHandler)).map_err(|e| format!("create overlay failed: {e}"))
 }
 
+/// Creates a topmost, non-activating, clickable layered window (receives mouse clicks without
+/// stealing foreground focus; used for actionable toasts such as auto-restore Undo).
+pub fn create_nonactivating_layered(
+    class_name: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    handler: Rc<dyn WindowHandler>,
+) -> Result<Hwnd, String> {
+    let spec = WindowSpec {
+        class_name,
+        title: "",
+        style: WS_POPUP.0,
+        ex_style: (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST).0,
+        x,
+        y,
+        width: w.max(1),
+        height: h.max(1),
+        parent: Hwnd::NULL,
+        message_only: false,
+        black_background: true,
+        icon: None,
+    };
+    create_window(&spec, handler).map_err(|e| format!("create non-activating layered window failed: {e}"))
+}
+
 /// Creates an interactive topmost layered window (receives mouse/keyboard input; used for the
 /// region-capture overlay and full-screen layout editor).
 pub fn create_interactive_layered(

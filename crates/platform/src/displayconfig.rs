@@ -7,19 +7,27 @@
 
 use crate::util::from_wide;
 use newborg_core::duo::{
-    DisplayBackendError, DisplayConfigBackend, DisplaySnapshot, Endpoint, EndpointIdentity,
+    DiagModeInfo, DiagPathInfo, DisplayBackendError, DisplayConfigBackend, DisplaySnapshot, Endpoint,
+    EndpointIdentity,
 };
 use newborg_core::geometry::{PixelPoint, PixelRect};
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, SetDisplayConfig,
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
     DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
-    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-    DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS, SDC_ALLOW_CHANGES, SDC_APPLY,
-    SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE, SET_DISPLAY_CONFIG_FLAGS,
+    DISPLAYCONFIG_MODE_INFO_TYPE_TARGET, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_OTHER, DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED,
+    DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EXTERNAL, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    DISPLAYCONFIG_TARGET_DEVICE_NAME, DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, QDC_ONLY_ACTIVE_PATHS,
+    SDC_ALLOW_CHANGES, SDC_APPLY, SDC_SAVE_TO_DATABASE, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SDC_VALIDATE,
+    SET_DISPLAY_CONFIG_FLAGS,
 };
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LUID};
+use windows::Win32::Graphics::Gdi::{DISPLAYCONFIG_PATH_ACTIVE, DISPLAYCONFIG_PATH_MODE_IDX_INVALID};
 
 /// Facts about one active display target.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +59,24 @@ pub struct DisplayConfig {
 
 fn same_luid(a: &LUID, b: &LUID) -> bool {
     a.LowPart == b.LowPart && a.HighPart == b.HighPart
+}
+
+fn output_technology_name(tech: DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY) -> String {
+    match tech {
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL => "Internal".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EMBEDDED => "DisplayPortEmbedded".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL => "DisplayPortExternal".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HDMI => "HDMI".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DVI => "DVI".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_HD15 => "VGA".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_LVDS => "LVDS".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EMBEDDED => "UDIEmbedded".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_UDI_EXTERNAL => "UDIExternal".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_MIRACAST => "Miracast".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_WIRED => "IndirectWired".into(),
+        DISPLAYCONFIG_OUTPUT_TECHNOLOGY_OTHER => "Other".into(),
+        other => format!("Tech({})", other.0),
+    }
 }
 
 impl DisplayConfig {
@@ -241,6 +267,123 @@ impl DisplayConfig {
         }
         s
     }
+
+    /// Removes the specified path indices (deactivating those displays in `SetDisplayConfig`) and
+    /// compacts `self.modes` so every surviving path keeps valid `modeInfoIdx` references.
+    pub fn remove_paths_and_compact(&mut self, remove_indices: &[usize]) {
+        if remove_indices.is_empty() {
+            return;
+        }
+        let mut kept_paths: Vec<DISPLAYCONFIG_PATH_INFO> = self
+            .paths
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !remove_indices.contains(i))
+            .map(|(_, p)| *p)
+            .collect();
+        let mut new_modes: Vec<DISPLAYCONFIG_MODE_INFO> = Vec::with_capacity(self.modes.len());
+        let mut remap: Vec<Option<u32>> = vec![None; self.modes.len()];
+        let mut map_idx = |old: u32| -> u32 {
+            if old == DISPLAYCONFIG_PATH_MODE_IDX_INVALID {
+                return DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+            let oi = old as usize;
+            if oi >= self.modes.len() {
+                return DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            }
+            if let Some(mapped) = remap[oi] {
+                return mapped;
+            }
+            let ni = new_modes.len() as u32;
+            new_modes.push(self.modes[oi]);
+            remap[oi] = Some(ni);
+            ni
+        };
+        for p in &mut kept_paths {
+            // SAFETY: classic modeInfoIdx layout (QDC_ONLY_ACTIVE_PATHS without virtual-mode flag).
+            unsafe {
+                p.sourceInfo.Anonymous.modeInfoIdx = map_idx(p.sourceInfo.Anonymous.modeInfoIdx);
+                p.targetInfo.Anonymous.modeInfoIdx = map_idx(p.targetInfo.Anonymous.modeInfoIdx);
+            }
+        }
+        self.paths = kept_paths;
+        self.modes = new_modes;
+    }
+
+    /// Collects sanitized `QueryDisplayConfig` path and mode summaries for diagnostics (#44).
+    /// Deliberately omits serial numbers and raw monitor device paths.
+    pub fn diagnostics_data(&self) -> (Vec<DiagPathInfo>, Vec<DiagModeInfo>) {
+        let targets = self.targets();
+        let diag_paths = targets
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let p = self.paths[i];
+                let mirror_of = targets
+                    .iter()
+                    .find(|o| {
+                        o.path_index < t.path_index && o.source_id == t.source_id && o.adapter == t.adapter
+                    })
+                    .map(|o| o.path_index as u32);
+                DiagPathInfo {
+                    index: t.path_index,
+                    active: p.flags & DISPLAYCONFIG_PATH_ACTIVE != 0,
+                    gdi_device: t.gdi_device.clone(),
+                    friendly_name: t.friendly_name.clone(),
+                    edid_valid: t.edid_valid,
+                    manufacturer_id: t.vendor_id,
+                    product_id: t.product_id,
+                    output_technology: output_technology_name(p.targetInfo.outputTechnology),
+                    rotation_degrees: t.rotation_degrees,
+                    internal: t.internal,
+                    source_id: t.source_id,
+                    target_id: p.targetInfo.id,
+                    adapter_low: t.adapter.0,
+                    adapter_high: t.adapter.1,
+                    bounds: t.bounds,
+                    mirror_of,
+                }
+            })
+            .collect();
+
+        let diag_modes = self
+            .modes
+            .iter()
+            .enumerate()
+            .map(|(index, m)| {
+                if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                    // SAFETY: infoType == SOURCE checked, so `sourceMode` is the active union member.
+                    let sm = unsafe { m.Anonymous.sourceMode };
+                    DiagModeInfo::Source {
+                        index,
+                        id: m.id,
+                        width: sm.width,
+                        height: sm.height,
+                        pos_x: sm.position.x,
+                        pos_y: sm.position.y,
+                    }
+                } else if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET {
+                    // SAFETY: infoType == TARGET checked, so `targetMode` is the active union member.
+                    let tm = unsafe { m.Anonymous.targetMode };
+                    let sig = tm.targetVideoSignalInfo;
+                    DiagModeInfo::Target {
+                        index,
+                        id: m.id,
+                        active_w: sig.activeSize.cx,
+                        active_h: sig.activeSize.cy,
+                        total_w: sig.totalSize.cx,
+                        total_h: sig.totalSize.cy,
+                        vsync_num: sig.vSyncFreq.Numerator,
+                        vsync_den: sig.vSyncFreq.Denominator,
+                    }
+                } else {
+                    DiagModeInfo::Other { index, kind: m.infoType.0, id: m.id }
+                }
+            })
+            .collect();
+
+        (diag_paths, diag_modes)
+    }
 }
 
 /// [`DisplayConfigBackend`] over SetDisplayConfig, for `newborg_core::duo::apply`.
@@ -248,6 +391,9 @@ pub struct Win32DisplayBackend {
     /// Configuration captured at `begin` (for revert).
     pub original: Option<DisplayConfig>,
     pending: Option<DisplayConfig>,
+    /// Original path indices marked for deactivation; removed in `complete()` so indices stay
+    /// stable during staging.
+    deactivated: Vec<usize>,
 }
 
 impl Default for Win32DisplayBackend {
@@ -258,7 +404,7 @@ impl Default for Win32DisplayBackend {
 
 impl Win32DisplayBackend {
     pub fn new() -> Self {
-        Win32DisplayBackend { original: None, pending: None }
+        Win32DisplayBackend { original: None, pending: None, deactivated: Vec::new() }
     }
 
     fn err(step: &str, code: i32) -> DisplayBackendError {
@@ -271,6 +417,22 @@ impl DisplayConfigBackend for Win32DisplayBackend {
         let c = DisplayConfig::query().map_err(|e| Self::err("read the display configuration", e))?;
         self.original = Some(c.clone());
         self.pending = Some(c);
+        self.deactivated.clear();
+        Ok(())
+    }
+
+    fn deactivate(&mut self, display: u32) -> Result<(), DisplayBackendError> {
+        let c = self.pending.as_ref().ok_or_else(|| Self::err("start a display change", -1))?;
+        let d = display as usize;
+        if d >= c.paths.len() {
+            return Err(Self::err("find a screen", -2));
+        }
+        if !self.deactivated.contains(&d) {
+            if self.deactivated.len() + 1 >= c.paths.len() {
+                return Err(Self::err("switch off the last active screen", -6));
+            }
+            self.deactivated.push(d);
+        }
         Ok(())
     }
 
@@ -280,19 +442,22 @@ impl DisplayConfigBackend for Win32DisplayBackend {
         if d >= c.paths.len() {
             return Err(Self::err("find a screen", -2));
         }
+        let deactivated = &self.deactivated;
         let shares = |c: &DisplayConfig| {
             c.paths.iter().enumerate().any(|(i, p)| {
                 i != d
+                    && !deactivated.contains(&i)
                     && p.sourceInfo.id == c.paths[d].sourceInfo.id
                     && same_luid(&p.sourceInfo.adapterId, &c.paths[d].sourceInfo.adapterId)
             })
         };
         match master {
             None => {
-                // Only a clone that existed before this transaction needs splitting.
+                // Only a clone that existed before this transaction (and isn't being deactivated)
+                // needs splitting.
                 if self.original.as_ref().is_some_and(|o| d < o.paths.len() && shares(o)) {
-                    // Splitting a clone needs a new source mode; v0.1 asks the user to use
-                    // Windows Settings (or Revert, which restores the captured configuration).
+                    // Splitting a clone needs a new source mode; ask the user to use Windows
+                    // Display settings (or Go Back, which restores the captured configuration).
                     return Err(Self::err("stop mirroring (use Settings → System → Display → Extend)", -3));
                 }
                 Ok(())
@@ -322,12 +487,17 @@ impl DisplayConfigBackend for Win32DisplayBackend {
     }
 
     fn complete(&mut self) -> Result<(), DisplayBackendError> {
-        let c = self.pending.take().ok_or_else(|| Self::err("start a display change", -1))?;
+        let mut c = self.pending.take().ok_or_else(|| Self::err("start a display change", -1))?;
+        let to_remove = std::mem::take(&mut self.deactivated);
+        if !to_remove.is_empty() {
+            c.remove_paths_and_compact(&to_remove);
+        }
         c.apply_temporary().map_err(|e| Self::err("apply the arrangement", e))
     }
 
     fn cancel(&mut self) {
         self.pending = None;
+        self.deactivated.clear();
     }
 
     fn snapshot(&self) -> DisplaySnapshot {

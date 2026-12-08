@@ -119,6 +119,28 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// Opens Windows Display settings (`ms-settings:display`) via `ShellExecuteW`.
+pub fn open_display_settings() -> Result<(), String> {
+    let verb = wide("open");
+    let target = wide("ms-settings:display");
+    // SAFETY: NUL-terminated UTF-16 strings for the built-in Windows Settings URI.
+    let h = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if (h.0 as isize) > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW failed ({})", h.0 as isize))
+    }
+}
+
 /// Local wall-clock date/time as `(year, month, day, hour, minute, second)`.
 pub fn local_time_ymd_hms() -> (u16, u16, u16, u16, u16, u16) {
     // SAFETY: GetLocalTime writes a SYSTEMTIME value with no preconditions.

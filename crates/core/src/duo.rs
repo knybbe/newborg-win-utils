@@ -5,9 +5,9 @@
 //! * the reference screen is the **primary** monitor (always at desktop origin (0,0)) instead of
 //!   the MacBook's built-in panel; `is_reference` marks it;
 //! * coordinates are desktop physical pixels (`DISPLAYCONFIG_SOURCE_MODE.position`);
-//! * Top Strip stacks the pair above the primary (lower screen directly above the primary,
-//!   upper above the lower, both centred + offset) because Windows can keep both screens
-//!   active; the Mac version showed only the upper screen;
+//! * Top Strip places only the upper screen centred above the main display (+ horizontal offset),
+//!   matching the Mac app. Unlike macOS, Windows can deactivate the lower screen's path inside
+//!   the same `SetDisplayConfig` Keep/Revert transaction (`DisplayPlan::deactivate`).
 //! * Tent mirrors the lower screen to the upper one (clone through a shared source in
 //!   SetDisplayConfig) when the driver supports it.
 
@@ -43,7 +43,7 @@ impl Arrangement {
             Self::Left => "Both Duo screens stacked left of the main display",
             Self::Right => "Both Duo screens stacked right of the main display",
             Self::Tent => "Both Duo screens show the same picture",
-            Self::TopStrip => "Both Duo screens stacked above the main display",
+            Self::TopStrip => "Only the upper screen, above the main display",
         }
     }
 }
@@ -205,6 +205,10 @@ pub struct DisplayPlan {
     pub mirrors: BTreeMap<u32, Option<u32>>,
     /// Endpoints that must be switched off by hand (kept for Mac parity; unused on Windows).
     pub awaiting_disconnect: Vec<u32>,
+    /// Endpoints to deactivate via `SetDisplayConfig` in the same transaction (e.g. lower screen
+    /// during Top Strip when both Duo screens are active).
+    #[serde(default)]
+    pub deactivate: Vec<u32>,
 }
 
 impl DisplayPlan {
@@ -214,6 +218,7 @@ impl DisplayPlan {
             origins: BTreeMap::new(),
             mirrors: BTreeMap::new(),
             awaiting_disconnect: Vec::new(),
+            deactivate: Vec::new(),
         }
     }
 
@@ -227,6 +232,7 @@ impl DisplayPlan {
 pub enum PlanError {
     NoReference,
     NeedsBothScreens,
+    NeedsUpperScreen,
     Ambiguous,
 }
 
@@ -234,7 +240,8 @@ impl PlanError {
     pub fn message(self) -> &'static str {
         match self {
             Self::NoReference => "No main display found — this arrangement is placed relative to it.",
-            Self::NeedsBothScreens => "This preset needs both Duo screens connected.",
+            Self::NeedsBothScreens => "Tent needs both Duo screens connected.",
+            Self::NeedsUpperScreen => "Top Strip uses the upper Duo screen.",
             Self::Ambiguous => "Newborg can’t tell the Duo screens apart. Identify them again in Settings.",
         }
     }
@@ -272,7 +279,9 @@ pub fn plan(
     let mut p = DisplayPlan::new(arrangement);
     if arrangement != Arrangement::Tent {
         for e in [upper, lower].into_iter().flatten() {
-            p.mirrors.insert(e.id, None);
+            if !(arrangement == Arrangement::TopStrip && lower.is_some_and(|l| l.id == e.id)) {
+                p.mirrors.insert(e.id, None);
+            }
         }
     }
     match arrangement {
@@ -294,13 +303,13 @@ pub fn plan(
             p.mirrors.insert(u.id, None);
         }
         Arrangement::TopStrip => {
-            let (Some(u), Some(l)) = (upper, lower) else { return Err(PlanError::NeedsBothScreens) };
-            let ly = b.min_y() - l.bounds.height;
-            p.origins.insert(l.id, PixelPoint::new(centred_x(&b, l.bounds.width, top_strip_offset), ly));
-            p.origins.insert(
-                u.id,
-                PixelPoint::new(centred_x(&b, u.bounds.width, top_strip_offset), ly - u.bounds.height),
-            );
+            let Some(u) = upper else { return Err(PlanError::NeedsUpperScreen) };
+            let x = centred_x(&b, u.bounds.width, top_strip_offset);
+            p.origins.insert(u.id, PixelPoint::new(x, b.min_y() - u.bounds.height));
+            if let Some(l) = lower {
+                // Windows can deactivate the lower screen's path inside the same transaction.
+                p.deactivate.push(l.id);
+            }
         }
     }
     Ok(p)
@@ -332,6 +341,11 @@ pub trait DisplayConfigBackend {
     fn begin(&mut self) -> Result<(), DisplayBackendError>;
     fn set_mirror(&mut self, display: u32, master: Option<u32>) -> Result<(), DisplayBackendError>;
     fn set_origin(&mut self, display: u32, origin: PixelPoint) -> Result<(), DisplayBackendError>;
+    /// Marks a path to be deactivated in the same transaction (e.g. lower Duo screen in Top Strip).
+    fn deactivate(&mut self, display: u32) -> Result<(), DisplayBackendError> {
+        let _ = display;
+        Ok(())
+    }
     fn complete(&mut self) -> Result<(), DisplayBackendError>;
     fn cancel(&mut self);
     fn snapshot(&self) -> DisplaySnapshot;
@@ -341,11 +355,16 @@ pub trait DisplayConfigBackend {
 pub fn apply(plan: &DisplayPlan, backend: &mut dyn DisplayConfigBackend) -> Result<(), DisplayBackendError> {
     backend.begin()?;
     let staged = (|| {
+        for &d in &plan.deactivate {
+            backend.deactivate(d)?;
+        }
         for (&d, &m) in &plan.mirrors {
-            backend.set_mirror(d, m)?;
+            if !plan.deactivate.contains(&d) {
+                backend.set_mirror(d, m)?;
+            }
         }
         for (&d, &o) in &plan.origins {
-            if !plan.mirrored(d) {
+            if !plan.mirrored(d) && !plan.deactivate.contains(&d) {
                 backend.set_origin(d, o)?;
             }
         }
@@ -358,22 +377,45 @@ pub fn apply(plan: &DisplayPlan, backend: &mut dyn DisplayConfigBackend) -> Resu
     Ok(())
 }
 
-/// Displays whose effective origin or mirroring differs from the plan after applying.
+/// Displays whose effective origin, mirroring, or active state differs from the plan after applying.
 pub fn mismatches(plan: &DisplayPlan, actual: &DisplaySnapshot) -> Vec<u32> {
     let mut bad: Vec<u32> = Vec::new();
+    for &d in &plan.deactivate {
+        if actual.origins.contains_key(&d) {
+            bad.push(d);
+        }
+    }
     for (&d, &m) in &plan.mirrors {
-        if actual.mirrors.get(&d).copied() != m {
+        if !plan.deactivate.contains(&d) && actual.mirrors.get(&d).copied() != m {
             bad.push(d);
         }
     }
     for (&d, &o) in &plan.origins {
-        if !plan.mirrored(d) && actual.origins.get(&d).is_some_and(|&a| a != o) {
+        if !plan.mirrored(d)
+            && !plan.deactivate.contains(&d)
+            && actual.origins.get(&d).is_some_and(|&a| a != o)
+        {
             bad.push(d);
         }
     }
     bad.sort_unstable();
     bad.dedup();
     bad
+}
+
+/// Returns `true` when `actual` already matches `plan` exactly (same origins, mirrors, and no
+/// displays that `plan` wants deactivated are still active). Used by auto-restore to detect
+/// whether Windows already restored the remembered layout.
+pub fn plan_matches_snapshot(plan: &DisplayPlan, actual: &DisplaySnapshot) -> bool {
+    if !mismatches(plan, actual).is_empty() {
+        return false;
+    }
+    for (&d, &o) in &plan.origins {
+        if !plan.mirrored(d) && !plan.deactivate.contains(&d) && actual.origins.get(&d) != Some(&o) {
+            return false;
+        }
+    }
+    true
 }
 
 /// A plan that restores a previous snapshot (Undo and the 15-second auto-revert).
@@ -448,6 +490,292 @@ impl KeepCountdown {
     }
 }
 
+/// Top Strip horizontal offset slider bounds (px; mirrors Mac -600...600 pt in steps of 10).
+pub const TOP_STRIP_OFFSET_MIN: i32 = -600;
+pub const TOP_STRIP_OFFSET_MAX: i32 = 600;
+pub const TOP_STRIP_OFFSET_STEP: i32 = 10;
+
+pub fn clamp_top_strip_offset(v: i32) -> i32 {
+    v.clamp(TOP_STRIP_OFFSET_MIN, TOP_STRIP_OFFSET_MAX)
+}
+
+/// Auto-hide duration for the Identify Screens overlays (8 s, matching Mac).
+pub const IDENTIFY_DURATION_MS: u32 = 8_000;
+
+/// Assigns stable 1-based screen numbers ("1", "2", …) to every connected screen sorted by
+/// `(bounds.x, bounds.y, id)` so the Identify overlays and the Upper/Lower pickers agree.
+pub fn identify_labels(endpoints: &[Endpoint]) -> Vec<(u32, String)> {
+    let mut sorted: Vec<&Endpoint> = endpoints.iter().collect();
+    sorted.sort_by_key(|e| (e.bounds.x, e.bounds.y, e.id));
+    sorted.into_iter().enumerate().map(|(i, e)| (e.id, (i + 1).to_string())).collect()
+}
+
+pub fn identify_label_for(id: u32, endpoints: &[Endpoint]) -> String {
+    identify_labels(endpoints).into_iter().find(|(eid, _)| *eid == id).map(|(_, lbl)| lbl).unwrap_or_else(|| "?".into())
+}
+
+/// Mac-aligned Keep / Go Back dialog wording (#41).
+pub const KEEP_DIALOG_GO_BACK: &str = "Go Back";
+pub const KEEP_DIALOG_KEEP: &str = "Keep Arrangement";
+pub const REVERT_FAILED_MSG: &str =
+    "Couldn’t go back automatically, so automatic restore was turned off. Use Windows Display settings.";
+
+pub fn keep_dialog_title(arrangement_title: &str) -> String {
+    format!("Keep {arrangement_title}?")
+}
+
+pub fn keep_dialog_countdown(secs: u64) -> String {
+    format!("Going back in {secs} s")
+}
+
+pub fn restored_message(arrangement: Arrangement) -> String {
+    format!("Restored {}.", arrangement.title())
+}
+
+pub fn saved_for_combo_message(arrangement: Arrangement) -> String {
+    format!("{} saved for this set of screens.", arrangement.title())
+}
+
+/// Mac-aligned settings wording for Duo setup, auto-restore, Top Strip, and troubleshooting.
+pub const DUO_SETUP_INTRO: &str =
+    "Connect both Duo screens, press Identify Screens, then tell Newborg which number is on the upper screen. You only do this once.";
+pub const AUTO_RESTORE_TOGGLE_LABEL: &str = "Restore my last arrangement when the Duo connects";
+pub const AUTO_RESTORE_NOTE: &str =
+    "Newborg can’t see which side of the Duo a cable is in or how the screens stand on the desk. It remembers the arrangement you last kept for each set of screens, and asks when it isn’t sure.";
+pub const TOP_STRIP_NOTE: &str =
+    "Top Strip places only the upper screen above your main display and switches off the lower screen while active.";
+pub const DIAGNOSTICS_PRIVACY_NOTE: &str = "Diagnostics stay on this PC and leave out serial numbers.";
+
+pub fn external_screens_warning(external_count: usize) -> Option<String> {
+    if external_count < 2 {
+        let plural = if external_count == 1 { "" } else { "s" };
+        Some(format!("Newborg sees {external_count} external screen{plural}. Connect both Duo screens to set them up."))
+    } else {
+        None
+    }
+}
+
+/// Self-change suppression window after our own `SetDisplayConfig` transaction (4 s, matching Mac).
+pub const SELF_CHANGE_WINDOW_MS: u64 = 4_000;
+
+/// Outcome of evaluating a settled display topology change for automatic restore (#42).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutoRestoreDecision {
+    /// Inside our own 4-second self-change window; ignore.
+    IgnoreSelfChange,
+    /// The set of connected screens did not change (e.g. manual adjustment in Windows Settings).
+    Unchanged,
+    /// Auto-restore is off or a confirmation/dialog is already active.
+    DisabledOrBusy,
+    /// Already auto-applied once for this screen combination; refuse to loop.
+    AlreadyAppliedForCombo,
+    /// Combination changed outside our self-change window: caller should look up and apply.
+    Evaluate(CombinationKey),
+}
+
+/// Pure guard for automatic Duo arrangement restore (#42).
+///
+/// Guarantees:
+/// * never fights manual changes when the connected screen combination did not change;
+/// * ignores topology events caused by our own `SetDisplayConfig` calls (4 s window);
+/// * applies at most once per combination change (preventing loops with Windows' own display DB
+///   even if a revert or monitor wake settles after the 4 s window).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoRestoreGuard {
+    last_combination: Option<CombinationKey>,
+    last_auto_applied: Option<CombinationKey>,
+    self_change_until_ms: u64,
+}
+
+impl AutoRestoreGuard {
+    pub fn new(initial: Option<CombinationKey>) -> Self {
+        AutoRestoreGuard { last_combination: initial, last_auto_applied: None, self_change_until_ms: 0 }
+    }
+
+    pub fn note_self_change(&mut self, now_ms: u64) {
+        self.self_change_until_ms = now_ms.saturating_add(SELF_CHANGE_WINDOW_MS);
+    }
+
+    pub fn in_self_change_window(&self, now_ms: u64) -> bool {
+        now_ms < self.self_change_until_ms
+    }
+
+    /// Updates the tracked combination after a manual action without arming auto-restore.
+    pub fn sync_combination(&mut self, combo: CombinationKey) {
+        self.last_combination = Some(combo);
+    }
+
+    pub fn on_settled(
+        &mut self,
+        now_ms: u64,
+        combo: CombinationKey,
+        auto_restore_enabled: bool,
+        busy: bool,
+    ) -> AutoRestoreDecision {
+        if now_ms < self.self_change_until_ms {
+            self.last_combination = Some(combo);
+            return AutoRestoreDecision::IgnoreSelfChange;
+        }
+        if self.last_combination.as_ref() == Some(&combo) {
+            return AutoRestoreDecision::Unchanged;
+        }
+        self.last_combination = Some(combo.clone());
+        if self.last_auto_applied.as_ref() == Some(&combo) {
+            return AutoRestoreDecision::AlreadyAppliedForCombo;
+        }
+        // Moving to a genuinely different settled combination clears any previous combo guard.
+        self.last_auto_applied = None;
+        if !auto_restore_enabled || busy {
+            return AutoRestoreDecision::DisabledOrBusy;
+        }
+        self.last_auto_applied = Some(combo.clone());
+        AutoRestoreDecision::Evaluate(combo)
+    }
+}
+
+/// Sanitized per-path facts for the display diagnostics report (#44). Deliberately omits serial
+/// numbers and raw device instance paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagPathInfo {
+    pub index: usize,
+    pub active: bool,
+    pub gdi_device: String,
+    pub friendly_name: String,
+    pub edid_valid: bool,
+    pub manufacturer_id: u16,
+    pub product_id: u16,
+    pub output_technology: String,
+    pub rotation_degrees: i32,
+    pub internal: bool,
+    pub source_id: u32,
+    pub target_id: u32,
+    pub adapter_low: u32,
+    pub adapter_high: i32,
+    pub bounds: PixelRect,
+    pub mirror_of: Option<u32>,
+}
+
+/// Sanitized `DISPLAYCONFIG_MODE_INFO` summary for the display diagnostics report (#44).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiagModeInfo {
+    Source {
+        index: usize,
+        id: u32,
+        width: u32,
+        height: u32,
+        pos_x: i32,
+        pos_y: i32,
+    },
+    Target {
+        index: usize,
+        id: u32,
+        active_w: u32,
+        active_h: u32,
+        total_w: u32,
+        total_h: u32,
+        vsync_num: u32,
+        vsync_den: u32,
+    },
+    Other {
+        index: usize,
+        kind: i32,
+        id: u32,
+    },
+}
+
+/// Formats the plain-text display diagnostics report for the clipboard (#44).
+/// Never includes serial numbers.
+#[allow(clippy::too_many_arguments)]
+pub fn format_display_diagnostics(
+    timestamp: &str,
+    paths: &[DiagPathInfo],
+    modes: &[DiagModeInfo],
+    enrolled: bool,
+    connection: &DuoConnection,
+    remembered: Option<Arrangement>,
+    auto_restore: bool,
+    top_strip_offset: i32,
+) -> String {
+    let mut lines = vec![
+        "Newborg Win Utils display diagnostics".to_string(),
+        format!("Generated {timestamp}"),
+        "Serial numbers are omitted.".to_string(),
+        String::new(),
+        format!("QueryDisplayConfig paths ({}):", paths.len()),
+    ];
+    for p in paths {
+        let name = if p.friendly_name.is_empty() { "(unnamed)" } else { p.friendly_name.as_str() };
+        let gdi = if p.gdi_device.is_empty() { "—" } else { p.gdi_device.as_str() };
+        let edid = if p.edid_valid {
+            let pnp = crate::display::decode_edid_manufacturer(p.manufacturer_id)
+                .unwrap_or_else(|| "???".into());
+            format!("EDID mfg 0x{:04X} ({pnp}), product 0x{:04X}", p.manufacturer_id, p.product_id)
+        } else {
+            "EDID unavailable".into()
+        };
+        let mirror = p.mirror_of.map(|m| format!(", mirrors path {m}")).unwrap_or_default();
+        lines.push(format!(
+            "• [{idx}] {name} ({gdi}) — {active}, {edid}, tech {tech}, rot {rot}°, internal {int}, adapter {al:08X}:{ah:08X}, src {src}, tgt {tgt}, bounds {x},{y} {w}×{h}{mirror}",
+            idx = p.index,
+            active = if p.active { "active" } else { "inactive" },
+            tech = p.output_technology,
+            rot = p.rotation_degrees,
+            int = p.internal,
+            al = p.adapter_low,
+            ah = p.adapter_high,
+            src = p.source_id,
+            tgt = p.target_id,
+            x = p.bounds.x,
+            y = p.bounds.y,
+            w = p.bounds.width,
+            h = p.bounds.height,
+        ));
+    }
+    lines.push(String::new());
+    lines.push(format!("QueryDisplayConfig modes ({}):", modes.len()));
+    for m in modes {
+        match m {
+            DiagModeInfo::Source { index, id, width, height, pos_x, pos_y } => {
+                lines.push(format!(
+                    "• [{index}] Source id {id} — {width}×{height} at ({pos_x}, {pos_y})"
+                ));
+            }
+            DiagModeInfo::Target { index, id, active_w, active_h, total_w, total_h, vsync_num, vsync_den } => {
+                let hz = if *vsync_den > 0 {
+                    format!("{:.2} Hz", f64::from(*vsync_num) / f64::from(*vsync_den))
+                } else {
+                    "? Hz".into()
+                };
+                lines.push(format!(
+                    "• [{index}] Target id {id} — active {active_w}×{active_h}, total {total_w}×{total_h}, {hz}"
+                ));
+            }
+            DiagModeInfo::Other { index, kind, id } => {
+                lines.push(format!("• [{index}] Kind {kind} id {id}"));
+            }
+        }
+    }
+    lines.push(String::new());
+    lines.push("Duo resolution:".to_string());
+    lines.push(format!("• Enrolled: {}", if enrolled { "yes" } else { "no" }));
+    let conn_desc = match connection {
+        DuoConnection::NotEnrolled => "Not enrolled".to_string(),
+        DuoConnection::Absent => "Not connected".to_string(),
+        DuoConnection::UpperOnly(u) => format!("Upper only ({})", u.name),
+        DuoConnection::LowerOnly(l) => format!("Lower only ({})", l.name),
+        DuoConnection::Both(u, l) => format!("Both (upper: {}, lower: {})", u.name, l.name),
+        DuoConnection::Ambiguous => "Ambiguous (colliding identities)".to_string(),
+    };
+    lines.push(format!("• Connection: {conn_desc}"));
+    lines.push(format!(
+        "• Last confirmed: {}",
+        remembered.map(|a| a.title()).unwrap_or("none")
+    ));
+    lines.push(format!("• Auto-restore: {}", if auto_restore { "on" } else { "off" }));
+    lines.push(format!("• Top Strip offset: {top_strip_offset} px"));
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,8 +823,206 @@ mod tests {
         assert_eq!(p.mirrors[&8], Some(7));
         assert_eq!(p.origins[&7], PixelPoint::new(1512, 0));
         let p = plan(Arrangement::TopStrip, Some(&b), &c, 10).unwrap();
-        assert_eq!(p.origins[&8], PixelPoint::new(-204 + 10, -1200));
-        assert_eq!(p.origins[&7], PixelPoint::new(-204 + 10, -2400));
+        assert_eq!(p.origins.get(&7), Some(&PixelPoint::new(-204 + 10, -1200)));
+        assert!(!p.origins.contains_key(&8));
+        assert_eq!(p.deactivate, vec![8]);
+        assert!(p.awaiting_disconnect.is_empty());
+
+        // Single-screen Top Strip: upper-only succeeds with empty deactivate; lower-only errors.
+        let (b, u, l, _) = fixture();
+        let solo_u = plan(Arrangement::TopStrip, Some(&b), &DuoConnection::UpperOnly(u), -40).unwrap();
+        assert_eq!(solo_u.origins.get(&7), Some(&PixelPoint::new(-204 - 40, -1200)));
+        assert!(solo_u.deactivate.is_empty());
+        assert_eq!(
+            plan(Arrangement::TopStrip, Some(&b), &DuoConnection::LowerOnly(l), 0),
+            Err(PlanError::NeedsUpperScreen)
+        );
+    }
+
+    #[test]
+    fn identify_labels_sort_by_position() {
+        let (b, u, l, _) = fixture();
+        let labels = identify_labels(&[l.clone(), b.clone(), u.clone()]);
+        assert_eq!(labels, vec![(1, "1".into()), (7, "2".into()), (8, "3".into())]);
+        assert_eq!(identify_label_for(7, &[l, b, u]), "2");
+    }
+
+    #[test]
+    fn apply_deactivates_and_mismatches_detect_active_lower() {
+        #[derive(Default)]
+        struct FakeBackend {
+            log: Vec<String>,
+            state: DisplaySnapshot,
+            pending: DisplaySnapshot,
+        }
+        impl DisplayConfigBackend for FakeBackend {
+            fn begin(&mut self) -> Result<(), DisplayBackendError> {
+                self.log.push("begin".into());
+                self.pending = self.state.clone();
+                Ok(())
+            }
+            fn set_mirror(&mut self, d: u32, m: Option<u32>) -> Result<(), DisplayBackendError> {
+                self.log.push(format!("mirror:{d}:{m:?}"));
+                match m {
+                    Some(master) => {
+                        self.pending.mirrors.insert(d, master);
+                    }
+                    None => {
+                        self.pending.mirrors.remove(&d);
+                    }
+                }
+                Ok(())
+            }
+            fn set_origin(&mut self, d: u32, o: PixelPoint) -> Result<(), DisplayBackendError> {
+                self.log.push(format!("origin:{d}"));
+                self.pending.origins.insert(d, o);
+                Ok(())
+            }
+            fn deactivate(&mut self, d: u32) -> Result<(), DisplayBackendError> {
+                self.log.push(format!("deactivate:{d}"));
+                self.pending.origins.remove(&d);
+                self.pending.mirrors.remove(&d);
+                Ok(())
+            }
+            fn complete(&mut self) -> Result<(), DisplayBackendError> {
+                self.log.push("complete".into());
+                self.state = self.pending.clone();
+                Ok(())
+            }
+            fn cancel(&mut self) {
+                self.log.push("cancel".into());
+            }
+            fn snapshot(&self) -> DisplaySnapshot {
+                self.state.clone()
+            }
+        }
+
+        let (b, u, l, _) = fixture();
+        let p = plan(Arrangement::TopStrip, Some(&b), &DuoConnection::Both(u, l), 0).unwrap();
+        let mut backend = FakeBackend::default();
+        backend.state.origins.insert(1, PixelPoint::new(0, 0));
+        backend.state.origins.insert(7, PixelPoint::new(1512, 0));
+        backend.state.origins.insert(8, PixelPoint::new(3432, 0));
+        assert!(!plan_matches_snapshot(&p, &backend.snapshot()));
+
+        apply(&p, &mut backend).unwrap();
+        assert!(backend.log.contains(&"deactivate:8".to_string()));
+        assert!(!backend.state.origins.contains_key(&8));
+        assert_eq!(backend.state.origins.get(&7), Some(&PixelPoint::new(-204, -1200)));
+        assert!(mismatches(&p, &backend.snapshot()).is_empty());
+        assert!(plan_matches_snapshot(&p, &backend.snapshot()));
+    }
+
+    #[test]
+    fn auto_restore_guard_never_loops() {
+        let single = CombinationKey("builtin".into());
+        let duo = CombinationKey("builtin+L+U".into());
+        let upper_only = CombinationKey("builtin+U".into());
+        let mut g = AutoRestoreGuard::new(Some(single.clone()));
+
+        // Same combo -> ignored (manual changes in Windows Display Settings).
+        assert_eq!(g.on_settled(1_000, single.clone(), true, false), AutoRestoreDecision::Unchanged);
+
+        // Duo plugged in -> evaluates once.
+        assert_eq!(
+            g.on_settled(2_000, duo.clone(), true, false),
+            AutoRestoreDecision::Evaluate(duo.clone())
+        );
+
+        // Our own SetDisplayConfig fires WM_DISPLAYCHANGE within 4 s (e.g. Top Strip disables L).
+        g.note_self_change(2_050);
+        assert_eq!(
+            g.on_settled(3_000, upper_only.clone(), true, false),
+            AutoRestoreDecision::IgnoreSelfChange
+        );
+
+        // User reverts -> combo goes back to `duo`, even if slow monitor settles > 4 s later!
+        assert_eq!(
+            g.on_settled(9_000, duo.clone(), true, false),
+            AutoRestoreDecision::AlreadyAppliedForCombo
+        );
+
+        // Subsequent settled event for same combo -> unchanged.
+        assert_eq!(g.on_settled(10_000, duo.clone(), true, false), AutoRestoreDecision::Unchanged);
+
+        // Unplug Duo (genuinely different settled combo) -> clears guard.
+        assert_eq!(
+            g.on_settled(15_000, single.clone(), true, false),
+            AutoRestoreDecision::Evaluate(single)
+        );
+
+        // Plug Duo in again -> evaluates once again.
+        assert_eq!(
+            g.on_settled(20_000, duo.clone(), true, false),
+            AutoRestoreDecision::Evaluate(duo)
+        );
+    }
+
+    #[test]
+    fn diagnostics_report_omits_serials_and_formats_all_sections() {
+        let (_, u, l, _) = fixture();
+        let paths = vec![DiagPathInfo {
+            index: 0,
+            active: true,
+            gdi_device: r"\\.\DISPLAY1".into(),
+            friendly_name: "ASUS ZenScreen".into(),
+            edid_valid: true,
+            manufacturer_id: 0x0610,
+            product_id: 0x1234,
+            output_technology: "DisplayPortExternal".into(),
+            rotation_degrees: 0,
+            internal: false,
+            source_id: 0,
+            target_id: 1,
+            adapter_low: 0x1234,
+            adapter_high: 0,
+            bounds: PixelRect::new(0, 0, 1920, 1200),
+            mirror_of: None,
+        }];
+        let modes = vec![
+            DiagModeInfo::Source { index: 0, id: 0, width: 1920, height: 1200, pos_x: 0, pos_y: 0 },
+            DiagModeInfo::Target {
+                index: 1,
+                id: 1,
+                active_w: 1920,
+                active_h: 1200,
+                total_w: 2080,
+                total_h: 1235,
+                vsync_num: 60_000,
+                vsync_den: 1_000,
+            },
+        ];
+        let report = format_display_diagnostics(
+            "2026-12-08T18:00:00Z",
+            &paths,
+            &modes,
+            true,
+            &DuoConnection::Both(u, l),
+            Some(Arrangement::TopStrip),
+            true,
+            -40,
+        );
+        assert!(report.contains("ASUS ZenScreen"));
+        assert!(report.contains("0x0610"));
+        assert!(report.contains("0x1234"));
+        assert!(report.contains("60.00 Hz"));
+        assert!(report.contains("Top Strip"));
+        assert!(report.contains("-40 px"));
+        assert!(report.contains("Serial numbers are omitted."));
+        assert!(!report.contains("serial:"));
+    }
+
+    #[test]
+    fn keep_dialog_and_wording_helpers() {
+        assert_eq!(keep_dialog_title("Top Strip"), "Keep Top Strip?");
+        assert_eq!(keep_dialog_countdown(12), "Going back in 12 s");
+        assert_eq!(restored_message(Arrangement::Left), "Restored Left.");
+        assert_eq!(saved_for_combo_message(Arrangement::Right), "Right saved for this set of screens.");
+        assert_eq!(external_screens_warning(0).as_deref(), Some("Newborg sees 0 external screens. Connect both Duo screens to set them up."));
+        assert_eq!(external_screens_warning(1).as_deref(), Some("Newborg sees 1 external screen. Connect both Duo screens to set them up."));
+        assert_eq!(external_screens_warning(2), None);
+        assert_eq!(clamp_top_strip_offset(-999), -600);
+        assert_eq!(clamp_top_strip_offset(999), 600);
     }
 
     #[test]

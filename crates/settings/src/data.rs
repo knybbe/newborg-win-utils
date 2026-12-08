@@ -3,7 +3,9 @@
 
 use newborg_core::conflicts::{FancyZonesConflict, FancyZonesInfo, fancyzones_conflict};
 use newborg_core::display::MonitorInfo;
-use newborg_core::duo::{Arrangement, CombinationKey, DisplayProfiles, DuoConnection};
+use newborg_core::duo::{
+    self, Arrangement, CombinationKey, DisplayProfiles, DuoConnection, DuoEnrollment, EndpointIdentity,
+};
 use newborg_core::features;
 use newborg_core::flyout;
 use newborg_core::gridtransfer::{
@@ -323,6 +325,15 @@ pub fn build_snap_rows(
     rows
 }
 
+/// One external display option for the Duo Upper / Lower pickers (#38).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExternalScreenItem {
+    pub id: u32,
+    pub label: String,
+    pub name: String,
+    pub identity: EndpointIdentity,
+}
+
 #[derive(Clone, Debug)]
 pub struct DuoSummary {
     pub connection: DuoConnection,
@@ -330,6 +341,11 @@ pub struct DuoSummary {
     pub lower: Option<String>,
     pub remembered: Option<Arrangement>,
     pub diagrams: [Option<Arc<[u8]>>; 4],
+    pub total_screens: usize,
+    pub externals: Vec<ExternalScreenItem>,
+    pub enrolled_upper_id: Option<u32>,
+    pub enrolled_lower_id: Option<u32>,
+    pub proposed_pair: Option<(u32, u32)>,
 }
 
 impl DuoSummary {
@@ -340,6 +356,11 @@ impl DuoSummary {
             lower: None,
             remembered: None,
             diagrams: [None, None, None, None],
+            total_screens: 0,
+            externals: Vec::new(),
+            enrolled_upper_id: None,
+            enrolled_lower_id: None,
+            proposed_pair: None,
         }
     }
 
@@ -361,36 +382,68 @@ pub fn build_duo_summary(
     dark_theme: bool,
 ) -> DuoSummary {
     let diagrams = encode_arrangement_diagrams(accent, dark_theme);
-    if !enabled {
-        return DuoSummary {
-            connection: DuoConnection::Absent,
-            upper: None,
-            lower: None,
-            remembered: None,
-            diagrams,
-        };
-    }
     let Ok(cfg) = DisplayConfig::query() else {
         return DuoSummary {
-            connection: DuoConnection::Absent,
+            connection: if enabled { DuoConnection::Absent } else { DuoConnection::NotEnrolled },
             upper: None,
             lower: None,
             remembered: None,
             diagrams,
+            total_screens: 0,
+            externals: Vec::new(),
+            enrolled_upper_id: None,
+            enrolled_lower_id: None,
+            proposed_pair: None,
         };
     };
     let endpoints = cfg.endpoints();
+    let total_screens = endpoints.len();
+    let labels = duo::identify_labels(&endpoints);
+    let externals: Vec<ExternalScreenItem> = labels
+        .iter()
+        .filter_map(|(id, label)| {
+            let e = endpoints.iter().find(|ep| ep.id == *id && !ep.is_reference)?;
+            Some(ExternalScreenItem {
+                id: e.id,
+                label: label.clone(),
+                name: e.name.clone(),
+                identity: e.identity.clone(),
+            })
+        })
+        .collect();
+
     let combo = CombinationKey::new(&endpoints).to_string();
     let remembered = profiles.last_confirmed.get(&combo).copied();
-    let enrollment = profiles.enrollment.clone().or_else(|| DuoConnection::propose_enrollment(&endpoints));
-    let connection = DuoConnection::resolve(&endpoints, enrollment.as_ref());
-    let (upper, lower) = match &connection {
-        DuoConnection::Both(u, l) => (Some(u.name.clone()), Some(l.name.clone())),
-        DuoConnection::UpperOnly(u) => (Some(u.name.clone()), None),
-        DuoConnection::LowerOnly(l) => (None, Some(l.name.clone())),
-        DuoConnection::Ambiguous | DuoConnection::NotEnrolled | DuoConnection::Absent => (None, None),
+    let connection = DuoConnection::resolve(&endpoints, profiles.enrollment.as_ref());
+    let (upper, lower, enrolled_upper_id, enrolled_lower_id) = match &connection {
+        DuoConnection::Both(u, l) => (Some(u.name.clone()), Some(l.name.clone()), Some(u.id), Some(l.id)),
+        DuoConnection::UpperOnly(u) => (Some(u.name.clone()), None, Some(u.id), None),
+        DuoConnection::LowerOnly(l) => (None, Some(l.name.clone()), None, Some(l.id)),
+        DuoConnection::Ambiguous | DuoConnection::NotEnrolled | DuoConnection::Absent => {
+            (None, None, None, None)
+        }
     };
-    DuoSummary { connection, upper, lower, remembered, diagrams }
+    let proposed_pair = if profiles.enrollment.is_none() {
+        DuoConnection::propose_enrollment(&endpoints).and_then(|prop| {
+            let u = externals.iter().find(|x| x.identity.matches(&prop.upper))?.id;
+            let l = externals.iter().find(|x| x.identity.matches(&prop.lower))?.id;
+            (u != l).then_some((u, l))
+        })
+    } else {
+        None
+    };
+    DuoSummary {
+        connection,
+        upper,
+        lower,
+        remembered,
+        diagrams,
+        total_screens,
+        externals,
+        enrolled_upper_id,
+        enrolled_lower_id,
+        proposed_pair,
+    }
 }
 
 pub struct SettingsModel {
@@ -433,6 +486,12 @@ pub struct SettingsModel {
     /// Manual Check for Updates state (About & Updates).
     pub update_checking: bool,
     pub update_result: Option<UpdateCheckResult>,
+    /// Duo setup picker selections (external endpoint IDs) and UI feedback (#38, #44).
+    pub duo_pick_upper: Option<u32>,
+    pub duo_pick_lower: Option<u32>,
+    pub duo_status: Option<String>,
+    pub duo_diagnostics_copied: bool,
+    duo_explicitly_forgotten: bool,
 }
 
 impl SettingsModel {
@@ -480,6 +539,11 @@ impl SettingsModel {
             row_notice: None,
             update_checking: false,
             update_result: None,
+            duo_pick_upper: None,
+            duo_pick_lower: None,
+            duo_status: None,
+            duo_diagnostics_copied: false,
+            duo_explicitly_forgotten: false,
         };
         model.refresh_hotkey_status();
         model.refresh_keyboard();
@@ -700,8 +764,155 @@ impl SettingsModel {
             self.pending_paste = None;
         }
 
+        // Reload display profiles in case the tray just kept a preset or turned auto-restore off.
+        let profiles_store = JsonFileStore::new(dir.join("display-profiles.json"), StdFs);
+        self.profiles = Persisted::load(profiles_store, DisplayProfiles::default);
+
         self.duo =
             build_duo_summary(&self.profiles.value, self.settings.value.displays.enabled, self.accent, dark);
+        self.duo_diagnostics_copied = false;
+        self.sync_duo_pickers();
+    }
+
+    fn sync_duo_pickers(&mut self) {
+        let valid = |id: Option<u32>| id.filter(|v| self.duo.externals.iter().any(|e| e.id == *v));
+        self.duo_pick_upper = valid(self.duo_pick_upper);
+        self.duo_pick_lower = valid(self.duo_pick_lower);
+        if self.profiles.value.enrollment.is_some() {
+            self.duo_explicitly_forgotten = false;
+            if self.duo_pick_upper.is_none() {
+                self.duo_pick_upper = self.duo.enrolled_upper_id;
+            }
+            if self.duo_pick_lower.is_none() {
+                self.duo_pick_lower = self.duo.enrolled_lower_id;
+            }
+        } else if !self.duo_explicitly_forgotten
+            && self.duo_pick_upper.is_none()
+            && self.duo_pick_lower.is_none()
+            && let Some((u, l)) = self.duo.proposed_pair
+        {
+            self.duo_pick_upper = Some(u);
+            self.duo_pick_lower = Some(l);
+        }
+    }
+
+    fn save_profiles_and_notify(&mut self, mutate: impl FnOnce(&mut DisplayProfiles)) -> bool {
+        match self.profiles.update(mutate) {
+            Ok(_) => {
+                self.notify_tray(&TrayCommand::Reload);
+                true
+            }
+            Err(e) => {
+                self.notice = Some((format!("Could not save display profiles: {e}"), true));
+                false
+            }
+        }
+    }
+
+    pub fn identify_duo_screens(&mut self) {
+        self.refresh_hardware();
+        self.notify_tray(&TrayCommand::IdentifyScreens);
+    }
+
+    pub fn save_duo_enrollment(&mut self) {
+        let (Some(uid), Some(lid)) = (self.duo_pick_upper, self.duo_pick_lower) else { return };
+        if uid == lid {
+            return;
+        }
+        let Some(u) = self.duo.externals.iter().find(|e| e.id == uid).cloned() else { return };
+        let Some(l) = self.duo.externals.iter().find(|e| e.id == lid).cloned() else { return };
+        let enrollment = DuoEnrollment { upper: u.identity, lower: l.identity };
+        if !self.save_profiles_and_notify(|p| p.enrollment = Some(enrollment)) {
+            return;
+        }
+        self.duo_explicitly_forgotten = false;
+        self.refresh_hardware();
+        self.duo_status = Some(if matches!(self.duo.connection, DuoConnection::Ambiguous) {
+            "These two screens report the same identity, so Newborg can’t tell them apart reliably.".into()
+        } else {
+            "Duo screens saved.".into()
+        });
+    }
+
+    pub fn forget_duo_enrollment(&mut self) {
+        if !self.save_profiles_and_notify(|p| {
+            p.enrollment = None;
+            p.last_confirmed.clear();
+        }) {
+            return;
+        }
+        self.duo_explicitly_forgotten = true;
+        self.duo_pick_upper = None;
+        self.duo_pick_lower = None;
+        self.duo_status = None;
+        self.refresh_hardware();
+    }
+
+    pub fn swap_duo_enrollment(&mut self) {
+        let target = if let Some(mut e) = self.profiles.value.enrollment.clone() {
+            std::mem::swap(&mut e.upper, &mut e.lower);
+            Some(e)
+        } else if let Some((uid, lid)) = self.duo.proposed_pair {
+            let u = self.duo.externals.iter().find(|e| e.id == uid);
+            let l = self.duo.externals.iter().find(|e| e.id == lid);
+            u.zip(l).map(|(u, l)| DuoEnrollment { upper: l.identity.clone(), lower: u.identity.clone() })
+        } else {
+            None
+        };
+        let Some(enrollment) = target else { return };
+        if !self.save_profiles_and_notify(|p| p.enrollment = Some(enrollment)) {
+            return;
+        }
+        self.duo_explicitly_forgotten = false;
+        self.duo_pick_upper = None;
+        self.duo_pick_lower = None;
+        self.refresh_hardware();
+        self.duo_status = Some("Swapped upper and lower Duo screens.".into());
+    }
+
+    pub fn set_duo_auto_restore(&mut self, enabled: bool) {
+        self.save_profiles_and_notify(|p| p.auto_restore = enabled);
+    }
+
+    pub fn set_top_strip_offset(&mut self, offset_px: i32) {
+        let clamped = duo::clamp_top_strip_offset(offset_px);
+        if self.profiles.value.top_strip_offset != clamped {
+            self.save_profiles_and_notify(|p| p.top_strip_offset = clamped);
+        }
+    }
+
+    pub fn copy_display_diagnostics(&mut self) {
+        let Ok(cfg) = DisplayConfig::query() else {
+            self.notice = Some(("Could not query Windows display configuration.".into(), true));
+            return;
+        };
+        let (diag_paths, diag_modes) = cfg.diagnostics_data();
+        let endpoints = cfg.endpoints();
+        let combo = CombinationKey::new(&endpoints).to_string();
+        let conn = DuoConnection::resolve(&endpoints, self.profiles.value.enrollment.as_ref());
+        let remembered = self.profiles.value.last_confirmed.get(&combo).copied();
+        let (y, mo, d, h, mi, s) = paths::local_time_ymd_hms();
+        let ts = format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}");
+        let report = duo::format_display_diagnostics(
+            &ts,
+            &diag_paths,
+            &diag_modes,
+            self.profiles.value.enrollment.is_some(),
+            &conn,
+            remembered,
+            self.profiles.value.auto_restore,
+            self.profiles.value.top_strip_offset,
+        );
+        match clipboard::set_text(Self::clipboard_owner(), &report) {
+            Ok(()) => self.duo_diagnostics_copied = true,
+            Err(e) => self.notice = Some((format!("Couldn't copy diagnostics ({e})."), true)),
+        }
+    }
+
+    pub fn open_display_settings(&mut self) {
+        if let Err(e) = paths::open_display_settings() {
+            self.notice = Some((format!("Couldn't open Display settings ({e})."), true));
+        }
     }
 
     pub fn save_and_notify(&mut self, mutate: impl FnOnce(&mut AppSettings)) {

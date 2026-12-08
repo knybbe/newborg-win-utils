@@ -26,3 +26,5 @@ pub const WM_NB_SELFTEST: u32 = WM_APP + 10;
 pub const WM_NB_FOREGROUND: u32 = WM_APP + 11;
 /// Sent by the tray flyout process right as it closes (prevents tray-icon toggle bounce).
 pub const WM_NB_FLYOUT_CLOSED: u32 = WM_APP + 12;
+/// Posted by the actionable auto-restore toast when the user clicks "Undo".
+pub const WM_NB_UNDO_DUO: u32 = WM_APP + 13;

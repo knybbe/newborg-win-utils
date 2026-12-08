@@ -1,9 +1,9 @@
 //! Central application state: persisted stores, detected monitors, snap session, and hooks.
 
-use crate::overlay::{SnapOverlays, ToastFlyout};
+use crate::overlay::{ActionToast, IdentifyOverlays, SnapOverlays, ToastFlyout};
 use newborg_core::display::{monitor_at, MonitorInfo};
 use newborg_core::drag::DragMachine;
-use newborg_core::duo::{DisplayProfiles, TopologySettler};
+use newborg_core::duo::{AutoRestoreGuard, CombinationKey, DisplayProfiles, TopologySettler};
 use newborg_core::feedback::{PlacementFeedback, Sound};
 use newborg_core::flyout::{FlyoutStateFile, TargetWindowInfo, FLYOUT_ICON_FILE, FLYOUT_STATE_FILE};
 use newborg_core::geometry::PixelPoint;
@@ -17,6 +17,7 @@ use newborg_core::raster::Color;
 use newborg_core::selection::ZoneSelector;
 use newborg_core::settings::{AppSettings, SnapModifier};
 use newborg_core::store::{JsonFileStore, Persisted, StdFs};
+use newborg_platform::displayconfig::DisplayConfig;
 use newborg_platform::hotkey::HotkeySet;
 use newborg_platform::input::{InputThread, ModifierKey};
 use newborg_platform::tray::TrayIcon;
@@ -50,9 +51,14 @@ pub struct AppState {
     pub tray: Option<TrayIcon>,
     pub overlays: SnapOverlays,
     pub toast: ToastFlyout,
+    pub identify_overlays: IdentifyOverlays,
+    pub action_toast: ActionToast,
     pub pending_placement: Option<PendingPlacement>,
     pub elevated_drag: Option<Hwnd>,
     pub topology_settler: TopologySettler,
+    pub auto_restore: AutoRestoreGuard,
+    pub duo_dialog_open: bool,
+    pub last_revert_config: Option<DisplayConfig>,
     pub editor_open: bool,
     pub region_open: bool,
     /// Last foreground non-Newborg top-level window tracked via EVENT_SYSTEM_FOREGROUND.
@@ -99,6 +105,7 @@ impl AppState {
         let band = settings.value.snap.clamped_band();
         let initial_fg = winpos::foreground_window();
         let last_foreground_target = winpos::is_trackable_target(initial_fg).then_some(initial_fg);
+        let initial_combo = DisplayConfig::query().ok().map(|c| CombinationKey::new(&c.endpoints()));
 
         AppState {
             controller: Hwnd::NULL,
@@ -121,9 +128,14 @@ impl AppState {
             tray: None,
             overlays: SnapOverlays::new(),
             toast: ToastFlyout::new(),
+            identify_overlays: IdentifyOverlays::new(),
+            action_toast: ActionToast::new(),
             pending_placement: None,
             elevated_drag: None,
             topology_settler: TopologySettler::default(),
+            auto_restore: AutoRestoreGuard::new(initial_combo),
+            duo_dialog_open: false,
+            last_revert_config: None,
             editor_open: false,
             region_open: false,
             last_foreground_target,
@@ -337,6 +349,10 @@ impl AppState {
         let mut v = self.overlays.hwnds();
         if let Some(t) = self.toast.hwnd() {
             v.push(t);
+        }
+        v.extend(self.identify_overlays.hwnds());
+        if let Some(a) = self.action_toast.hwnd() {
+            v.push(a);
         }
         v
     }

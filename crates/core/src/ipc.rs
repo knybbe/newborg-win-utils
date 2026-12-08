@@ -162,6 +162,10 @@ pub enum TrayCommand {
     CopyLayout { from: String, to: String },
     /// Apply a Zenbook Duo display arrangement preset (shows the 15 s Keep/Revert dialog).
     ApplyDuoPreset { arrangement: Arrangement },
+    /// Show numbered layered Identify overlays on every connected screen for 8 seconds.
+    IdentifyScreens,
+    /// Undo the last automatic Duo restore (restores the pre-restore display configuration).
+    UndoDuoRestore,
     /// Swap upper/lower Duo enrollment and persist.
     SwapDuoScreens,
     /// Trigger interactive region screenshot capture.
@@ -239,6 +243,8 @@ mod tests {
             TrayCommand::Quit,
             TrayCommand::EditLayout { device: r"\\.\DISPLAY1".into() },
             TrayCommand::ApplyDuoPreset { arrangement: Arrangement::TopStrip },
+            TrayCommand::IdentifyScreens,
+            TrayCommand::UndoDuoRestore,
             TrayCommand::CaptureRegion,
             TrayCommand::ResizeTargetAspect {
                 id: "16:9".into(),

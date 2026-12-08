@@ -2,7 +2,7 @@
 //! window (`WM_COPYDATA`), tray icon & native popup menu, 5-second watchdog, resume/unlock/display
 //! self-healing, global hotkeys, and launching `newborg-settings.exe`.
 
-use crate::displays;
+use crate::displays::{self, TIMER_ACTION_TOAST_HIDE, TIMER_IDENTIFY_HIDE};
 use crate::editor;
 use crate::screenshot::{self, TIMER_TOAST_HIDE};
 use crate::snap::{self, TIMER_FALLBACK_POLL, TIMER_PLACEMENT_VERIFY, TIMER_SESSION};
@@ -21,7 +21,7 @@ use newborg_platform::input::InputThread;
 use newborg_platform::ipc::{decode_copydata, TRAY_IPC_CLASS};
 use newborg_platform::messages::{
     WM_NB_FLYOUT_CLOSED, WM_NB_FOREGROUND, WM_NB_LL_STATUS, WM_NB_MOVESIZE, WM_NB_OPEN_SETTINGS,
-    WM_NB_POINTER, WM_NB_PONG, WM_NB_TRAY,
+    WM_NB_POINTER, WM_NB_PONG, WM_NB_TRAY, WM_NB_UNDO_DUO,
 };
 use newborg_platform::process::{
     find_flyout_window, launch_flyout_exe, launch_settings_exe_page, register_session_notification,
@@ -176,22 +176,22 @@ fn build_tray_menu(st: &AppState) -> Vec<MenuItem> {
     });
 
     items.push(MenuItem::Separator);
-    let (duo_ok, duo_reason) = displays::availability(st);
-    let duo_items: Vec<MenuItem> = if duo_ok {
-        Arrangement::ALL
-            .iter()
+    let (duo_states, duo_reason) = displays::tray_menu_state(st);
+    let duo_items: Vec<MenuItem> = if !duo_states.is_empty() {
+        duo_states
+            .into_iter()
             .enumerate()
-            .map(|(i, a)| MenuItem::Command {
+            .map(|(i, (a, enabled))| MenuItem::Command {
                 id: CMD_DUO_BASE + i as u32,
                 label: a.title().to_string(),
                 checked: false,
-                enabled: true,
+                enabled,
             })
             .collect()
     } else {
         vec![MenuItem::Command {
             id: 0,
-            label: duo_reason.unwrap_or_else(|| "Requires 2 extra displays".into()),
+            label: duo_reason.unwrap_or_else(|| "Duo isn’t connected.".into()),
             checked: false,
             enabled: false,
         }]
@@ -312,6 +312,8 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
             }
         }
         TrayCommand::ApplyDuoPreset { arrangement } => displays::apply_preset(app, arrangement),
+        TrayCommand::IdentifyScreens => displays::identify_screens(&mut app.borrow_mut()),
+        TrayCommand::UndoDuoRestore => displays::undo_last_restore(app),
         TrayCommand::SwapDuoScreens => displays::swap_duo_screens(&mut app.borrow_mut()),
         TrayCommand::CaptureRegion => screenshot::open_region_capture(app),
         TrayCommand::CaptureWindow => screenshot::capture_foreground_window(&mut app.borrow_mut()),
@@ -456,7 +458,11 @@ impl ControllerHandler {
             }
             WM_TIMER => {
                 // One-shot timers must not be lost; periodic ones simply run on the next tick.
-                if wparam == TIMER_TOAST_HIDE || wparam == TIMER_TOPOLOGY_SETTLE {
+                if wparam == TIMER_TOAST_HIDE
+                    || wparam == TIMER_TOPOLOGY_SETTLE
+                    || wparam == TIMER_IDENTIFY_HIDE
+                    || wparam == TIMER_ACTION_TOAST_HIDE
+                {
                     set_timer(hwnd, wparam, 250);
                 }
                 Some(0)
@@ -466,7 +472,8 @@ impl ControllerHandler {
                 Some(0)
             }
             WM_NB_MOVESIZE | WM_NB_POINTER | WM_NB_LL_STATUS | WM_NB_PONG | WM_NB_TRAY
-            | WM_NB_OPEN_SETTINGS | WM_NB_FOREGROUND | WM_NB_FLYOUT_CLOSED | WM_HOTKEY => Some(0),
+            | WM_NB_OPEN_SETTINGS | WM_NB_FOREGROUND | WM_NB_FLYOUT_CLOSED | WM_NB_UNDO_DUO
+            | WM_HOTKEY => Some(0),
             _ => None,
         }
     }
@@ -526,6 +533,10 @@ impl WindowHandler for ControllerHandler {
             }
             WM_NB_FLYOUT_CLOSED => {
                 self.app.borrow_mut().last_flyout_closed_ms = Some(now_ms());
+                Some(0)
+            }
+            WM_NB_UNDO_DUO => {
+                displays::undo_last_restore(&self.app);
                 Some(0)
             }
             WM_NB_TRAY => {
@@ -594,6 +605,14 @@ impl WindowHandler for ControllerHandler {
                         kill_timer(hwnd, TIMER_TOAST_HIDE);
                         self.app.borrow_mut().toast.hide();
                     }
+                    TIMER_IDENTIFY_HIDE => {
+                        kill_timer(hwnd, TIMER_IDENTIFY_HIDE);
+                        self.app.borrow_mut().identify_overlays.hide();
+                    }
+                    TIMER_ACTION_TOAST_HIDE => {
+                        kill_timer(hwnd, TIMER_ACTION_TOAST_HIDE);
+                        self.app.borrow_mut().action_toast.hide();
+                    }
                     TIMER_TOPOLOGY_SETTLE => {
                         let fire = {
                             let mut st = self.app.borrow_mut();
@@ -607,9 +626,12 @@ impl WindowHandler for ControllerHandler {
                         };
                         if fire {
                             kill_timer(hwnd, TIMER_TOPOLOGY_SETTLE);
-                            let mut st = self.app.borrow_mut();
-                            recover_system_event(&mut st, ResetReason::DisplayChange, "display change");
-                            st.record_display_names();
+                            {
+                                let mut st = self.app.borrow_mut();
+                                recover_system_event(&mut st, ResetReason::DisplayChange, "display change");
+                                st.record_display_names();
+                            }
+                            displays::handle_topology_settled(&self.app);
                         }
                     }
                     _ => {}
@@ -618,7 +640,10 @@ impl WindowHandler for ControllerHandler {
             }
             WM_POWERBROADCAST => {
                 if wparam as u32 == PBT_APMRESUMEAUTOMATIC || wparam as u32 == PBT_APMRESUMESUSPEND {
-                    recover_system_event(&mut self.app.borrow_mut(), ResetReason::Resume, "power resume");
+                    let mut st = self.app.borrow_mut();
+                    recover_system_event(&mut st, ResetReason::Resume, "power resume");
+                    st.topology_settler.note(now_ms());
+                    set_timer(hwnd, TIMER_TOPOLOGY_SETTLE, 250);
                 }
                 Some(1)
             }
@@ -654,12 +679,16 @@ impl WindowHandler for ControllerHandler {
                 kill_timer(hwnd, TIMER_FALLBACK_POLL);
                 kill_timer(hwnd, TIMER_PLACEMENT_VERIFY);
                 kill_timer(hwnd, TIMER_TOAST_HIDE);
+                kill_timer(hwnd, TIMER_IDENTIFY_HIDE);
+                kill_timer(hwnd, TIMER_ACTION_TOAST_HIDE);
                 kill_timer(hwnd, TIMER_TOPOLOGY_SETTLE);
                 unregister_session_notification(hwnd);
                 let mut st = self.app.borrow_mut();
                 snap::reset(&mut st, ResetReason::Shutdown);
                 st.overlays.destroy_all();
                 st.toast.destroy();
+                st.identify_overlays.destroy();
+                st.action_toast.destroy();
                 st.hotkeys = None;
                 st.tray = None;
                 if let Some(it) = st.input_thread.take() {
