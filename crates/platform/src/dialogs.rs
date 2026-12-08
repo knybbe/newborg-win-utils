@@ -17,6 +17,7 @@ use newborg_core::geometry::PixelRect;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
@@ -410,6 +411,25 @@ impl Drop for DialogHost {
     }
 }
 
+/// Dev-only layout DPI for `--show-dialog` screenshots (0 = use the window's real DPI).
+static DEV_LAYOUT_DPI: AtomicU32 = AtomicU32::new(0);
+
+/// Lays out (and picks the font for) every following custom dialog at `dpi` instead of its
+/// monitor's DPI, so one screen can produce screenshots of every scale. The caption and frame
+/// stay at the real DPI. Only the hidden `--show-dialog` dev flag calls this (from
+/// `NEWBORG_DIALOG_DPI`); nothing else sets it, so the variable is ignored otherwise.
+pub fn set_dev_layout_dpi(dpi: Option<u32>) {
+    DEV_LAYOUT_DPI.store(dpi.unwrap_or(0), Ordering::Relaxed);
+}
+
+/// DPI used for layout and font: the dev override if set, else the window's DPI.
+fn layout_dpi(window_dpi: u32) -> u32 {
+    match DEV_LAYOUT_DPI.load(Ordering::Relaxed) {
+        0 => window_dpi,
+        dpi => dpi,
+    }
+}
+
 /// Outer window size for a client area at `dpi` (caption and frame scaled for that DPI).
 fn outer_size(layout: &FormLayout, dpi: u32) -> (i32, i32) {
     let mut r = RECT { left: 0, top: 0, right: layout.client_width, bottom: layout.client_height };
@@ -580,8 +600,8 @@ impl DialogHost {
     /// Re-lays the dialog out for `dpi`: new font, new child rects, new outer size. Placed at
     /// `origin` (WM_DPICHANGED suggestion) or re-centred on the current position.
     fn relayout(&self, hwnd: Hwnd, dpi: u32, origin: Option<(i32, i32)>) {
-        let font = Font::for_dpi(dpi);
-        let layout = self.layout(&font, dpi);
+        let font = Font::for_dpi(layout_dpi(dpi));
+        let layout = self.layout(&font, layout_dpi(dpi));
         let controls = self.controls.borrow().clone();
         for (id, _, h) in controls {
             let r = layout.rect(id).unwrap_or_default();
@@ -672,8 +692,8 @@ impl WindowHandler for DialogHost {
                 // Tell Windows our exact size at the new DPI so the WM_DPICHANGED suggestion
                 // already fits the re-laid-out content (no clipping, no DPI ping-pong).
                 let dpi = wparam as u32;
-                let font = Font::for_dpi(dpi);
-                let (w, h) = outer_size(&self.layout(&font, dpi), dpi);
+                let font = Font::for_dpi(layout_dpi(dpi));
+                let (w, h) = outer_size(&self.layout(&font, layout_dpi(dpi)), dpi);
                 let size = lparam as *mut SIZE;
                 // SAFETY: for WM_GETDPISCALEDSIZE lParam points to a writable SIZE.
                 match unsafe { size.as_mut() } {
@@ -733,8 +753,8 @@ fn open_dialog(def: DialogDef, logic: Rc<dyn DialogLogic>) -> Option<(Hwnd, Rc<D
     let class_name = def.class_name;
     let title = def.title.clone();
     let host = Rc::new(DialogHost::new(def, logic, dpi));
-    let font = Font::for_dpi(dpi);
-    let layout = host.layout(&font, dpi);
+    let font = Font::for_dpi(layout_dpi(dpi));
+    let layout = host.layout(&font, layout_dpi(dpi));
     let (w, h) = outer_size(&layout, dpi);
     let pos = dialog_layout::center_in(work, w, h);
     let spec = WindowSpec {

@@ -2,7 +2,7 @@
 //! to the parent console for terminal output.
 
 use newborg_core::diagnostics::{compute_perf_report, format_caps2ctrl_status, format_window_dump};
-use newborg_core::dialog_layout::DevDialog;
+use newborg_core::dialog_layout::{parse_dialog_dpi_override, DevDialog, DIALOG_DPI_ENV};
 use newborg_core::duo::Arrangement;
 use newborg_core::editor_session::{DISCARD_BUTTON, DISCARD_TEXT, DISCARD_TITLE, KEEP_EDITING_BUTTON};
 use newborg_core::geometry::PixelRect;
@@ -125,7 +125,8 @@ pub fn run_dump_windows(out_path: Option<&Path>) -> i32 {
 /// `newborg-win-utils.exe --show-dialog <keep|custom|discard|zonerect>` (hidden, dev only):
 /// opens one native dialog standalone with sample values so it can be screenshotted at
 /// different DPIs and in light/dark mode. Nothing is applied, saved or sent to the tray; the
-/// choice is only printed.
+/// choice is only printed. `NEWBORG_DIALOG_DPI=<dpi>` (e.g. 96/144/192) lays the dialog out at
+/// that DPI instead of the monitor's; it is read only here.
 pub fn run_show_dialog(kind: Result<DevDialog, String>) -> i32 {
     attach_parent_console();
     let kind = match kind {
@@ -135,6 +136,19 @@ pub fn run_show_dialog(kind: Result<DevDialog, String>) -> i32 {
             return 2;
         }
     };
+    let raw_dpi = std::env::var(DIALOG_DPI_ENV).ok();
+    match parse_dialog_dpi_override(raw_dpi.as_deref()) {
+        Ok(dpi) => {
+            if let Some(dpi) = dpi {
+                println!("SHOW_DIALOG layout DPI {dpi} ({DIALOG_DPI_ENV})");
+            }
+            dialogs::set_dev_layout_dpi(dpi);
+        }
+        Err(e) => {
+            eprintln!("show-dialog: {e}");
+            return 2;
+        }
+    }
     let outcome = match kind {
         DevDialog::Keep => format!("{:?}", dialogs::show_keep_revert_dialog(Arrangement::TopStrip.title())),
         DevDialog::Custom => format!("{:?}", dialogs::custom_size_dialog(Hwnd::NULL, (1280, 720))),

@@ -240,8 +240,27 @@ impl InputThread {
     }
 
     /// Asks the thread to exit; waits briefly, then detaches (never blocks the UI for long).
+    /// For shutdown; recovery uses [`Self::retire`] so a wedged thread is never lost track of.
     pub fn stop(mut self) {
         self.stop_inner();
+    }
+
+    /// Asks the thread to exit and waits at most 50 ms. Returns the still-running thread when it
+    /// did not exit (wedged in a hook callback or a blocked call): the caller keeps it and reaps
+    /// it with [`RetiredInputThread::try_reap`] instead of starting more threads on top of it.
+    pub fn retire(mut self) -> Option<RetiredInputThread> {
+        let _ = self.command(WM_QUIT, 0);
+        let join = self.join.take()?;
+        let deadline = std::time::Instant::now() + Duration::from_millis(50);
+        while !join.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if join.is_finished() {
+            let _ = join.join();
+            None
+        } else {
+            Some(RetiredInputThread { thread_id: self.thread_id, join: Some(join) })
+        }
     }
 
     fn stop_inner(&mut self) {
@@ -255,6 +274,33 @@ impl InputThread {
                 let _ = j.join();
             }
         }
+    }
+}
+
+/// An input thread that was asked to exit but has not finished yet.
+pub struct RetiredInputThread {
+    thread_id: u32,
+    join: Option<JoinHandle<()>>,
+}
+
+impl RetiredInputThread {
+    /// Joins the thread if it has exited by now. Returns true once it is gone.
+    pub fn try_reap(&mut self) -> bool {
+        match self.join.take() {
+            Some(j) if j.is_finished() => {
+                let _ = j.join();
+                true
+            }
+            Some(j) => {
+                self.join = Some(j);
+                false
+            }
+            None => true,
+        }
+    }
+
+    pub fn thread_id(&self) -> u32 {
+        self.thread_id
     }
 }
 
@@ -312,7 +358,17 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
     };
     let mut fg_hook = install_fg_event();
     // SAFETY: no preconditions.
-    let _ = tx.send(Ok(unsafe { GetCurrentThreadId() }));
+    if tx.send(Ok(unsafe { GetCurrentThreadId() })).is_err() {
+        // `spawn` gave up waiting (start took > 3 s) and nobody knows this thread's id, so it
+        // could never be told to quit: remove the hooks and exit instead of lingering.
+        if let Some(fh) = fg_hook.take() {
+            // SAFETY: `fh` was returned by SetWinEventHook on this thread.
+            let _ = unsafe { UnhookWinEvent(fh) };
+        }
+        // SAFETY: `win_hook` was returned by SetWinEventHook on this thread.
+        let _ = unsafe { UnhookWinEvent(win_hook) };
+        return;
+    }
     let mut ll: Option<HHOOK> = None;
 
     let remove_ll = |ll: &mut Option<HHOOK>| {

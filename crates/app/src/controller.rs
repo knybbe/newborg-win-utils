@@ -69,10 +69,30 @@ fn build_tray_icon(system_light: bool, accent: Color) -> Option<HiconGuard> {
     create_icon_from_canvas(&canvas)
 }
 
-/// Spawns (or respawns) the dedicated input thread and installs hooks.
+/// Spawns (or respawns) the dedicated input thread and installs hooks. Returns false when no
+/// thread could be started.
+///
+/// A replaced thread that does not exit within 50 ms (wedged) is kept in
+/// `retired_input_thread` and joined once it finishes. While such a thread is still alive the
+/// current one is not replaced again, so a hang costs at most one extra thread instead of one
+/// leaked thread per recovery attempt.
 pub fn spawn_input_thread(st: &mut AppState) -> bool {
+    if st.retired_input_thread.as_mut().is_some_and(|r| r.try_reap()) {
+        st.retired_input_thread = None;
+    }
     if let Some(old) = st.input_thread.take() {
-        old.stop();
+        if let Some(stuck) = st.retired_input_thread.as_ref() {
+            log::warn!(
+                "input thread not restarted: the previous input thread (tid {}) has not exited yet",
+                stuck.thread_id()
+            );
+            st.input_thread = Some(old);
+            return false;
+        }
+        st.retired_input_thread = old.retire();
+        if let Some(r) = st.retired_input_thread.as_ref() {
+            log::warn!("input thread (tid {}) did not exit; parked until it does", r.thread_id());
+        }
     }
     match InputThread::spawn(st.controller) {
         Ok(it) => {
@@ -87,13 +107,25 @@ pub fn spawn_input_thread(st: &mut AppState) -> bool {
     }
 }
 
+/// Sends the next health ping (answered with WM_NB_PONG carrying the same sequence number).
+fn send_ping(st: &mut AppState, now: u64) -> bool {
+    st.ping_seq = st.ping_seq.wrapping_add(1);
+    let sent = st.input_thread.as_ref().is_some_and(|it| it.ping(st.ping_seq));
+    if sent {
+        st.health.ping_sent(now);
+    }
+    sent
+}
+
 /// Applies `RecoveryPolicy` rate limiting & exponential backoff before reinstalling/restarting
-/// the input thread (#31).
+/// the input thread (#31). A started attempt only counts as successful once the input thread
+/// answers the verification ping sent right after it (WM_NB_PONG with that sequence number);
+/// a missing answer is a failure (`RecoveryPolicy::verify_timeout_ms`, seen by the watchdog).
 fn try_recover_input_thread(st: &mut AppState, trigger: RecoveryTrigger, rehook_first: bool, label: &str) {
     let now = now_ms();
     match st.recovery.decide(RecoveryTarget::InputThread, trigger, now) {
         RecoveryDecision::Allow => {
-            let ok = if rehook_first {
+            let started = if rehook_first {
                 match st.input_thread.as_ref() {
                     Some(it) if it.rehook() => true,
                     Some(_) => {
@@ -105,7 +137,19 @@ fn try_recover_input_thread(st: &mut AppState, trigger: RecoveryTrigger, rehook_
             } else {
                 spawn_input_thread(st)
             };
-            st.recovery.record_attempt(RecoveryTarget::InputThread, ok, now);
+            if !(started && send_ping(st, now)) {
+                st.recovery.attempt_failed(RecoveryTarget::InputThread, now);
+                log::warn!(
+                    "recovery ({label}): input thread attempt failed ({} consecutive)",
+                    st.recovery.consecutive_failures(RecoveryTarget::InputThread)
+                );
+            }
+        }
+        RecoveryDecision::Verifying { since_ms } => {
+            log::info!(
+                "recovery ({label}): previous attempt still awaiting its pong ({} ms)",
+                now.saturating_sub(since_ms)
+            );
         }
         RecoveryDecision::RateLimited => {
             log::warn!("recovery ({label}): rate-limited (too many reinstalls in window)");
@@ -156,7 +200,7 @@ fn toggle_flyout(app: &Rc<RefCell<AppState>>) {
     let (icon_rect, target) = {
         let mut st = app.borrow_mut();
         let icon_rect = st.tray.as_ref().and_then(|t| t.rect());
-        st.write_flyout_state(None, true);
+        st.reset_flyout_state();
         let target = st.active_target_window(true);
         (icon_rect, target)
     };
@@ -377,6 +421,7 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
             let _ = st.layouts.repair();
             let _ = st.profiles.repair();
         }
+        TrayCommand::SetFlyoutTab { tab } => app.borrow_mut().remember_flyout_tab(tab),
         TrayCommand::SimulateHang { millis } => {
             let ms = millis.clamp(MIN_SIMULATE_HANG_MS, MAX_SIMULATE_HANG_MS);
             log::warn!("dev: simulating UI thread hang for {ms} ms");
@@ -388,23 +433,22 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
 
 fn handle_watchdog(st: &mut AppState) {
     let now = now_ms();
-    if let Some(HealthAction::RestartInputThread) = st.health.check_input_thread(now) {
+    if st.retired_input_thread.as_mut().is_some_and(|r| r.try_reap()) {
+        st.retired_input_thread = None;
+        log::info!("parked input thread has exited");
+    }
+    // At most one recovery attempt per tick (each may block for up to the 3 s thread start).
+    if st.input_thread.is_none() {
+        log::warn!("recovery: input thread missing; starting input thread");
+        try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog missing thread");
+    } else if let Some(HealthAction::RestartInputThread) = st.health.check_input_thread(now) {
         log::warn!("recovery: input thread unresponsive to ping; restarting input thread");
         snap::reset(st, ResetReason::Watchdog);
         try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog ping timeout");
-    }
-    st.ping_seq = st.ping_seq.wrapping_add(1);
-    if let Some(it) = st.input_thread.as_ref() {
-        if it.ping(st.ping_seq) {
-            st.health.ping_sent(now);
-        } else {
-            log::warn!("recovery: PostThreadMessage ping failed; restarting input thread");
-            snap::reset(st, ResetReason::Watchdog);
-            try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog ping failed");
-        }
-    } else {
-        log::warn!("recovery: input thread missing; starting input thread");
-        try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog missing thread");
+    } else if !send_ping(st, now) {
+        log::warn!("recovery: PostThreadMessage ping failed; restarting input thread");
+        snap::reset(st, ResetReason::Watchdog);
+        try_recover_input_thread(st, RecoveryTrigger::Watchdog, false, "watchdog ping failed");
     }
     snap::handle_session_tick(st);
     let panics = guard::caught_panics();
@@ -593,8 +637,12 @@ impl WindowHandler for ControllerHandler {
             }
             WM_NB_PONG => {
                 let mut st = self.app.borrow_mut();
-                st.health.pong();
-                st.recovery.record_healthy(RecoveryTarget::InputThread);
+                // Only the answer to the latest ping counts: a late pong from a replaced (parked)
+                // thread or an older ping must not confirm a recovery attempt.
+                if wparam == st.ping_seq {
+                    st.health.pong();
+                    st.recovery.record_healthy(RecoveryTarget::InputThread);
+                }
                 Some(0)
             }
             WM_NB_OPEN_SETTINGS => {
@@ -795,6 +843,7 @@ impl WindowHandler for ControllerHandler {
                 if let Some(it) = st.input_thread.take() {
                     it.stop();
                 }
+                st.retired_input_thread = None;
                 if !st.ipc_hwnd.is_null() {
                     destroy(st.ipc_hwnd);
                     st.ipc_hwnd = Hwnd::NULL;

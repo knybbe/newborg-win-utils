@@ -567,7 +567,8 @@ pub const SELF_CHANGE_WINDOW_MS: u64 = 4_000;
 /// Outcome of evaluating a settled display topology change for automatic restore (#42).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AutoRestoreDecision {
-    /// Inside our own 4-second self-change window; ignore.
+    /// Caused by our own `SetDisplayConfig`: inside the 4-second self-change window, or a
+    /// combination one of our own changes produced (seen again after the window).
     IgnoreSelfChange,
     /// The set of connected screens did not change (e.g. manual adjustment in Windows Settings).
     Unchanged,
@@ -579,27 +580,85 @@ pub enum AutoRestoreDecision {
     Evaluate(CombinationKey),
 }
 
+/// Most combinations remembered as produced by our own changes for one physical screen set.
+const MAX_SELF_PRODUCED: usize = 8;
+
+/// The physical screen set our own display changes started from, and every combination those
+/// changes produced from it. Combinations are keyed on *active* screens, so Top Strip (which
+/// switches the lower screen off) or a revert changes the key without any screen being plugged
+/// in or out; this is how the guard tells those apart from a real plug/unplug.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelfChangeEpisode {
+    physical: CombinationKey,
+    produced: Vec<CombinationKey>,
+    /// Auto-restore already applied (or evaluated) for `physical`.
+    auto_applied: bool,
+}
+
+impl SelfChangeEpisode {
+    fn new(physical: CombinationKey, auto_applied: bool) -> Self {
+        SelfChangeEpisode { physical, produced: Vec::new(), auto_applied }
+    }
+
+    fn covers(&self, combo: &CombinationKey) -> bool {
+        self.physical == *combo || self.produced.contains(combo)
+    }
+
+    fn note_produced(&mut self, combo: CombinationKey) {
+        if !self.covers(&combo) {
+            if self.produced.len() >= MAX_SELF_PRODUCED {
+                self.produced.remove(0);
+            }
+            self.produced.push(combo);
+        }
+    }
+}
+
 /// Pure guard for automatic Duo arrangement restore (#42).
 ///
 /// Guarantees:
 /// * never fights manual changes when the connected screen combination did not change;
-/// * ignores topology events caused by our own `SetDisplayConfig` calls (4 s window);
-/// * applies at most once per combination change (preventing loops with Windows' own display DB
-///   even if a revert or monitor wake settles after the 4 s window).
+/// * ignores topology events caused by our own `SetDisplayConfig` calls: inside the 4 s window,
+///   and afterwards for every combination our changes produced (late settles, e.g. a monitor
+///   waking up after Top Strip or a revert);
+/// * applies at most once per physical screen set: after an auto-restore was reverted (Go Back,
+///   timeout, Undo) it does not apply again until a different set of screens appears, even if
+///   the reverted or self-produced combinations settle again after the 4 s window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutoRestoreGuard {
     last_combination: Option<CombinationKey>,
-    last_auto_applied: Option<CombinationKey>,
+    episode: Option<SelfChangeEpisode>,
     self_change_until_ms: u64,
 }
 
 impl AutoRestoreGuard {
     pub fn new(initial: Option<CombinationKey>) -> Self {
-        AutoRestoreGuard { last_combination: initial, last_auto_applied: None, self_change_until_ms: 0 }
+        AutoRestoreGuard { last_combination: initial, episode: None, self_change_until_ms: 0 }
     }
 
     pub fn note_self_change(&mut self, now_ms: u64) {
         self.self_change_until_ms = now_ms.saturating_add(SELF_CHANGE_WINDOW_MS);
+    }
+
+    /// Call right before our own `SetDisplayConfig` (preset, revert, Undo), with the combination
+    /// queried just before it. Opens the 4 s window and ties the change to its physical screen
+    /// set (kept when `before` is that set or one of the combinations produced from it).
+    pub fn begin_self_change(&mut self, now_ms: u64, before: &CombinationKey) {
+        self.note_self_change(now_ms);
+        if !self.episode.as_ref().is_some_and(|e| e.covers(before)) {
+            self.episode = Some(SelfChangeEpisode::new(before.clone(), false));
+        }
+    }
+
+    /// Call after our own change completed, with the combination queried afterwards: it becomes
+    /// the tracked combination and is remembered as self-produced, so a late settle to it is
+    /// never mistaken for a plug/unplug.
+    pub fn note_self_result(&mut self, now_ms: u64, after: CombinationKey) {
+        self.note_self_change(now_ms);
+        if let Some(e) = self.episode.as_mut() {
+            e.note_produced(after.clone());
+        }
+        self.last_combination = Some(after);
     }
 
     pub fn in_self_change_window(&self, now_ms: u64) -> bool {
@@ -621,7 +680,7 @@ impl AutoRestoreGuard {
         self.last_combination.is_some()
     }
 
-    /// Updates the tracked combination after a manual action without arming auto-restore.
+    /// Updates the tracked combination without arming auto-restore.
     pub fn sync_combination(&mut self, combo: CombinationKey) {
         self.last_combination = Some(combo);
     }
@@ -634,6 +693,9 @@ impl AutoRestoreGuard {
         busy: bool,
     ) -> AutoRestoreDecision {
         if now_ms < self.self_change_until_ms {
+            if let Some(e) = self.episode.as_mut() {
+                e.note_produced(combo.clone());
+            }
             self.last_combination = Some(combo);
             return AutoRestoreDecision::IgnoreSelfChange;
         }
@@ -641,15 +703,20 @@ impl AutoRestoreGuard {
             return AutoRestoreDecision::Unchanged;
         }
         self.last_combination = Some(combo.clone());
-        if self.last_auto_applied.as_ref() == Some(&combo) {
-            return AutoRestoreDecision::AlreadyAppliedForCombo;
+        if let Some(e) = self.episode.as_ref() {
+            if e.physical == combo && e.auto_applied {
+                return AutoRestoreDecision::AlreadyAppliedForCombo;
+            }
+            if e.covers(&combo) {
+                return AutoRestoreDecision::IgnoreSelfChange;
+            }
         }
-        // Moving to a genuinely different settled combination clears any previous combo guard.
-        self.last_auto_applied = None;
+        // A genuinely different set of screens: forget the previous episode.
+        self.episode = None;
         if !auto_restore_enabled || busy {
             return AutoRestoreDecision::DisabledOrBusy;
         }
-        self.last_auto_applied = Some(combo.clone());
+        self.episode = Some(SelfChangeEpisode::new(combo.clone(), true));
         AutoRestoreDecision::Evaluate(combo)
     }
 }
@@ -972,6 +1039,90 @@ mod tests {
 
         // Plug Duo in again -> evaluates once again.
         assert_eq!(g.on_settled(20_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo));
+    }
+
+    #[test]
+    fn auto_restore_guard_remembers_self_caused_combos() {
+        let single = CombinationKey("builtin".into());
+        let duo = CombinationKey("builtin+L+U".into());
+        let upper_only = CombinationKey("builtin+U".into());
+        let other = CombinationKey("builtin+X".into());
+
+        // Duo plugged in -> auto-restore Top Strip (switches L off -> combo "upper only").
+        let mut g = AutoRestoreGuard::new(Some(single.clone()));
+        assert_eq!(g.on_settled(1_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo.clone()));
+        g.begin_self_change(1_100, &duo);
+        g.note_self_result(1_200, upper_only.clone());
+        // The settle of our own change arrives late (monitor slow to wake): not a new screen set.
+        assert_eq!(g.on_settled(9_000, upper_only.clone(), true, false), AutoRestoreDecision::Unchanged);
+        // Go Back / timeout / Undo restores `duo`; its settle and later flapping never re-apply.
+        g.begin_self_change(10_000, &upper_only);
+        g.note_self_result(10_100, duo.clone());
+        assert_eq!(
+            g.on_settled(20_000, upper_only.clone(), true, false),
+            AutoRestoreDecision::IgnoreSelfChange
+        );
+        assert_eq!(
+            g.on_settled(21_000, duo.clone(), true, false),
+            AutoRestoreDecision::AlreadyAppliedForCombo
+        );
+        assert_eq!(
+            g.on_settled(22_000, upper_only.clone(), true, false),
+            AutoRestoreDecision::IgnoreSelfChange
+        );
+        assert_eq!(
+            g.on_settled(23_000, duo.clone(), true, false),
+            AutoRestoreDecision::AlreadyAppliedForCombo
+        );
+
+        // Only a different physical set (unplug) re-arms it; plugging the Duo in again evaluates.
+        assert_eq!(
+            g.on_settled(30_000, single.clone(), true, false),
+            AutoRestoreDecision::Evaluate(single.clone())
+        );
+        assert_eq!(
+            g.on_settled(31_000, duo.clone(), true, false),
+            AutoRestoreDecision::Evaluate(duo.clone())
+        );
+
+        // The self-produced combination without the window (settled > 4 s later, no explicit
+        // result recorded) is still recognised when the change ran inside the window.
+        let mut g = AutoRestoreGuard::new(Some(single.clone()));
+        assert_eq!(g.on_settled(1_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo.clone()));
+        g.begin_self_change(1_100, &duo);
+        assert_eq!(
+            g.on_settled(2_000, upper_only.clone(), true, false),
+            AutoRestoreDecision::IgnoreSelfChange
+        );
+        assert_eq!(
+            g.on_settled(9_000, duo.clone(), true, false),
+            AutoRestoreDecision::AlreadyAppliedForCombo
+        );
+        assert_eq!(
+            g.on_settled(12_000, upper_only.clone(), true, false),
+            AutoRestoreDecision::IgnoreSelfChange
+        );
+        assert_eq!(g.on_settled(13_000, other.clone(), true, false), AutoRestoreDecision::Evaluate(other));
+
+        // Manual preset (no auto-restore yet): its produced combos are ignored too, and returning
+        // to the physical set after a manual revert does not trigger an auto-apply.
+        let mut g = AutoRestoreGuard::new(Some(duo.clone()));
+        g.begin_self_change(1_000, &duo);
+        g.note_self_result(1_100, upper_only.clone());
+        assert_eq!(g.on_settled(9_000, duo.clone(), true, false), AutoRestoreDecision::IgnoreSelfChange);
+        assert_eq!(
+            g.on_settled(10_000, upper_only.clone(), true, false),
+            AutoRestoreDecision::IgnoreSelfChange
+        );
+        assert_eq!(g.on_settled(11_000, single.clone(), true, false), AutoRestoreDecision::Evaluate(single));
+
+        // Produced combinations are bounded.
+        let mut g = AutoRestoreGuard::new(Some(duo.clone()));
+        g.begin_self_change(0, &duo);
+        for i in 0..20 {
+            g.note_self_result(i, CombinationKey(format!("c{i}")));
+        }
+        assert_eq!(g.episode.as_ref().unwrap().produced.len(), MAX_SELF_PRODUCED);
     }
 
     #[test]

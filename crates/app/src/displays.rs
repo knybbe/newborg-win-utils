@@ -66,15 +66,33 @@ fn handle_revert_failure(app: &Rc<RefCell<AppState>>, err_code: i32) {
     }
 }
 
+/// Combination of the currently active screens, if Windows answers.
+fn current_combination() -> Option<CombinationKey> {
+    DisplayConfig::query().ok().map(|c| CombinationKey::new(&c.endpoints()))
+}
+
+/// Records the result of our own display change with the auto-restore guard (the combination it
+/// produced is never mistaken for screens being plugged in or out).
+fn note_self_result(st: &mut AppState) {
+    match current_combination() {
+        Some(combo) => st.auto_restore.note_self_result(now_ms(), combo),
+        None => st.auto_restore.note_self_change(now_ms()),
+    }
+}
+
 fn restore_config(app: &Rc<RefCell<AppState>>, orig: &DisplayConfig) -> bool {
-    app.borrow_mut().auto_restore.note_self_change(now_ms());
+    let before = current_combination();
+    {
+        let mut st = app.borrow_mut();
+        match &before {
+            Some(b) => st.auto_restore.begin_self_change(now_ms(), b),
+            None => st.auto_restore.note_self_change(now_ms()),
+        }
+    }
     match orig.restore() {
         Ok(()) => {
             let mut st = app.borrow_mut();
-            st.auto_restore.note_self_change(now_ms());
-            if let Ok(c) = DisplayConfig::query() {
-                st.auto_restore.sync_combination(CombinationKey::new(&c.endpoints()));
-            }
+            note_self_result(&mut st);
             st.refresh_monitors();
             true
         }
@@ -160,16 +178,34 @@ fn apply_preset_inner(app: &Rc<RefCell<AppState>>, arrangement: Arrangement, man
         }
     }
 
-    app.borrow_mut().auto_restore.note_self_change(now_ms());
+    app.borrow_mut().auto_restore.begin_self_change(now_ms(), &combo_before);
     let mut backend = Win32DisplayBackend::new();
     if let Err(e) = apply(&display_plan, &mut backend) {
         log::warn!("Duo preset {:?} failed: {e}", arrangement);
+        app.borrow_mut().auto_restore.note_self_change(now_ms());
         if manual {
             dialogs::message_box_error(owner, "Display presets", &e.to_string());
         }
         return;
     }
-    app.borrow_mut().auto_restore.note_self_change(now_ms());
+    note_self_result(&mut app.borrow_mut());
+
+    // Automatic restore (#42) of an arrangement the user already confirmed for these screens:
+    // like the Mac (`DisplaysModule.verify`, manual == false) there is no Keep / Go Back
+    // question, just "Restored X." with Undo. It is saved to the Windows display database the
+    // same way Keep saves it; Undo goes back to the exact pre-restore configuration.
+    if !manual {
+        if let Err(e) = DisplayConfig::persist_current() {
+            log::warn!("DisplayConfig::persist_current failed ({e})");
+        }
+        let mut st = app.borrow_mut();
+        note_self_result(&mut st);
+        st.last_revert_config = backend.original;
+        st.refresh_monitors();
+        show_restore_undo_toast(&mut st, arrangement);
+        log::info!("auto-restore: restored {:?}", arrangement);
+        return;
+    }
 
     app.borrow_mut().duo_dialog_open = true;
     let choice = dialogs::show_keep_revert_dialog(arrangement.title());
@@ -181,10 +217,7 @@ fn apply_preset_inner(app: &Rc<RefCell<AppState>>, arrangement: Arrangement, man
                 log::warn!("DisplayConfig::persist_current failed ({e})");
             }
             let mut st = app.borrow_mut();
-            st.auto_restore.note_self_change(now_ms());
-            if let Ok(c) = DisplayConfig::query() {
-                st.auto_restore.sync_combination(CombinationKey::new(&c.endpoints()));
-            }
+            note_self_result(&mut st);
             st.last_revert_config = backend.original;
             if let Err(e) = st.profiles.update(|p| {
                 p.last_confirmed.insert(combo_before.0.clone(), arrangement);

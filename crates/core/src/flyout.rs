@@ -23,10 +23,12 @@ pub const NO_WINDOW_SUBTITLE: &str = "Click a window, then come back here";
 pub const COPY_SCREENSHOT_LABEL: &str = "Copy Window Screenshot";
 pub const CAPTURING_LABEL: &str = "Capturing…";
 
-/// State file written by the tray on flyout open and after flyout-triggered actions.
+/// State file written by the tray on flyout open and after flyout-triggered actions. It holds
+/// only a sequence number and the action status text; the target window's title, app name and
+/// icon are never written to disk (the flyout reads them live from `--target-hwnd`).
 pub const FLYOUT_STATE_FILE: &str = "flyout-state.json";
-/// Optional PNG icon of the target window written alongside `flyout-state.json`.
-pub const FLYOUT_ICON_FILE: &str = "flyout-target-icon.png";
+/// Target window icon file written by earlier builds; the tray deletes it if it still exists.
+pub const LEGACY_FLYOUT_ICON_FILE: &str = "flyout-target-icon.png";
 
 /// The three tabs of the tray flyout (Mac `PopoverTab`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -222,12 +224,14 @@ impl TargetWindowInfo {
     }
 }
 
-/// Shared state file written by the tray for the flyout (`flyout-state.json`).
+/// Shared state file written by the tray for the flyout (`flyout-state.json`): a sequence number
+/// the flyout uses to notice action results, and the status text of the last action. Window
+/// metadata is deliberately not part of it (older files with a `target` entry still parse; the
+/// entry is ignored and dropped on the next write).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FlyoutStateFile {
     pub seq: u64,
-    pub target: Option<TargetWindowInfo>,
     pub last_message: Option<String>,
 }
 
@@ -687,20 +691,29 @@ mod tests {
 
     #[test]
     fn target_info_and_state_file_round_trip() {
-        let state = FlyoutStateFile {
-            seq: 4,
-            target: Some(TargetWindowInfo {
-                hwnd: 0x1234,
-                app_name: "Notepad".into(),
-                title: "notes.txt - Notepad".into(),
-                width: 1280,
-                height: 720,
-                has_icon: true,
-            }),
-            last_message: Some("Resized to 1280 × 720 px.".into()),
+        let target = TargetWindowInfo {
+            hwnd: 0x1234,
+            app_name: "Notepad".into(),
+            title: "notes.txt - Notepad".into(),
+            width: 1280,
+            height: 720,
+            has_icon: true,
         };
-        assert_eq!(state.target.as_ref().unwrap().size_label(), "1280 × 720 px");
+        assert_eq!(target.size_label(), "1280 × 720 px");
+        let state = FlyoutStateFile { seq: 4, last_message: Some("Resized to 1280 × 720 px.".into()) };
         let bytes = serde_json::to_vec(&state).unwrap();
         assert_eq!(FlyoutStateFile::parse(&bytes), Some(state));
+    }
+
+    #[test]
+    fn state_file_never_carries_window_metadata() {
+        // A file from an older build with the window title and app name still parses...
+        let legacy = br#"{"seq":9,"target":{"hwnd":4660,"appName":"Notepad","title":"secret.txt - Notepad","width":10,"height":20,"hasIcon":true},"lastMessage":null}"#;
+        let parsed = FlyoutStateFile::parse(legacy).unwrap();
+        assert_eq!(parsed, FlyoutStateFile { seq: 9, last_message: None });
+        // ...and what is written back has no trace of it.
+        let json = String::from_utf8(serde_json::to_vec(&parsed).unwrap()).unwrap();
+        assert_eq!(json, r#"{"seq":9,"lastMessage":null}"#);
+        assert!(!json.contains("secret") && !json.contains("Notepad") && !json.contains("hwnd"));
     }
 }

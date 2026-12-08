@@ -191,6 +191,52 @@ pub fn base_report(
     m
 }
 
+/// Replacement for the user-name directory of profile paths in diagnostic reports.
+pub const REDACTED_USER: &str = "<user>";
+
+/// Replaces the user-name segment of Windows profile paths (`C:\Users\<name>\…`) with
+/// [`REDACTED_USER`]. Matches any drive or prefix (`\\?\C:`, UNC, none), `\` or `/`
+/// separators and runs of them (escaped `\\` in Debug output), case-insensitively. The name
+/// ends at the next separator, quote, control character or other character that cannot occur in
+/// a path, so names with spaces are covered too.
+pub fn redact_user_paths(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let is_sep = |b: u8| b == b'\\' || b == b'/';
+    let name_end = |c: char| {
+        c == '\\'
+            || c == '/'
+            || c.is_control()
+            || matches!(c, '"' | '\'' | '<' | '>' | '|' | ':' | '*' | '?' | '`')
+    };
+    let mut out = String::with_capacity(s.len());
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let is_users = is_sep(bytes[i])
+            && bytes.len() > i + 6
+            && bytes[i + 1..i + 6].eq_ignore_ascii_case(b"users")
+            && is_sep(bytes[i + 6]);
+        if !is_users {
+            i += 1;
+            continue;
+        }
+        // Skip the separator run after `Users`; all ASCII, so `j` is a char boundary.
+        let mut j = i + 6;
+        while j < bytes.len() && is_sep(bytes[j]) {
+            j += 1;
+        }
+        let name_len = s[j..].find(name_end).unwrap_or(s.len() - j);
+        if name_len > 0 {
+            out.push_str(&s[copied..j]);
+            out.push_str(REDACTED_USER);
+            copied = j + name_len;
+        }
+        i = j + name_len;
+    }
+    out.push_str(&s[copied..]);
+    out
+}
+
 /// JSON diagnostic report writer with atomic write and automatic rotation (30 files / 5 MB).
 #[derive(Clone, Debug)]
 pub struct ReportWriter {
@@ -293,14 +339,16 @@ impl ReportWriter {
         backtrace: Option<&str>,
         ts: UtcTimestamp,
     ) -> io::Result<PathBuf> {
+        // Payloads, source locations (dependency paths under the build user's profile) and
+        // backtraces can contain `C:\Users\<name>`; reports never keep the user name.
         let mut obj = base_report("panic", process_name, pid, ts);
-        obj.insert("message".into(), serde_json::Value::String(message.to_string()));
+        obj.insert("message".into(), serde_json::Value::String(redact_user_paths(message)));
         if let Some(loc) = location {
-            obj.insert("location".into(), serde_json::Value::String(loc.to_string()));
+            obj.insert("location".into(), serde_json::Value::String(redact_user_paths(loc)));
         }
-        obj.insert("thread".into(), serde_json::Value::String(thread_name.to_string()));
+        obj.insert("thread".into(), serde_json::Value::String(redact_user_paths(thread_name)));
         if let Some(bt) = backtrace {
-            obj.insert("backtrace".into(), serde_json::Value::String(bt.to_string()));
+            obj.insert("backtrace".into(), serde_json::Value::String(redact_user_paths(bt)));
         }
         self.write_json("panic", &serde_json::Value::Object(obj), ts)
     }
@@ -601,6 +649,103 @@ pub fn parse_wer_summary(text: &str) -> WerSummary {
     out
 }
 
+/// Top-level `Report.wer` keys copied into harvested reports (camelCase output key). Everything
+/// else (UI strings, `AppPath`, `LoadedModule[n]`, `State[n]`, `OsInfo[n]`, consent and upload
+/// details, …) can contain user paths or window text and is dropped.
+const WER_ALLOWED_KEYS: [(&str, &str); 8] = [
+    ("EventType", "eventType"),
+    ("EventTime", "eventTime"),
+    ("ReportType", "reportType"),
+    ("ReportIdentifier", "reportIdentifier"),
+    ("IsFatal", "isFatal"),
+    ("FriendlyEventName", "friendlyEventName"),
+    ("AppName", "appName"),
+    ("TargetAppVer", "targetAppVersion"),
+];
+
+/// Longest value kept from a `Report.wer` field.
+const WER_MAX_VALUE_CHARS: usize = 200;
+
+/// Reduces one `Report.wer` value to something safe to keep: user paths redacted, a Windows path
+/// (anything with `\`) reduced to its file name, and the length capped. Values without `\` are
+/// kept whole (e.g. `TargetAppVer=2026//12//08:10:00:00!0!app.exe` uses `//` as a separator).
+pub fn sanitize_wer_value(v: &str) -> String {
+    let redacted = redact_user_paths(v.trim());
+    let base = if redacted.contains('\\') {
+        redacted.rsplit(['\\', '/']).next().unwrap_or(&redacted)
+    } else {
+        &redacted
+    };
+    base.chars().take(WER_MAX_VALUE_CHARS).collect()
+}
+
+/// Allowlisted facts from a `Report.wer` (the harvested report stores only these, never the raw
+/// file): the keys in [`WER_ALLOWED_KEYS`], the problem signature `Sig[n]` name/value pairs
+/// (application and fault module names and versions, exception code and offset; values reduced
+/// to file names), and the OS version from `DynamicSig[n]`.
+pub fn wer_report_facts(text: &str) -> serde_json::Value {
+    use std::collections::BTreeMap;
+    let mut out = serde_json::Map::new();
+    // Sig index -> (name, value); BTreeMap keeps signature order.
+    let mut sig: BTreeMap<u32, (Option<String>, Option<String>)> = BTreeMap::new();
+    let mut dyn_sig: BTreeMap<u32, (Option<String>, Option<String>)> = BTreeMap::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim();
+        if let Some((_, out_key)) = WER_ALLOWED_KEYS.iter().find(|(wer, _)| k.eq_ignore_ascii_case(wer)) {
+            out.insert((*out_key).into(), serde_json::Value::String(sanitize_wer_value(v)));
+            continue;
+        }
+        let indexed = |prefix: &str| -> Option<(u32, bool)> {
+            let rest = k
+                .get(..prefix.len())
+                .filter(|p| p.eq_ignore_ascii_case(prefix))
+                .map(|_| &k[prefix.len()..])?;
+            let (idx, field) = rest.split_once("].")?;
+            let idx = idx.parse::<u32>().ok().filter(|&i| i < 32)?;
+            if field.eq_ignore_ascii_case("Name") {
+                Some((idx, true))
+            } else if field.eq_ignore_ascii_case("Value") {
+                Some((idx, false))
+            } else {
+                None
+            }
+        };
+        let (map, hit) = if let Some(hit) = indexed("Sig[") {
+            (&mut sig, hit)
+        } else if let Some(hit) = indexed("DynamicSig[") {
+            (&mut dyn_sig, hit)
+        } else {
+            continue;
+        };
+        let entry = map.entry(hit.0).or_default();
+        let value = Some(sanitize_wer_value(v));
+        if hit.1 {
+            entry.0 = value;
+        } else {
+            entry.1 = value;
+        }
+    }
+    let signature: Vec<serde_json::Value> = sig
+        .into_values()
+        .filter_map(|(name, value)| {
+            let (name, value) = (name?, value?);
+            Some(serde_json::json!({ "name": name, "value": value }))
+        })
+        .collect();
+    if !signature.is_empty() {
+        out.insert("signature".into(), serde_json::Value::Array(signature));
+    }
+    let os = dyn_sig
+        .into_values()
+        .find_map(|(name, value)| name.filter(|n| n.eq_ignore_ascii_case("OS Version")).and(value));
+    if let Some(os) = os {
+        out.insert("osVersion".into(), serde_json::Value::String(os));
+    }
+    serde_json::Value::Object(out)
+}
+
 /// Maps a WER `EventType` to our diagnostic report kind (`"system-hang"` or `"crash"`).
 pub fn wer_report_kind(event_type: Option<&str>) -> &'static str {
     if event_type.is_some_and(|e| e.to_ascii_lowercase().contains("hang")) {
@@ -666,19 +811,23 @@ pub fn harvest_wer_reports(wer_archive_dir: &Path, reports_dir: &Path, state_dir
         }
         let kind = wer_report_kind(summary.event_type.as_deref());
         let ts = UtcTimestamp::from_unix_millis(i64::try_from(mtime_ms).unwrap_or(0));
-        let mut obj =
-            base_report(kind, summary.app_name.as_deref().unwrap_or("newborg-win-utils.exe"), 0, ts);
+        let process = summary.app_name.as_deref().map(sanitize_wer_value);
+        let mut obj = base_report(kind, process.as_deref().unwrap_or("newborg-win-utils.exe"), 0, ts);
         obj.insert(
             "source".into(),
-            serde_json::Value::String(format!("WER/ReportArchive/{folder}/Report.wer")),
+            serde_json::Value::String(format!(
+                "WER/ReportArchive/{}/Report.wer",
+                sanitize_wer_value(&folder)
+            )),
         );
         if let Some(et) = summary.event_type {
-            obj.insert("eventType".into(), serde_json::Value::String(et));
+            obj.insert("eventType".into(), serde_json::Value::String(sanitize_wer_value(&et)));
         }
         if let Some(rid) = summary.report_id {
-            obj.insert("reportIdentifier".into(), serde_json::Value::String(rid));
+            obj.insert("reportIdentifier".into(), serde_json::Value::String(sanitize_wer_value(&rid)));
         }
-        obj.insert("report".into(), serde_json::Value::String(text));
+        // Only allowlisted facts; the raw Report.wer (UI text, module paths) is never copied.
+        obj.insert("wer".into(), wer_report_facts(&text));
         if writer.write_json(kind, &serde_json::Value::Object(obj), ts).is_ok() {
             harvested += 1;
         }
@@ -1093,9 +1242,110 @@ mod tests {
 
         assert_eq!(harvest_wer_reports(&archive, &reports, &state), 1);
         assert_eq!(ReportWriter::new(&reports).count_reports(), 1);
+        let harvested = fs::read_dir(&reports).unwrap().flatten().next().unwrap().path();
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(harvested).unwrap()).unwrap();
+        assert!(json.get("report").is_none(), "raw Report.wer must not be copied");
+        assert_eq!(json["wer"]["appName"], "newborg-win-utils.exe");
+        assert!(!json.to_string().contains("Program Files"), "AppPath is not allowlisted");
         // Second pass skips already-harvested archive.
         assert_eq!(harvest_wer_reports(&archive, &reports, &state), 0);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn redacts_user_profile_paths() {
+        assert_eq!(redact_user_paths(r"C:\Users\kim\.cargo\x.rs:1:2"), r"C:\Users\<user>\.cargo\x.rs:1:2");
+        // Any case, drive, `/` separators, escaped `\\` (Debug output) and `\\?\` prefixes.
+        assert_eq!(redact_user_paths("d:/users/Kim/src"), "d:/users/<user>/src");
+        assert_eq!(redact_user_paths(r#""C:\\Users\\kim\\a""#), r#""C:\\Users\\<user>\\a""#);
+        assert_eq!(redact_user_paths(r"\\?\C:\USERS\kim"), r"\\?\C:\USERS\<user>");
+        // Names with spaces end at the next separator, quote or line end.
+        assert_eq!(
+            redact_user_paths("open C:\\Users\\Kim Nyberg\\x failed\nC:\\Users\\other"),
+            "open C:\\Users\\<user>\\x failed\nC:\\Users\\<user>"
+        );
+        assert_eq!(redact_user_paths(r#"path "C:\Users\a b" missing"#), r#"path "C:\Users\<user>" missing"#);
+        // Several occurrences, non-ASCII names and text without profile paths.
+        assert_eq!(
+            redact_user_paths(r"C:\Users\Åsa\a;C:\Users\björn\b"),
+            r"C:\Users\<user>\a;C:\Users\<user>\b"
+        );
+        assert_eq!(redact_user_paths(r"C:\Program Files\Users"), r"C:\Program Files\Users");
+        assert_eq!(redact_user_paths(r"C:\UsersX\kim"), r"C:\UsersX\kim");
+        assert_eq!(redact_user_paths(r"C:\Users\"), r"C:\Users\");
+        assert_eq!(redact_user_paths("no paths – ok"), "no paths – ok");
+    }
+
+    #[test]
+    fn panic_report_redacts_user_paths() {
+        let root = std::env::temp_dir().join(format!("newborg-panic-{}", uuid::Uuid::new_v4().simple()));
+        let writer = ReportWriter::new(&root);
+        let path = writer
+            .write_panic_report(
+                "newborg-win-utils",
+                7,
+                r"cannot open C:\Users\kim\AppData\Local\x.json",
+                Some(r"C:\Users\kim\.cargo\registry\src\dep\lib.rs:10:5"),
+                "main",
+                Some("   0: std::panicking\n             at C:\\Users\\kim\\.rustup\\lib.rs:1"),
+                UtcTimestamp::EPOCH,
+            )
+            .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("kim"), "{text}");
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["message"], r"cannot open C:\Users\<user>\AppData\Local\x.json");
+        assert_eq!(json["location"], r"C:\Users\<user>\.cargo\registry\src\dep\lib.rs:10:5");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wer_facts_keep_only_allowlisted_fields() {
+        let text = "Version=1\r\nEventType=APPCRASH\r\nEventTime=134093203320000000\r\nReportType=2\r\n\
+            Consent=1\r\nReportIdentifier=0d8e-11\r\nIsFatal=1\r\nFriendlyEventName=Stopped working\r\n\
+            AppName=newborg-win-utils.exe\r\nAppPath=C:\\Users\\kim\\Apps\\newborg-win-utils.exe\r\n\
+            TargetAppVer=2026//12//08:10:00:00!0!newborg-win-utils.exe\r\n\
+            Sig[0].Name=Application Name\r\nSig[0].Value=newborg-win-utils.exe\r\n\
+            Sig[1].Name=Application Version\r\nSig[1].Value=0.1.15.0\r\n\
+            Sig[3].Name=Fault Module Name\r\nSig[3].Value=C:\\Users\\kim\\AppData\\Local\\evil.dll\r\n\
+            Sig[6].Name=Exception Code\r\nSig[6].Value=c0000005\r\n\
+            Sig[7].Name=Exception Offset\r\nSig[7].Value=000000000001a2b3\r\n\
+            DynamicSig[1].Name=OS Version\r\nDynamicSig[1].Value=10.0.26100.2.0.0.256.48\r\n\
+            DynamicSig[2].Name=Locale ID\r\nDynamicSig[2].Value=1053\r\n\
+            UI[2]=C:\\Users\\kim\\Apps\\newborg-win-utils.exe\r\nUI[3]=Secret window title\r\n\
+            LoadedModule[0]=C:\\Users\\kim\\Apps\\newborg-win-utils.exe\r\n\
+            State[0].Key=Transport.DoneStage1\r\nOsInfo[0].Key=vermaj\r\nOsInfo[0].Value=10\r\n";
+        let facts = wer_report_facts(text);
+        let flat = facts.to_string();
+        for banned in ["kim", "Secret", "LoadedModule", "Locale", "1053", "Consent", "vermaj", "Apps"] {
+            assert!(!flat.contains(banned), "{banned} leaked: {flat}");
+        }
+        assert_eq!(facts["eventType"], "APPCRASH");
+        assert_eq!(facts["eventTime"], "134093203320000000");
+        assert_eq!(facts["reportIdentifier"], "0d8e-11");
+        assert_eq!(facts["isFatal"], "1");
+        assert_eq!(facts["friendlyEventName"], "Stopped working");
+        assert_eq!(facts["appName"], "newborg-win-utils.exe");
+        assert_eq!(facts["osVersion"], "10.0.26100.2.0.0.256.48");
+        assert_eq!(facts["targetAppVersion"], "2026//12//08:10:00:00!0!newborg-win-utils.exe");
+        assert_eq!(sanitize_wer_value("/users/kim/x"), "/users/<user>/x");
+        let sig = facts["signature"].as_array().unwrap();
+        let pairs: Vec<(String, String)> = sig
+            .iter()
+            .map(|e| (e["name"].as_str().unwrap().to_string(), e["value"].as_str().unwrap().to_string()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Application Name".into(), "newborg-win-utils.exe".into()),
+                ("Application Version".into(), "0.1.15.0".into()),
+                ("Fault Module Name".into(), "evil.dll".into()),
+                ("Exception Code".into(), "c0000005".into()),
+                ("Exception Offset".into(), "000000000001a2b3".into()),
+            ]
+        );
+        assert_eq!(sanitize_wer_value(&"x".repeat(500)).len(), 200);
+        assert_eq!(wer_report_facts(""), serde_json::json!({}));
     }
 
     #[test]

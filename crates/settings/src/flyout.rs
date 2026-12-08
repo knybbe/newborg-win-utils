@@ -11,9 +11,8 @@ use newborg_core::duo::{Arrangement, DisplayProfiles, DuoConnection};
 use newborg_core::features::Module;
 use newborg_core::feedback::{CUSTOM_SIZE_INVALID, parse_custom_size};
 use newborg_core::flyout::{
-    self, CAPTURING_LABEL, COPY_SCREENSHOT_LABEL, FLYOUT_ICON_FILE, FLYOUT_MARGIN_DIP, FLYOUT_STATE_FILE,
-    FLYOUT_WIDTH_DIP, FlyoutStateFile, FlyoutTab, NO_WINDOW_SUBTITLE, NO_WINDOW_TITLE, TargetWindowInfo,
-    ThemeOverride,
+    self, CAPTURING_LABEL, COPY_SCREENSHOT_LABEL, FLYOUT_MARGIN_DIP, FLYOUT_STATE_FILE, FLYOUT_WIDTH_DIP,
+    FlyoutStateFile, FlyoutTab, NO_WINDOW_SUBTITLE, NO_WINDOW_TITLE, TargetWindowInfo, ThemeOverride,
 };
 use newborg_core::geometry::{PixelRect, scale_px};
 use newborg_core::gridtransfer::DisplayCatalog;
@@ -97,12 +96,29 @@ impl FlyoutApp {
         std::fs::read(&path).ok().and_then(|b| FlyoutStateFile::parse(&b)).unwrap_or_default()
     }
 
-    fn read_icon_file(has_icon: bool) -> Option<Arc<[u8]>> {
-        if !has_icon {
-            return None;
-        }
-        let path = paths::local_state_dir().join(FLYOUT_ICON_FILE);
-        std::fs::read(&path).ok().filter(|b| !b.is_empty()).map(Arc::from)
+    /// Live metadata (and, when asked, the 64×64 icon) of the target window the tray passed with
+    /// `--target-hwnd`. Read in this process so the title and icon never touch the disk.
+    fn read_target(hwnd: Option<u64>, with_icon: bool) -> (Option<TargetWindowInfo>, Option<Arc<[u8]>>) {
+        let Some(h) = hwnd.map(Hwnd::from_u64) else {
+            return (None, None);
+        };
+        let Some(frame) = winpos::visible_frame(h).filter(PixelRect::is_positive) else {
+            return (None, None);
+        };
+        let icon = if with_icon {
+            winpos::extract_window_icon_png(h, 64).filter(|b| !b.is_empty()).map(Arc::from)
+        } else {
+            None
+        };
+        let info = TargetWindowInfo {
+            hwnd: h.as_u64(),
+            app_name: winpos::app_display_name(h),
+            title: winpos::title(h),
+            width: frame.width,
+            height: frame.height,
+            has_icon: icon.is_some(),
+        };
+        (Some(info), icon)
     }
 
     fn save_settings_and_reload(&mut self, mutate: impl FnOnce(&mut AppSettings)) {
@@ -251,20 +267,7 @@ impl Component for FlyoutApp {
         };
         let app_glyph = encode_app_glyph(accent, dark_theme);
         let state = Self::read_state_file();
-        let target = state.target.or_else(|| {
-            let h = Hwnd::from_u64(input.target_hwnd?);
-            let frame = winpos::visible_frame(h).filter(PixelRect::is_positive)?;
-            Some(TargetWindowInfo {
-                hwnd: h.as_u64(),
-                app_name: winpos::app_display_name(h),
-                title: winpos::title(h),
-                width: frame.width,
-                height: frame.height,
-                has_icon: false,
-            })
-        });
-        let has_icon = target.as_ref().is_some_and(|t| t.has_icon);
-        let target_icon = Self::read_icon_file(has_icon);
+        let (target, target_icon) = Self::read_target(input.target_hwnd, true);
         let tab = settings.value.flyout_tab;
         let custom_w = settings.value.screenshot.custom_width.to_string();
         let custom_h = settings.value.screenshot.custom_height.to_string();
@@ -315,7 +318,9 @@ impl Component for FlyoutApp {
             FlyoutMsg::SelectTab(tab) => {
                 if self.tab != tab {
                     self.tab = tab;
-                    self.save_settings_and_reload(|s| s.flyout_tab = tab);
+                    // The tray stores just this field; no settings.json rewrite + full reload.
+                    self.settings.value.flyout_tab = tab;
+                    let _ = ipc::send_tray_command(&TrayCommand::SetFlyoutTab { tab });
                     self.ensure_tab_loaded(tab);
                 }
             }
@@ -376,8 +381,11 @@ impl Component for FlyoutApp {
                 self.is_capturing = false;
                 if let Some(st) = state {
                     self.state_seq = st.seq;
-                    if st.target.is_some() {
-                        self.target = st.target;
+                    // Refresh the size shown for the target after a resize (live, no icon).
+                    let hwnd = self.target.as_ref().map(|t| t.hwnd);
+                    if let (Some(mut info), _) = Self::read_target(hwnd, false) {
+                        info.has_icon = self.target_icon.is_some();
+                        self.target = Some(info);
                     }
                     if st.last_message.is_some() {
                         self.status_message = st.last_message;

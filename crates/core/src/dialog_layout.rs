@@ -216,6 +216,29 @@ pub fn parse_show_dialog_arg(args: &[String]) -> Option<Result<DevDialog, String
     Some(args.get(pos + 1).and_then(|k| DevDialog::parse(k)).ok_or_else(usage))
 }
 
+/// Dev-only environment variable read by `--show-dialog`: lays the dialog out at this DPI (e.g.
+/// 96, 144, 192) instead of the monitor's, for screenshots of every scale on one screen.
+pub const DIALOG_DPI_ENV: &str = "NEWBORG_DIALOG_DPI";
+
+/// Accepted `NEWBORG_DIALOG_DPI` range (75 %–500 %).
+pub const DIALOG_DPI_OVERRIDE_RANGE: std::ops::RangeInclusive<u32> = 72..=480;
+
+/// Parses the value of [`DIALOG_DPI_ENV`]: unset or blank → `Ok(None)`; a whole number in
+/// [`DIALOG_DPI_OVERRIDE_RANGE`] → `Ok(Some(dpi))`; anything else → `Err(message)`.
+pub fn parse_dialog_dpi_override(raw: Option<&str>) -> Result<Option<u32>, String> {
+    let Some(v) = raw.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    match v.parse::<u32>() {
+        Ok(dpi) if DIALOG_DPI_OVERRIDE_RANGE.contains(&dpi) => Ok(Some(dpi)),
+        _ => Err(format!(
+            "{DIALOG_DPI_ENV}={v} is not a DPI between {} and {} (e.g. 96, 144, 192)",
+            DIALOG_DPI_OVERRIDE_RANGE.start(),
+            DIALOG_DPI_OVERRIDE_RANGE.end()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,5 +427,20 @@ mod tests {
         let err = parse_show_dialog_arg(&a(&["--show-dialog"])).unwrap().unwrap_err();
         assert!(err.contains("keep|custom|discard|zonerect"), "{err}");
         assert!(parse_show_dialog_arg(&a(&["--show-dialog", "nope"])).unwrap().is_err());
+    }
+
+    #[test]
+    fn dialog_dpi_override_env() {
+        assert_eq!(parse_dialog_dpi_override(None), Ok(None));
+        assert_eq!(parse_dialog_dpi_override(Some("  ")), Ok(None));
+        assert_eq!(parse_dialog_dpi_override(Some("96")), Ok(Some(96)));
+        assert_eq!(parse_dialog_dpi_override(Some(" 144 ")), Ok(Some(144)));
+        assert_eq!(parse_dialog_dpi_override(Some("192")), Ok(Some(192)));
+        assert_eq!(parse_dialog_dpi_override(Some("72")), Ok(Some(72)));
+        assert_eq!(parse_dialog_dpi_override(Some("480")), Ok(Some(480)));
+        for bad in ["0", "71", "481", "150%", "1.5", "-96", "abc"] {
+            let err = parse_dialog_dpi_override(Some(bad)).unwrap_err();
+            assert!(err.starts_with("NEWBORG_DIALOG_DPI="), "{err}");
+        }
     }
 }

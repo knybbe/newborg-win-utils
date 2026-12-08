@@ -6,7 +6,7 @@ use crate::paths;
 use crate::process::find_controller_window;
 use crate::window::wm::WM_TIMER;
 use newborg_core::diagnostics::{
-    BusyInterval, HangAction, HangDetectorPolicy, PerfSample, ReportWriter, UtcTimestamp,
+    redact_user_paths, BusyInterval, HangAction, HangDetectorPolicy, PerfSample, ReportWriter, UtcTimestamp,
 };
 use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
@@ -400,11 +400,14 @@ pub fn install_panic_hook(process_name: &'static str, also_log: bool) {
             .unwrap_or("<non-string panic>");
         let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
         if also_log {
-            match &location {
+            // The log file is shared like the reports: never write the profile user name.
+            let payload = redact_user_paths(payload);
+            match location.as_deref().map(redact_user_paths) {
                 Some(loc) => log::error!("PANIC at {loc}: {payload}"),
                 None => log::error!("PANIC: {payload}"),
             }
         }
+        // `write_panic_report` redacts payload, location, thread name and backtrace.
         let ts = UtcTimestamp::now();
         // SAFETY: GetCurrentProcessId has no preconditions.
         let pid = unsafe { GetCurrentProcessId() };

@@ -103,13 +103,23 @@ pub enum RecoveryTarget {
 /// Decision returned by [`RecoveryPolicy::decide`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryDecision {
+    /// Start one reinstall now. The attempt is pending until the caller reports the observed
+    /// outcome ([`RecoveryPolicy::attempt_succeeded`] / [`RecoveryPolicy::attempt_failed`]).
     Allow,
     /// Per-window reinstall budget is exhausted (guards against flapping displays / storms).
     RateLimited,
     /// Waiting out exponential backoff after consecutive failed reinstalls.
-    BackingOff {
-        until_ms: Millis,
-    },
+    BackingOff { until_ms: Millis },
+    /// The previous attempt (started at `since_ms`) has not been confirmed or refuted yet; never
+    /// stack another attempt on top of it.
+    Verifying { since_ms: Millis },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PendingAttempt {
+    started_ms: Millis,
+    /// The attempt used the one-shot system-event bypass of an active backoff.
+    used_bypass: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -118,15 +128,25 @@ struct RecoveryState {
     consecutive_failures: u32,
     backoff_until_ms: Option<Millis>,
     bypass_available: bool,
+    pending: Option<PendingAttempt>,
 }
 
 /// Pure reinstall rate limiter and exponential backoff (port of Mac `HookRecoveryPolicy`, #31).
 ///
 /// * Rate limit: at most `max_reinstalls` attempts per target in any `window_ms` window, across
 ///   every trigger (prevents reinstall storms on flapping displays).
+/// * Outcome: an allowed attempt stays pending until the caller observes its result — on Windows
+///   the reinstall happens on the input thread, so "message posted" or "thread spawned" is not
+///   success. Success is the hook's own confirmation (pong for the input thread,
+///   `WM_NB_LL_STATUS(1)` or a pointer event for the mouse hook); an explicit failure or no
+///   confirmation within `verify_timeout_ms` is a failure. While pending, `decide` returns
+///   `Verifying` so attempts never stack.
 /// * Backoff: after `n` consecutive failures, waits `min(max_backoff_ms, base_backoff_ms * 2^(n-1))`.
-/// * A `SystemEvent` trigger may bypass an active backoff once per backoff period.
-/// * A healthy observation or successful reinstall clears failures and backoff while keeping the
+/// * A `SystemEvent` trigger may bypass an active backoff once per backoff period. A failure of
+///   an attempt that itself used the bypass starts the next period without a fresh bypass, so a
+///   storm of system events can't keep skipping the backoff; a failed regular attempt, a success
+///   or a healthy observation re-arms it.
+/// * A confirmed success or healthy observation clears failures and backoff while keeping the
 ///   rate-limit window history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecoveryPolicy {
@@ -134,6 +154,8 @@ pub struct RecoveryPolicy {
     pub window_ms: Millis,
     pub base_backoff_ms: Millis,
     pub max_backoff_ms: Millis,
+    /// How long an attempt may stay unconfirmed before it counts as failed.
+    pub verify_timeout_ms: Millis,
     input_thread: RecoveryState,
     mouse_hook: RecoveryState,
 }
@@ -145,6 +167,10 @@ impl Default for RecoveryPolicy {
 }
 
 impl RecoveryPolicy {
+    /// Default confirmation window: longer than [`HookHealth::PONG_TIMEOUT_MS`] so a pong for the
+    /// verification ping always counts, shorter than the 5 s watchdog period.
+    pub const VERIFY_TIMEOUT_MS: Millis = 3_000;
+
     pub fn new(
         max_reinstalls: usize,
         window_ms: Millis,
@@ -158,6 +184,7 @@ impl RecoveryPolicy {
             window_ms: window_ms.max(1),
             base_backoff_ms: base,
             max_backoff_ms: max_b,
+            verify_timeout_ms: Self::VERIFY_TIMEOUT_MS,
             input_thread: RecoveryState { bypass_available: true, ..Default::default() },
             mouse_hook: RecoveryState { bypass_available: true, ..Default::default() },
         }
@@ -167,6 +194,13 @@ impl RecoveryPolicy {
         match target {
             RecoveryTarget::InputThread => &mut self.input_thread,
             RecoveryTarget::MouseHook => &mut self.mouse_hook,
+        }
+    }
+
+    fn state(&self, target: RecoveryTarget) -> &RecoveryState {
+        match target {
+            RecoveryTarget::InputThread => &self.input_thread,
+            RecoveryTarget::MouseHook => &self.mouse_hook,
         }
     }
 
@@ -180,63 +214,100 @@ impl RecoveryPolicy {
         self.base_backoff_ms.saturating_mul(mult).min(self.max_backoff_ms)
     }
 
-    /// May `target` be reinstalled at `now`? `Allow` consumes the one-shot system-event bypass
-    /// when used during an active backoff.
+    /// Consecutive failed attempts of `target` (0 after a success or healthy observation).
+    pub fn consecutive_failures(&self, target: RecoveryTarget) -> u32 {
+        self.state(target).consecutive_failures
+    }
+
+    /// An allowed attempt of `target` awaits its outcome.
+    pub fn is_verifying(&self, target: RecoveryTarget) -> bool {
+        self.state(target).pending.is_some()
+    }
+
+    /// May `target` be reinstalled at `now`? `Allow` records the attempt (rate-limit history),
+    /// marks it pending and consumes the one-shot system-event bypass when used during an active
+    /// backoff. A pending attempt older than `verify_timeout_ms` is counted as failed first.
     pub fn decide(
         &mut self,
         target: RecoveryTarget,
         trigger: RecoveryTrigger,
         now: Millis,
     ) -> RecoveryDecision {
+        let verify_timeout_ms = self.verify_timeout_ms;
+        if let Some(p) = self.state(target).pending {
+            if now.saturating_sub(p.started_ms) < verify_timeout_ms {
+                return RecoveryDecision::Verifying { since_ms: p.started_ms };
+            }
+            self.attempt_failed(target, now);
+        }
         let max_reinstalls = self.max_reinstalls;
         let window_ms = self.window_ms;
+        let cap = max_reinstalls.saturating_mul(2);
         let st = self.state_mut(target);
         // Keep entries if the clock went backwards (conservative).
         st.attempts.retain(|&t| now < t || now.saturating_sub(t) < window_ms);
         if st.attempts.len() >= max_reinstalls {
             return RecoveryDecision::RateLimited;
         }
+        let mut used_bypass = false;
         if let Some(until) = st.backoff_until_ms {
             if now < until {
                 if trigger.is_system_event() && st.bypass_available {
                     st.bypass_available = false;
+                    used_bypass = true;
                 } else {
                     return RecoveryDecision::BackingOff { until_ms: until };
                 }
             }
         }
-        RecoveryDecision::Allow
-    }
-
-    /// Records the outcome of a reinstall that [`Self::decide`] allowed.
-    pub fn record_attempt(&mut self, target: RecoveryTarget, success: bool, now: Millis) {
-        let cap = self.max_reinstalls.saturating_mul(2);
-        let failures_next = if success {
-            0
-        } else {
-            self.state_mut(target).consecutive_failures.saturating_add(1).min(1_000)
-        };
-        let next_backoff = if success { 0 } else { self.backoff_ms(failures_next) };
-        let st = self.state_mut(target);
         st.attempts.push(now);
         if st.attempts.len() > cap {
             let excess = st.attempts.len() - cap;
             st.attempts.drain(0..excess);
         }
-        if success {
-            st.consecutive_failures = 0;
-            st.backoff_until_ms = None;
-            st.bypass_available = true;
-        } else {
-            st.consecutive_failures = failures_next;
-            st.backoff_until_ms = Some(now.saturating_add(next_backoff));
-            st.bypass_available = true;
-        }
+        st.pending = Some(PendingAttempt { started_ms: now, used_bypass });
+        RecoveryDecision::Allow
     }
 
-    /// Hook checked healthy: clears failure count and backoff (rate-limit history stays).
+    /// The pending attempt was confirmed (hook answered). Returns false when none was pending.
+    pub fn attempt_succeeded(&mut self, target: RecoveryTarget) -> bool {
+        let st = self.state_mut(target);
+        if st.pending.take().is_none() {
+            return false;
+        }
+        st.consecutive_failures = 0;
+        st.backoff_until_ms = None;
+        st.bypass_available = true;
+        true
+    }
+
+    /// The pending attempt failed (could not be started, reported failure, or timed out): starts
+    /// the next backoff period. Returns false when no attempt was pending (an unhealthy
+    /// observation alone is not a failed reinstall).
+    pub fn attempt_failed(&mut self, target: RecoveryTarget, now: Millis) -> bool {
+        let Some(p) = self.state(target).pending else { return false };
+        let failures = self.state(target).consecutive_failures.saturating_add(1).min(1_000);
+        let backoff = self.backoff_ms(failures);
+        let st = self.state_mut(target);
+        st.pending = None;
+        st.consecutive_failures = failures;
+        st.backoff_until_ms = Some(now.saturating_add(backoff));
+        // One bypass per backoff period, but not right after a bypassed attempt failed.
+        st.bypass_available = !p.used_bypass;
+        true
+    }
+
+    /// Forgets a pending attempt without an outcome (e.g. the drag that needed the mouse hook
+    /// ended before it answered). The attempt stays in the rate-limit history.
+    pub fn cancel_pending(&mut self, target: RecoveryTarget) {
+        self.state_mut(target).pending = None;
+    }
+
+    /// Hook observed healthy: confirms a pending attempt and clears the failure count and backoff
+    /// (rate-limit history stays).
     pub fn record_healthy(&mut self, target: RecoveryTarget) {
         let st = self.state_mut(target);
+        st.pending = None;
         st.consecutive_failures = 0;
         st.backoff_until_ms = None;
         st.bypass_available = true;
@@ -278,7 +349,7 @@ mod tests {
                 p.decide(RecoveryTarget::InputThread, RecoveryTrigger::SystemEvent, t),
                 RecoveryDecision::Allow
             );
-            p.record_attempt(RecoveryTarget::InputThread, true, t);
+            assert!(p.attempt_succeeded(RecoveryTarget::InputThread));
         }
         // 4th attempt in the same 60 s window is rate-limited even for system events.
         assert_eq!(
@@ -299,6 +370,9 @@ mod tests {
 
     #[test]
     fn recovery_policy_exponential_backoff_and_system_bypass() {
+        use RecoveryDecision::*;
+        const IT: RecoveryTarget = RecoveryTarget::InputThread;
+        let (wd, sys) = (RecoveryTrigger::Watchdog, RecoveryTrigger::SystemEvent);
         let mut p = RecoveryPolicy::new(10, 60_000, 5_000, 20_000);
         assert_eq!(p.backoff_ms(0), 0);
         assert_eq!(p.backoff_ms(1), 5_000);
@@ -306,44 +380,87 @@ mod tests {
         assert_eq!(p.backoff_ms(3), 20_000);
         assert_eq!(p.backoff_ms(4), 20_000); // capped
 
-        // Failure 1 -> backoff until 15_000.
-        assert_eq!(
-            p.decide(RecoveryTarget::InputThread, RecoveryTrigger::Watchdog, 10_000),
-            RecoveryDecision::Allow
-        );
-        p.record_attempt(RecoveryTarget::InputThread, false, 10_000);
-        assert_eq!(
-            p.decide(RecoveryTarget::InputThread, RecoveryTrigger::Watchdog, 12_000),
-            RecoveryDecision::BackingOff { until_ms: 15_000 }
-        );
+        // Failure 1 (regular attempt) -> backoff until 15_000 with a fresh bypass.
+        assert_eq!(p.decide(IT, wd, 10_000), Allow);
+        assert!(p.attempt_failed(IT, 10_000));
+        assert_eq!(p.decide(IT, wd, 12_000), BackingOff { until_ms: 15_000 });
 
-        // One system event may bypass backoff.
-        assert_eq!(
-            p.decide(RecoveryTarget::InputThread, RecoveryTrigger::SystemEvent, 12_500),
-            RecoveryDecision::Allow
-        );
-        // A second system event in the same backoff period is blocked.
-        assert_eq!(
-            p.decide(RecoveryTarget::InputThread, RecoveryTrigger::SystemEvent, 13_000),
-            RecoveryDecision::BackingOff { until_ms: 15_000 }
-        );
+        // One system event may bypass the backoff...
+        assert_eq!(p.decide(IT, sys, 12_500), Allow);
+        // ...and fails: failure 2 -> backoff 10 s, and the bypass is NOT re-armed.
+        assert!(p.attempt_failed(IT, 12_600));
+        assert_eq!(p.consecutive_failures(IT), 2);
+        assert_eq!(p.decide(IT, sys, 13_000), BackingOff { until_ms: 22_600 });
+        assert_eq!(p.decide(IT, sys, 22_000), BackingOff { until_ms: 22_600 });
 
-        // Failure 2 at 15_000 -> backoff 10 s (until 25_000).
-        assert_eq!(
-            p.decide(RecoveryTarget::InputThread, RecoveryTrigger::Watchdog, 15_000),
-            RecoveryDecision::Allow
-        );
-        p.record_attempt(RecoveryTarget::InputThread, false, 15_000);
-        assert_eq!(
-            p.decide(RecoveryTarget::InputThread, RecoveryTrigger::Watchdog, 20_000),
-            RecoveryDecision::BackingOff { until_ms: 25_000 }
-        );
+        // Regular retry after the backoff fails: failure 3 -> 20 s, bypass re-armed once.
+        assert_eq!(p.decide(IT, wd, 22_600), Allow);
+        assert!(p.attempt_failed(IT, 22_700));
+        assert_eq!(p.decide(IT, wd, 30_000), BackingOff { until_ms: 42_700 });
+        assert_eq!(p.decide(IT, sys, 30_000), Allow);
+        assert!(p.attempt_succeeded(IT));
+        assert_eq!(p.consecutive_failures(IT), 0);
+        assert_eq!(p.decide(IT, wd, 30_100), Allow);
 
-        // Healthy pong clears backoff and failure counter.
-        p.record_healthy(RecoveryTarget::InputThread);
-        assert_eq!(
-            p.decide(RecoveryTarget::InputThread, RecoveryTrigger::Watchdog, 20_100),
-            RecoveryDecision::Allow
-        );
+        // Healthy observation clears backoff and failure counter.
+        assert!(p.attempt_failed(IT, 30_200));
+        assert_eq!(p.decide(IT, wd, 31_000), BackingOff { until_ms: 35_200 });
+        p.record_healthy(IT);
+        assert_eq!(p.decide(IT, wd, 31_100), Allow);
+    }
+
+    #[test]
+    fn recovery_policy_counts_only_confirmed_outcomes() {
+        use RecoveryDecision::*;
+        const IT: RecoveryTarget = RecoveryTarget::InputThread;
+        const LL: RecoveryTarget = RecoveryTarget::MouseHook;
+        let wd = RecoveryTrigger::Watchdog;
+        let mut p = RecoveryPolicy::new(10, 60_000, 5_000, 300_000);
+
+        // Outcomes without a pending attempt are ignored (observations aren't attempts).
+        assert!(!p.attempt_failed(IT, 0));
+        assert!(!p.attempt_succeeded(IT));
+        assert_eq!(p.consecutive_failures(IT), 0);
+
+        // An allowed attempt stays pending: no second attempt on top of it, whatever the trigger.
+        assert_eq!(p.decide(IT, wd, 1_000), Allow);
+        assert!(p.is_verifying(IT));
+        assert_eq!(p.decide(IT, wd, 1_500), Verifying { since_ms: 1_000 });
+        assert_eq!(p.decide(IT, RecoveryTrigger::SystemEvent, 3_999), Verifying { since_ms: 1_000 });
+        // Targets are independent.
+        assert_eq!(p.decide(LL, wd, 1_500), Allow);
+
+        // No confirmation within the verify timeout: counted as a failure, then backoff applies.
+        assert_eq!(p.decide(IT, wd, 4_000), BackingOff { until_ms: 9_000 });
+        assert!(!p.is_verifying(IT));
+        assert_eq!(p.consecutive_failures(IT), 1);
+
+        // A hung thread can't drive a respawn every watchdog tick: failures back off
+        // exponentially (5 s, 10 s, 20 s, ...) and attempts never overlap.
+        let mut now = 9_000;
+        let mut attempts = 0;
+        for _ in 0..40 {
+            if p.decide(IT, wd, now) == Allow {
+                attempts += 1;
+            }
+            now += 5_000; // watchdog period; the thread never answers
+        }
+        // 200 s of ticks: attempts at 9, 24, 49, 94 and 179 s (not one every other tick).
+        assert_eq!(attempts, 5);
+        assert_eq!(p.consecutive_failures(IT), 6);
+
+        // Mouse hook: WM_NB_LL_STATUS(0) is a failure, a later status 1 a success.
+        assert!(p.attempt_failed(LL, 1_600));
+        assert_eq!(p.decide(LL, wd, 2_000), BackingOff { until_ms: 6_600 });
+        assert_eq!(p.decide(LL, wd, 6_600), Allow);
+        assert!(p.attempt_succeeded(LL));
+        assert_eq!(p.consecutive_failures(LL), 0);
+
+        // A drag that ends before the hook answered drops the pending attempt without an outcome.
+        assert_eq!(p.decide(LL, wd, 7_000), Allow);
+        p.cancel_pending(LL);
+        assert!(!p.is_verifying(LL));
+        assert_eq!(p.consecutive_failures(LL), 0);
+        assert_eq!(p.decide(LL, wd, 7_100), Allow);
     }
 }

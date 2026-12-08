@@ -50,6 +50,9 @@ pub fn handle_movesize(st: &mut AppState, start: bool, hwnd: Hwnd) {
     }
 }
 
+/// WM_NB_LL_STATUS from the input thread: the only confirmation of a (re)install. Status 1
+/// confirms a pending recovery attempt; status 0 fails it and marks the hook as not installed
+/// (so the silence check doesn't keep firing for a hook that doesn't exist).
 pub fn handle_ll_status(st: &mut AppState, installed: bool) {
     if installed {
         st.health.ll_installed(now_ms());
@@ -58,7 +61,16 @@ pub fn handle_ll_status(st: &mut AppState, installed: bool) {
             window::kill_timer(st.controller, TIMER_FALLBACK_POLL);
             st.fallback_poll_active = false;
         }
-    } else if st.drag.is_tracking() {
+        return;
+    }
+    st.health.ll_removed();
+    if st.recovery.attempt_failed(RecoveryTarget::MouseHook, now_ms()) {
+        log::warn!(
+            "recovery: WH_MOUSE_LL reinstall failed ({} consecutive)",
+            st.recovery.consecutive_failures(RecoveryTarget::MouseHook)
+        );
+    }
+    if st.drag.is_tracking() && !st.fallback_poll_active {
         log::warn!("WH_MOUSE_LL unavailable; falling back to 60 Hz GetCursorPos polling for this drag");
         st.fallback_poll_active = true;
         window::set_timer(st.controller, TIMER_FALLBACK_POLL, 16);
@@ -90,9 +102,14 @@ pub fn handle_session_tick(st: &mut AppState) {
                 match st.recovery.decide(RecoveryTarget::MouseHook, RecoveryTrigger::Watchdog, now) {
                     RecoveryDecision::Allow => {
                         log::warn!("recovery: WH_MOUSE_LL went silent during drag; reinstalling");
-                        let ok = st.input_thread.as_ref().is_some_and(|it| it.begin_pointer_tracking());
-                        st.recovery.record_attempt(RecoveryTarget::MouseHook, ok, now);
+                        // Posting the request is not success: WM_NB_LL_STATUS(1) (or a pointer
+                        // event) confirms it, status 0 or no answer fails it.
+                        let posted = st.input_thread.as_ref().is_some_and(|it| it.begin_pointer_tracking());
+                        if !posted {
+                            st.recovery.attempt_failed(RecoveryTarget::MouseHook, now);
+                        }
                     }
+                    RecoveryDecision::Verifying { .. } => {}
                     RecoveryDecision::RateLimited => {
                         log::warn!("recovery: WH_MOUSE_LL reinstall rate-limited");
                     }
@@ -188,6 +205,8 @@ fn apply_outputs(st: &mut AppState, outputs: newborg_core::drag::Outputs) {
                     let _ = it.end_pointer_tracking();
                 }
                 st.health.ll_removed();
+                // A reinstall still awaiting its status no longer matters for this drag.
+                st.recovery.cancel_pending(RecoveryTarget::MouseHook);
                 window::kill_timer(st.controller, TIMER_SESSION);
                 if st.fallback_poll_active {
                     window::kill_timer(st.controller, TIMER_FALLBACK_POLL);

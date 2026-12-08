@@ -5,7 +5,7 @@ use newborg_core::display::{monitor_at, MonitorInfo};
 use newborg_core::drag::DragMachine;
 use newborg_core::duo::{AutoRestoreGuard, CombinationKey, DisplayProfiles, TopologySettler};
 use newborg_core::feedback::{PlacementFeedback, Sound};
-use newborg_core::flyout::{FlyoutStateFile, TargetWindowInfo, FLYOUT_ICON_FILE, FLYOUT_STATE_FILE};
+use newborg_core::flyout::{FlyoutStateFile, FlyoutTab, FLYOUT_STATE_FILE, LEGACY_FLYOUT_ICON_FILE};
 use newborg_core::geometry::PixelPoint;
 use newborg_core::gridtransfer::DisplayCatalog;
 use newborg_core::health::{HookHealth, RecoveryPolicy};
@@ -19,7 +19,7 @@ use newborg_core::settings::{AppSettings, SnapModifier};
 use newborg_core::store::{JsonFileStore, Persisted, StdFs};
 use newborg_platform::displayconfig::DisplayConfig;
 use newborg_platform::hotkey::HotkeySet;
-use newborg_platform::input::{InputThread, ModifierKey};
+use newborg_platform::input::{InputThread, ModifierKey, RetiredInputThread};
 use newborg_platform::tray::TrayIcon;
 use newborg_platform::{monitors, paths, process, sound, theme, winpos, Hwnd};
 
@@ -46,6 +46,8 @@ pub struct AppState {
     pub recovery: RecoveryPolicy,
     pub ping_seq: usize,
     pub input_thread: Option<InputThread>,
+    /// A replaced input thread that had not exited yet (at most one; see `spawn_input_thread`).
+    pub retired_input_thread: Option<RetiredInputThread>,
     pub fallback_poll_active: bool,
     pub hotkeys: Option<HotkeySet>,
     pub last_hotkey_status: Option<HotkeyStatusFile>,
@@ -121,6 +123,7 @@ impl AppState {
             recovery: RecoveryPolicy::default(),
             ping_seq: 0,
             input_thread: None,
+            retired_input_thread: None,
             fallback_poll_active: false,
             hotkeys: None,
             last_hotkey_status: None,
@@ -307,60 +310,53 @@ impl AppState {
         self.last_foreground_target.filter(|&h| usable(h))
     }
 
-    /// Reads live metadata (and optional 64×64 PNG icon) for the currently tracked target window.
-    pub fn snapshot_target_info(&self, extract_icon: bool) -> (Option<TargetWindowInfo>, Option<Vec<u8>>) {
-        let Some(hwnd) = self.active_target_window(true) else {
-            return (None, None);
-        };
-        let Some(frame) = winpos::visible_frame(hwnd) else {
-            return (None, None);
-        };
-        if !frame.is_positive() {
-            return (None, None);
-        }
-        let icon = if extract_icon { winpos::extract_window_icon_png(hwnd, 64) } else { None };
-        let info = TargetWindowInfo {
-            hwnd: hwnd.as_u64(),
-            app_name: winpos::app_display_name(hwnd),
-            title: winpos::title(hwnd),
-            width: frame.width,
-            height: frame.height,
-            has_icon: icon.is_some(),
-        };
-        (Some(info), icon)
-    }
-
-    /// Persists `flyout-state.json` (and optionally `flyout-target-icon.png`) for the flyout
-    /// process to read on startup or after an action completes.
-    pub fn write_flyout_state(&mut self, last_message: Option<String>, extract_icon: bool) {
+    /// Persists `flyout-state.json` (sequence number + last action status) for the flyout process.
+    /// The target window's title, app name and icon are never written: the flyout gets the
+    /// window handle on its command line and reads them live.
+    pub fn write_flyout_state(&mut self, last_message: Option<String>) {
         if !self.settings.persist {
             return;
         }
         let dir = paths::local_state_dir();
-        let (mut target, icon) = self.snapshot_target_info(extract_icon);
-        let icon_path = dir.join(FLYOUT_ICON_FILE);
-        if extract_icon {
-            match icon {
-                Some(bytes) => {
-                    if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&icon_path, bytes)).is_err()
-                    {
-                        if let Some(t) = target.as_mut() {
-                            t.has_icon = false;
-                        }
-                    }
-                }
-                None => {
-                    let _ = std::fs::remove_file(&icon_path);
-                }
-            }
-        } else if let Some(t) = target.as_mut() {
-            t.has_icon = icon_path.exists();
-        }
         self.flyout_seq = self.flyout_seq.wrapping_add(1).max(1);
-        let state = FlyoutStateFile { seq: self.flyout_seq, target, last_message };
+        let state = FlyoutStateFile { seq: self.flyout_seq, last_message };
         let store = JsonFileStore::new(dir.join(FLYOUT_STATE_FILE), StdFs);
         if let Err(e) = store.save(&state) {
             log::warn!("flyout-state.json not saved: {e}");
+        }
+    }
+
+    /// Resets `flyout-state.json` before the flyout opens (no stale status text) and removes the
+    /// target icon file older builds wrote next to it.
+    pub fn reset_flyout_state(&mut self) {
+        self.write_flyout_state(None);
+        if self.settings.persist {
+            let legacy_icon = paths::local_state_dir().join(LEGACY_FLYOUT_ICON_FILE);
+            match std::fs::remove_file(&legacy_icon) {
+                Ok(()) => log::info!("removed legacy {LEGACY_FLYOUT_ICON_FILE}"),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => log::warn!("could not remove legacy {LEGACY_FLYOUT_ICON_FILE}: {e}"),
+            }
+        }
+    }
+
+    /// Remembers the flyout's last tab (`flyoutTab` in settings.json) without a reload. The file
+    /// is read as it is now and only that field is changed, so settings another process saved
+    /// (whose Reload may still be queued behind this command) are never overwritten with this
+    /// process's older copy. The in-memory settings only take the new tab.
+    pub fn remember_flyout_tab(&mut self, tab: FlyoutTab) {
+        self.settings.value.flyout_tab = tab;
+        if !self.settings.persist {
+            return;
+        }
+        let store = JsonFileStore::new(self.settings.path().to_path_buf(), StdFs);
+        let mut on_disk = Persisted::load(store, AppSettings::default);
+        if let Some(e) = on_disk.load_error() {
+            log::warn!("flyout tab not saved: settings.json could not be read ({e})");
+            return;
+        }
+        if let Err(e) = on_disk.update(|s| s.flyout_tab = tab) {
+            log::warn!("flyout tab not saved: {e}");
         }
     }
 
@@ -368,7 +364,7 @@ impl AppState {
     /// or shows a floating toast when the flyout is closed and `show_toast_if_closed` is true.
     pub fn report_flyout_or_toast(&mut self, message: &str, show_toast_if_closed: bool) {
         if process::find_flyout_window().is_some() {
-            self.write_flyout_state(Some(message.to_string()), false);
+            self.write_flyout_state(Some(message.to_string()));
         } else if show_toast_if_closed {
             self.show_toast(message, None);
         }

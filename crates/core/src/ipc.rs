@@ -5,6 +5,7 @@
 //! Parsing never panics; oversized or unknown messages are rejected with an error string.
 
 use crate::duo::Arrangement;
+use crate::flyout::FlyoutTab;
 use crate::hotkeys::{HotkeyAction, HotkeyStatus};
 use crate::screenshot::DimensionPreservation;
 use crate::settings::AppSettings;
@@ -187,6 +188,9 @@ pub enum TrayCommand {
     OpenScreenshotsFolder,
     /// Repair corrupt settings/layouts files.
     RepairStores,
+    /// The flyout switched tabs: remember it as `flyoutTab` in settings.json. Only that field is
+    /// written (no full reload of the tray).
+    SetFlyoutTab { tab: FlyoutTab },
     /// Developer flag (`--simulate-hang`): block the tray UI thread for `millis` ms to test
     /// the hang watchdog end-to-end.
     SimulateHang { millis: u32 },
@@ -256,12 +260,18 @@ mod tests {
             TrayCommand::ResizeTargetPreset { id: "1080p".into() },
             TrayCommand::ResizeTargetCustom { width: 1280, height: 720 },
             TrayCommand::SimulateHang { millis: 3_000 },
+            TrayCommand::SetFlyoutTab { tab: FlyoutTab::Displays },
         ];
         for c in cmds {
             let s = c.to_json().unwrap();
             assert_eq!(TrayCommand::parse(&s), Ok(c));
         }
         assert!(TrayCommand::parse(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
+        assert_eq!(
+            TrayCommand::SetFlyoutTab { tab: FlyoutTab::Snap }.to_json().unwrap(),
+            r#"{"type":"setFlyoutTab","tab":"snap"}"#
+        );
+        assert!(TrayCommand::parse(r#"{"type":"setFlyoutTab","tab":"nope"}"#).is_err());
         assert_eq!(
             TrayCommand::parse(r#"{"type":"resizeTargetAspect","id":"4:3","keep":"preserveWidth"}"#),
             Ok(TrayCommand::ResizeTargetAspect {
