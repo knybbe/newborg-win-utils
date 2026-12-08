@@ -1347,7 +1347,13 @@ impl SettingsModel {
     pub fn check_updates_blocking() -> UpdateCheckResult {
         std::panic::catch_unwind(|| {
             let ua = update::user_agent(newborg_core::VERSION);
-            let fetch = http::get_https(update::FEED_URL, &ua, update::TIMEOUT_SECS, update::MAX_FEED_BYTES);
+            let fetch = http::get_https(
+                update::FEED_URL,
+                &ua,
+                update::TIMEOUT_SECS,
+                update::MAX_FEED_BYTES,
+                update::is_allowed_update_url,
+            );
             update::interpret(&fetch, newborg_core::VERSION, http::windows_version())
         })
         .unwrap_or_else(|_| UpdateCheckResult::Failed(update::MSG_UNREACHABLE.into()))

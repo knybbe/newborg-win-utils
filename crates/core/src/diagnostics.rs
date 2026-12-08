@@ -550,6 +550,11 @@ pub fn win32_message_name(msg: u32) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 
 /// Persisted state so WER archives are imported at most once.
+///
+/// It remembers every matching archive folder that still exists. There is no fixed cap (a cap
+/// forgot folders that were still on disk, and they were then harvested again); instead
+/// [`Self::forget_missing`] drops names whose folder Windows has deleted, so the list is never
+/// longer than the matching folders in `ReportArchive` (which WER itself limits).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WerHarvestState {
@@ -558,8 +563,6 @@ pub struct WerHarvestState {
 }
 
 impl WerHarvestState {
-    pub const MAX_REMEMBERED: usize = 200;
-
     pub fn already_harvested(&self, folder_name: &str) -> bool {
         self.harvested.iter().any(|n| n.eq_ignore_ascii_case(folder_name))
     }
@@ -567,11 +570,15 @@ impl WerHarvestState {
     pub fn mark_harvested(&mut self, folder_name: String) {
         if !self.already_harvested(&folder_name) {
             self.harvested.push(folder_name);
-            if self.harvested.len() > Self::MAX_REMEMBERED {
-                let excess = self.harvested.len() - Self::MAX_REMEMBERED;
-                self.harvested.drain(0..excess);
-            }
         }
+    }
+
+    /// Forgets folders that are no longer in the archive. `present` must be the complete list of
+    /// matching folder names from one directory listing. Returns true if anything was removed.
+    pub fn forget_missing(&mut self, present: &[String]) -> bool {
+        let before = self.harvested.len();
+        self.harvested.retain(|n| present.iter().any(|p| p.eq_ignore_ascii_case(n)));
+        self.harvested.len() != before
     }
 }
 
@@ -765,15 +772,22 @@ pub fn harvest_wer_reports(wer_archive_dir: &Path, reports_dir: &Path, state_dir
         fs::read(&state_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
 
     let mut candidates: Vec<(String, PathBuf, u64)> = Vec::new();
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
+    let mut present: Vec<String> = Vec::new();
+    let mut listing_complete = true;
+    for entry in rd {
+        let Ok(entry) = entry else {
+            listing_complete = false;
             continue;
-        }
+        };
+        let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
             continue;
         };
-        if !wer_dir_might_match(&name) || state.already_harvested(&name) {
+        if !wer_dir_might_match(&name) || !path.is_dir() {
+            continue;
+        }
+        present.push(name.clone());
+        if state.already_harvested(&name) {
             continue;
         }
         let wer_path = path.join("Report.wer");
@@ -793,7 +807,9 @@ pub fn harvest_wer_reports(wer_archive_dir: &Path, reports_dir: &Path, state_dir
 
     let writer = ReportWriter::new(reports_dir);
     let mut harvested = 0usize;
-    let mut state_dirty = false;
+    // Only prune after a clean listing, so a transient read error never forgets a folder that
+    // is still there (it would be harvested again).
+    let mut state_dirty = listing_complete && state.forget_missing(&present);
 
     for (folder, wer_path, mtime_ms) in candidates {
         let Ok(mut file) = fs::File::open(&wer_path) else { continue };
@@ -1250,6 +1266,53 @@ mod tests {
         // Second pass skips already-harvested archive.
         assert_eq!(harvest_wer_reports(&archive, &reports, &state), 0);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wer_harvest_state_never_forgets_folders_still_on_disk() {
+        // More matching folders than the old 200-entry cap: none may be harvested twice.
+        let root = std::env::temp_dir().join(format!("newborg-wer-many-{}", uuid::Uuid::new_v4().simple()));
+        let archive = root.join("wer");
+        let reports = root.join("reports");
+        let state_dir = root.join("state");
+        let body = "AppName=newborg-win-utils.exe\r\nEventType=APPCRASH\r\n";
+        for i in 0..230 {
+            let dir = archive.join(format!("AppCrash_newborg-win-util_{i:04}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("Report.wer"), body).unwrap();
+        }
+        assert_eq!(harvest_wer_reports(&archive, &reports, &state_dir), 230);
+        assert_eq!(harvest_wer_reports(&archive, &reports, &state_dir), 0);
+        assert_eq!(harvest_wer_reports(&archive, &reports, &state_dir), 0);
+
+        // Folders Windows deleted are forgotten; the rest stay remembered.
+        for i in 0..100 {
+            fs::remove_dir_all(archive.join(format!("AppCrash_newborg-win-util_{i:04}"))).unwrap();
+        }
+        assert_eq!(harvest_wer_reports(&archive, &reports, &state_dir), 0);
+        let saved: WerHarvestState =
+            serde_json::from_slice(&fs::read(state_dir.join(WER_STATE_FILE)).unwrap()).unwrap();
+        assert_eq!(saved.harvested.len(), 130);
+        // A new crash is still picked up.
+        let new_dir = archive.join("AppCrash_newborg-win-util_new");
+        fs::create_dir_all(&new_dir).unwrap();
+        fs::write(new_dir.join("Report.wer"), body).unwrap();
+        assert_eq!(harvest_wer_reports(&archive, &reports, &state_dir), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wer_harvest_state_forget_missing() {
+        let mut st = WerHarvestState::default();
+        st.mark_harvested("AppCrash_newborg_a".into());
+        st.mark_harvested("AppCrash_newborg_B".into());
+        st.mark_harvested("appcrash_newborg_a".into()); // case-insensitive duplicate
+        assert_eq!(st.harvested.len(), 2);
+        assert!(!st.forget_missing(&["appcrash_newborg_b".into(), "AppCrash_newborg_a".into()]));
+        assert!(st.forget_missing(&["AppCrash_newborg_b".into()]));
+        assert_eq!(st.harvested, vec!["AppCrash_newborg_B".to_string()]);
+        assert!(st.forget_missing(&[]));
+        assert!(st.harvested.is_empty());
     }
 
     #[test]

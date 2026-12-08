@@ -14,8 +14,13 @@ use std::fmt;
 
 /// Where the Windows feed is published (GitHub Pages mirror of Newborg Labs).
 pub const FEED_URL: &str = "https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/version.json";
-/// Whole request budget, like the Mac `timeoutInterval: 15`.
+/// The only host the update check talks to or links to (feed, redirects and `msixbundleURL`).
+pub const UPDATE_HOST: &str = "knybbe.github.io";
+/// Whole request budget, like the Mac `timeoutInterval: 15`. It is a deadline for the whole
+/// check (every redirect hop, connect, send and read together), see [`remaining_budget_ms`].
 pub const TIMEOUT_SECS: u64 = 15;
+/// Redirects followed at most, each one only to an allowed URL (see [`resolve_redirect`]).
+pub const MAX_REDIRECTS: usize = 3;
 /// Feeds of this size or more are refused (Mac: `data.count < 256 * 1024`).
 pub const MAX_FEED_BYTES: usize = 256 * 1024;
 /// Release notes are shown with at most this many lines (Mac `.lineLimit(4)`).
@@ -30,6 +35,12 @@ pub const MSG_INVALID: &str = "The update information is not valid.";
 pub const MSG_UNKNOWN_VERSION: &str = "Unknown version number.";
 /// Generic heading used by the UI above any failure detail.
 pub const MSG_CHECK_FAILED: &str = "Couldn’t check for updates.";
+
+/// Caption for the feed's checksum. The app only opens the download in the browser, so it never
+/// sees the file and cannot verify it; the label says so and tells the user how to check.
+pub fn sha256_caption(sha256: &str) -> String {
+    format!("SHA-256 (not verified by the app; compare with Get-FileHash after downloading): {sha256}")
+}
 
 /// `User-Agent` header value, e.g. `NewborgWinUtils/0.1.15`.
 pub fn user_agent(current: &str) -> String {
@@ -219,6 +230,39 @@ pub fn is_https_url(url: &str) -> bool {
     !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
+/// True only for `https://knybbe.github.io/…` on the default port ([`UPDATE_HOST`]).
+pub fn is_allowed_update_url(url: &str) -> bool {
+    https_parts(url).is_some_and(|(host, port, _)| host.eq_ignore_ascii_case(UPDATE_HOST) && port == 443)
+}
+
+/// The absolute URL a redirect `Location` points to, from the URL that answered with it.
+/// Accepts an absolute `https://` URL or an absolute path (`/…`, same scheme, host and port).
+/// Anything else (plain `http://`, protocol-relative `//host`, relative paths) is `None`. The
+/// caller must still check the result against its allowlist.
+pub fn resolve_redirect(current: &str, location: &str) -> Option<String> {
+    let location = location.trim();
+    let next = if location.starts_with("https://") {
+        location.to_string()
+    } else if location.starts_with('/') && !location.starts_with("//") {
+        let (host, port, _) = https_parts(current)?;
+        if port == 443 {
+            format!("https://{host}{location}")
+        } else {
+            format!("https://{host}:{port}{location}")
+        }
+    } else {
+        return None;
+    };
+    is_https_url(&next).then_some(next)
+}
+
+/// Milliseconds left of a `budget_secs` deadline after `elapsed_ms`, as a WinHTTP timeout for
+/// the next step; `None` once the time is up.
+pub fn remaining_budget_ms(elapsed_ms: u64, budget_secs: u64) -> Option<i32> {
+    let left = budget_secs.saturating_mul(1000).checked_sub(elapsed_ms).filter(|&l| l > 0)?;
+    Some(i32::try_from(left).unwrap_or(i32::MAX))
+}
+
 /// Splits an https URL into `(host, port, path-and-query)` for WinHTTP. `None` unless
 /// [`is_https_url`].
 pub fn https_parts(url: &str) -> Option<(String, u16, String)> {
@@ -250,7 +294,7 @@ impl UpdateManifest {
         if WindowsVersion::parse(&self.minimum_windows).is_none() {
             return Err(ManifestInvalid::Windows);
         }
-        if !is_https_url(&self.msixbundle_url) {
+        if !is_allowed_update_url(&self.msixbundle_url) {
             return Err(ManifestInvalid::Url);
         }
         if self.sha256.len() != 64
@@ -319,12 +363,16 @@ pub enum FetchOutcome {
     Response { status: u32, body: Vec<u8>, truncated: bool },
     /// No connection, DNS, TLS or timeout failure.
     Unreachable,
+    /// Refused before or instead of reading a body: the URL or a redirect target is not
+    /// allowed, or there were more than [`MAX_REDIRECTS`] redirects.
+    Refused,
 }
 
 /// Turns a fetch into the result shown in the UI (Mac `Updater.check`).
 pub fn interpret(fetch: &FetchOutcome, current: &str, os: WindowsVersion) -> UpdateCheckResult {
     match fetch {
         FetchOutcome::Unreachable => UpdateCheckResult::Failed(MSG_UNREACHABLE.into()),
+        FetchOutcome::Refused => UpdateCheckResult::Failed(MSG_INVALID.into()),
         FetchOutcome::Response { status: 404, .. } => UpdateCheckResult::Failed(MSG_NOT_PUBLISHED.into()),
         FetchOutcome::Response { status, .. } if *status != 200 => {
             UpdateCheckResult::Failed(format!("The update server answered {status}. Try again later."))
@@ -403,6 +451,20 @@ mod tests {
             with(|m| m.msixbundle_url = "https://user@evil.example/a".into()),
             Err(ManifestInvalid::Url)
         );
+        // Only the update host is allowed for the download link.
+        assert_eq!(
+            with(|m| m.msixbundle_url = "https://evil.example/NewborgWinUtils.msixbundle".into()),
+            Err(ManifestInvalid::Url)
+        );
+        assert_eq!(
+            with(|m| m.msixbundle_url = "https://knybbe.github.io.evil.example/a.msixbundle".into()),
+            Err(ManifestInvalid::Url)
+        );
+        assert_eq!(
+            with(|m| m.msixbundle_url = "https://knybbe.github.io:8443/a.msixbundle".into()),
+            Err(ManifestInvalid::Url)
+        );
+        assert_eq!(with(|m| m.msixbundle_url = "https://KNYBBE.github.io/a.msixbundle".into()), Ok(()));
         assert_eq!(with(|m| m.sha256 = "a".repeat(63)), Err(ManifestInvalid::Checksum));
         assert_eq!(with(|m| m.sha256 = "A".repeat(64)), Err(ManifestInvalid::Checksum));
         assert_eq!(with(|m| m.sha256 = "g".repeat(64)), Err(ManifestInvalid::Checksum));
@@ -489,6 +551,58 @@ mod tests {
             assert!(json.get(k).is_some(), "{k}");
         }
         assert!(json.get("dmgURL").is_none());
+    }
+
+    #[test]
+    fn update_host_allowlist_and_redirects() {
+        assert!(is_allowed_update_url(FEED_URL));
+        assert!(!is_allowed_update_url("http://knybbe.github.io/x"));
+        assert!(!is_allowed_update_url("https://github.io/x"));
+        assert!(!is_allowed_update_url("https://other.github.io/x"));
+        assert!(!is_allowed_update_url("https://user@knybbe.github.io/x"));
+
+        let cur = FEED_URL;
+        assert_eq!(
+            resolve_redirect(cur, "/newborg-labs/v2/version.json").as_deref(),
+            Some("https://knybbe.github.io/newborg-labs/v2/version.json")
+        );
+        assert_eq!(
+            resolve_redirect(cur, " https://knybbe.github.io/a.json ").as_deref(),
+            Some("https://knybbe.github.io/a.json")
+        );
+        // Off-host targets resolve but fail the allowlist; downgrades and odd forms never resolve.
+        let off = resolve_redirect(cur, "https://evil.example/version.json").unwrap();
+        assert!(!is_allowed_update_url(&off));
+        assert_eq!(resolve_redirect(cur, "http://knybbe.github.io/version.json"), None);
+        assert_eq!(resolve_redirect(cur, "//evil.example/version.json"), None);
+        assert_eq!(resolve_redirect(cur, "version.json"), None);
+        assert_eq!(resolve_redirect(cur, ""), None);
+        assert_eq!(
+            resolve_redirect("https://example.com:8443/a", "/b").as_deref(),
+            Some("https://example.com:8443/b")
+        );
+
+        assert_eq!(
+            interpret(&FetchOutcome::Refused, "0.1.15", WindowsVersion::new(10, 0, 19045)),
+            UpdateCheckResult::Failed(MSG_INVALID.into())
+        );
+    }
+
+    #[test]
+    fn request_deadline_budget() {
+        assert_eq!(remaining_budget_ms(0, TIMEOUT_SECS), Some(15_000));
+        assert_eq!(remaining_budget_ms(14_999, TIMEOUT_SECS), Some(1));
+        assert_eq!(remaining_budget_ms(15_000, TIMEOUT_SECS), None);
+        assert_eq!(remaining_budget_ms(60_000, TIMEOUT_SECS), None);
+        assert_eq!(remaining_budget_ms(0, u64::MAX), Some(i32::MAX));
+    }
+
+    #[test]
+    fn checksum_caption_says_unverified() {
+        let c = sha256_caption(&"a".repeat(64));
+        assert!(c.starts_with("SHA-256 (not verified by the app"));
+        assert!(c.contains("Get-FileHash"));
+        assert!(c.ends_with(&"a".repeat(64)));
     }
 
     #[test]

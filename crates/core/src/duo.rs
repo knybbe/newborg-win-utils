@@ -488,6 +488,19 @@ impl KeepCountdown {
             CountdownState::Remaining((self.deadline - now_ms).div_ceil(1000))
         }
     }
+
+    /// Milliseconds from `now_ms` until [`Self::tick`] next changes: the shown whole second
+    /// drops, or the deadline is reached (`0` = due now). The dialog waits exactly this long, so
+    /// it wakes once per second and never misses the deadline, however busy the queue is.
+    pub fn next_change_in_ms(&self, now_ms: u64) -> u64 {
+        if now_ms >= self.deadline {
+            return 0;
+        }
+        match (self.deadline - now_ms) % 1000 {
+            0 => 1000,
+            r => r,
+        }
+    }
 }
 
 /// Top Strip horizontal offset slider bounds (px; mirrors Mac -600...600 pt in steps of 10).
@@ -1240,6 +1253,33 @@ mod tests {
         assert_eq!(c.tick(1_001), CountdownState::Remaining(15));
         assert_eq!(c.tick(15_000), CountdownState::Remaining(1));
         assert_eq!(c.tick(16_000), CountdownState::Revert);
+    }
+
+    #[test]
+    fn keep_countdown_wakes_on_second_boundaries_and_deadline() {
+        let c = KeepCountdown::start(1_000); // deadline 16_000
+        assert_eq!(c.next_change_in_ms(1_000), 1_000);
+        assert_eq!(c.next_change_in_ms(1_001), 999);
+        // Waking after the wait always shows the next lower second.
+        let mut now = 1_000;
+        let mut shown = Vec::new();
+        while c.tick(now) != CountdownState::Revert {
+            if let CountdownState::Remaining(s) = c.tick(now) {
+                shown.push(s);
+            }
+            let wait = c.next_change_in_ms(now);
+            assert!((1..=1_000).contains(&wait));
+            now += wait;
+        }
+        assert_eq!(shown, (1..=15).rev().collect::<Vec<u64>>());
+        assert_eq!(now, 16_000, "reverts exactly at the deadline");
+        // Late wake-ups (busy queue, nested modal loop) are due at once and revert.
+        assert_eq!(c.next_change_in_ms(16_000), 0);
+        assert_eq!(c.next_change_in_ms(40_000), 0);
+        assert_eq!(c.tick(40_000), CountdownState::Revert);
+        // An odd phase still lands on the boundary.
+        assert_eq!(c.next_change_in_ms(10_250), 750);
+        assert_eq!(c.tick(10_250 + 750), CountdownState::Remaining(5));
     }
 
     #[test]

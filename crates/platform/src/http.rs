@@ -1,17 +1,21 @@
 //! Minimal HTTPS GET via WinHTTP for manual "Check for Updates" (Settings process only;
-//! never called by the tray), plus the running Windows version (`RtlGetVersion`).
+//! never called by the tray; allowlisted URLs, own redirect handling, whole-fetch deadline), plus the running Windows version (`RtlGetVersion`).
 
 use crate::util::wide;
-use newborg_core::update::{https_parts, FetchOutcome, WindowsVersion};
+use newborg_core::update::{
+    https_parts, remaining_budget_ms, resolve_redirect, FetchOutcome, WindowsVersion, MAX_REDIRECTS,
+};
 use std::ffi::c_void;
+use std::time::Instant;
 use windows::core::{PCSTR, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetTimeouts,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
-    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_REFRESH, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
 struct HttpHandle(*mut c_void);
 
@@ -30,18 +34,32 @@ impl Drop for HttpHandle {
     }
 }
 
-/// Fetches an `https://` URL with WinHTTP: automatic system proxy, no cache, `timeout_secs`
-/// timeout, custom User-Agent, and a hard byte cap (`max_bytes`).
-pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usize) -> FetchOutcome {
-    let Some((host, port, path)) = https_parts(url) else {
-        return FetchOutcome::Unreachable;
-    };
-    let ua = wide(user_agent);
-    let host_w = wide(&host);
-    let verb = wide("GET");
-    let path_w = wide(&path);
-    let headers = wide("Cache-Control: no-cache\r\nPragma: no-cache\r\nAccept: application/json\r\n");
+/// One request's result: a final response, or a redirect to follow.
+enum Hop {
+    Done(FetchOutcome),
+    Redirect(String),
+}
 
+/// Fetches an `https://` URL with WinHTTP: automatic system proxy, no cache, custom User-Agent,
+/// a hard byte cap (`max_bytes`) and a `timeout_secs` deadline for the whole fetch (every hop,
+/// connect, send and read together).
+///
+/// Only URLs for which `allowed` returns true are ever requested. WinHTTP's automatic redirects
+/// are turned off (`WINHTTP_OPTION_REDIRECT_POLICY_NEVER`); a 301/302/303/307/308 is followed
+/// here, at most [`MAX_REDIRECTS`] times, and only to an allowed `https://` URL. Anything else
+/// is [`FetchOutcome::Refused`].
+pub fn get_https(
+    url: &str,
+    user_agent: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+    allowed: fn(&str) -> bool,
+) -> FetchOutcome {
+    if !allowed(url) {
+        return FetchOutcome::Refused;
+    }
+    let started = Instant::now();
+    let ua = wide(user_agent);
     // SAFETY: NUL-terminated UTF-16 user agent; null proxy strings with AUTOMATIC_PROXY.
     let Some(session) = HttpHandle::new(unsafe {
         WinHttpOpen(
@@ -54,16 +72,54 @@ pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usiz
     }) else {
         return FetchOutcome::Unreachable;
     };
+    let never = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+    // SAFETY: `session.0` is valid; the option takes a DWORD.
+    if unsafe { WinHttpSetOption(Some(session.0), WINHTTP_OPTION_REDIRECT_POLICY, Some(&never)) }.is_err() {
+        return FetchOutcome::Unreachable;
+    }
 
-    let ms = timeout_secs.saturating_mul(1000).min(i32::MAX as u64) as i32;
-    // SAFETY: `session.0` is a valid WinHTTP session handle.
-    let _ = unsafe { WinHttpSetTimeouts(session.0, ms, ms, ms, ms) };
+    let mut current = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        match fetch_once(&session, &current, started, timeout_secs, max_bytes) {
+            Hop::Done(outcome) => return outcome,
+            Hop::Redirect(location) => {
+                let next = resolve_redirect(&current, &location).filter(|n| allowed(n));
+                match next {
+                    Some(next) if hop < MAX_REDIRECTS => current = next,
+                    _ => return FetchOutcome::Refused,
+                }
+            }
+        }
+    }
+    FetchOutcome::Refused
+}
+
+/// Applies the time left of the whole-fetch deadline to every WinHTTP timeout of `request`.
+/// False once the deadline has passed.
+fn arm_deadline(request: &HttpHandle, started: Instant, timeout_secs: u64) -> bool {
+    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let Some(ms) = remaining_budget_ms(elapsed, timeout_secs) else {
+        return false;
+    };
+    // SAFETY: `request.0` is a valid WinHTTP request handle.
+    unsafe { WinHttpSetTimeouts(request.0, ms, ms, ms, ms) }.is_ok()
+}
+
+fn fetch_once(session: &HttpHandle, url: &str, started: Instant, timeout_secs: u64, max_bytes: usize) -> Hop {
+    let unreachable = Hop::Done(FetchOutcome::Unreachable);
+    let Some((host, port, path)) = https_parts(url) else {
+        return Hop::Done(FetchOutcome::Refused);
+    };
+    let host_w = wide(&host);
+    let verb = wide("GET");
+    let path_w = wide(&path);
+    let headers = wide("Cache-Control: no-cache\r\nPragma: no-cache\r\nAccept: application/json\r\n");
 
     // SAFETY: `session.0` is valid and `host_w` is NUL-terminated UTF-16.
     let Some(connect) =
         HttpHandle::new(unsafe { WinHttpConnect(session.0, PCWSTR(host_w.as_ptr()), port, 0) })
     else {
-        return FetchOutcome::Unreachable;
+        return unreachable;
     };
 
     // SAFETY: `connect.0` is valid; HTTPS + refresh (no cache).
@@ -78,18 +134,24 @@ pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usiz
             WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH,
         )
     }) else {
-        return FetchOutcome::Unreachable;
+        return unreachable;
     };
 
     // Pass header slice without the trailing NUL so WinHttpSendRequest gets the exact length.
     let header_slice = headers.strip_suffix(&[0]).unwrap_or(&headers);
+    if !arm_deadline(&request, started, timeout_secs) {
+        return unreachable;
+    }
     // SAFETY: `request.0` is valid; `header_slice` is valid UTF-16 for the duration of the call.
     if unsafe { WinHttpSendRequest(request.0, Some(header_slice), None, 0, 0, 0) }.is_err() {
-        return FetchOutcome::Unreachable;
+        return unreachable;
+    }
+    if !arm_deadline(&request, started, timeout_secs) {
+        return unreachable;
     }
     // SAFETY: `request.0` has a sent request.
     if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) }.is_err() {
-        return FetchOutcome::Unreachable;
+        return unreachable;
     }
 
     let mut status: u32 = 0;
@@ -108,16 +170,42 @@ pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usiz
     }
     .is_err()
     {
-        return FetchOutcome::Unreachable;
+        return unreachable;
+    }
+
+    if matches!(status, 301 | 302 | 303 | 307 | 308) {
+        let mut buf = [0u16; 2048];
+        let mut len = std::mem::size_of_val(&buf) as u32;
+        let mut index: u32 = 0;
+        // SAFETY: `buf` is writable for `len` bytes; WinHTTP writes the Location header text.
+        let ok = unsafe {
+            WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_LOCATION,
+                PCWSTR::null(),
+                Some(buf.as_mut_ptr() as *mut c_void),
+                &mut len,
+                &mut index,
+            )
+        }
+        .is_ok();
+        if !ok {
+            return Hop::Done(FetchOutcome::Refused);
+        }
+        let chars = (len as usize / 2).min(buf.len());
+        return Hop::Redirect(String::from_utf16_lossy(&buf[..chars]));
     }
 
     let mut body = Vec::new();
     let mut truncated = false;
     loop {
+        if !arm_deadline(&request, started, timeout_secs) {
+            return unreachable;
+        }
         let mut avail: u32 = 0;
         // SAFETY: `request.0` has received its response.
         if unsafe { WinHttpQueryDataAvailable(request.0, &mut avail) }.is_err() {
-            return FetchOutcome::Unreachable;
+            return unreachable;
         }
         if avail == 0 {
             break;
@@ -137,7 +225,7 @@ pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usiz
         }
         .is_err()
         {
-            return FetchOutcome::Unreachable;
+            return unreachable;
         }
         body.truncate(start + read as usize);
         if read == 0 {
@@ -145,7 +233,7 @@ pub fn get_https(url: &str, user_agent: &str, timeout_secs: u64, max_bytes: usiz
         }
     }
 
-    FetchOutcome::Response { status, body, truncated }
+    Hop::Done(FetchOutcome::Response { status, body, truncated })
 }
 
 /// True running Windows version (`major.minor.build`) via `ntdll!RtlGetVersion`, unaffected by
@@ -163,9 +251,10 @@ pub fn windows_version() -> WindowsVersion {
     type RtlGetVersionFn = unsafe extern "system" fn(*mut OsVersionInfoW) -> i32;
 
     let dll = wide("ntdll.dll");
-    // SAFETY: ntdll.dll is always loaded in every Windows process; searching System32 only.
-    let Ok(module) = (unsafe { LoadLibraryExW(PCWSTR(dll.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) })
-    else {
+    // ntdll.dll is mapped into every process, so take the existing module handle: no load, no
+    // reference count, nothing to free (LoadLibraryExW added a reference that was never freed).
+    // SAFETY: NUL-terminated module name; the returned handle stays valid for the process.
+    let Ok(module) = (unsafe { GetModuleHandleW(PCWSTR(dll.as_ptr())) }) else {
         return WindowsVersion::new(10, 0, 19041);
     };
     // SAFETY: NUL-terminated ASCII symbol name in ntdll.dll.

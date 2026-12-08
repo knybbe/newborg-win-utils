@@ -150,7 +150,7 @@ pub fn run_show_dialog(kind: Result<DevDialog, String>) -> i32 {
         }
     }
     let outcome = match kind {
-        DevDialog::Keep => format!("{:?}", dialogs::show_keep_revert_dialog(Arrangement::TopStrip.title())),
+        DevDialog::Keep => format!("{:?}", dialogs::show_keep_revert_dialog(Arrangement::TopStrip.title(), || {})),
         DevDialog::Custom => format!("{:?}", dialogs::custom_size_dialog(Hwnd::NULL, (1280, 720))),
         DevDialog::Discard => {
             let discard = dialogs::confirm_discard(

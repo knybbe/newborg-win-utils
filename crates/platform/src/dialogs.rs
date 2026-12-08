@@ -1,6 +1,5 @@
-//! Native Win32 dialogs: MessageBox helpers, modeless dialog pre-translation hook, clickable
-//! discard confirmation, the 15-second Keep/Revert display countdown dialog, and the numeric
-//! zone-rectangle and custom-size dialogs. The custom dialogs share a DPI-aware host
+//! Native Win32 dialogs: MessageBox helpers, clickable discard confirmation, the 15-second
+//! Keep/Revert display countdown dialog, and the numeric zone-rectangle and custom-size dialogs. The custom dialogs share a DPI-aware host
 //! (PerMonitorV2: per-DPI font and layout, WM_DPICHANGED) that follows the app light/dark mode.
 
 use crate::util::{from_wide, hiword, now_ms, rect_from, wide, Hwnd};
@@ -20,7 +19,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 use windows::core::{BOOL, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HANDLE, LPARAM, POINT, RECT, SIZE, WAIT_FAILED, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
 };
@@ -38,6 +37,7 @@ use windows::Win32::System::ApplicationInstallationAndServicing::{
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
+use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::System::WindowsProgramming::{
     ACTCTX_FLAG_HMODULE_VALID, ACTCTX_FLAG_RESOURCE_NAME_VALID,
 };
@@ -52,7 +52,7 @@ use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics, GetWindowRect,
+    CreateWindowExW, DispatchMessageW, GetClientRect, GetSystemMetrics, GetWindowRect,
     GetWindowTextW, IsDialogMessageW, IsWindowVisible, MessageBoxW, PostQuitMessage, SendMessageW,
     SetForegroundWindow, SetWindowPos, SetWindowTextW, TranslateMessage, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
     ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
@@ -61,37 +61,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ERASEBKGND,
     WM_GETDPISCALEDSIZE, WM_SETFONT, WM_SETTINGCHANGE, WM_THEMECHANGED, WM_TIMER, WS_CAPTION, WS_CHILD,
     WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    MsgWaitForMultipleObjectsEx, PeekMessageW, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_ENDSESSION,
+    WM_QUIT,
 };
-
-thread_local! {
-    static MODELESS_DIALOGS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Called by [`crate::window::run_message_loop`] so Tab/Enter/Esc work in modeless Win32 dialogs.
-pub(crate) fn pre_translate(msg: &MSG) -> bool {
-    MODELESS_DIALOGS.with(|list| {
-        for &raw in list.borrow().iter() {
-            // SAFETY: IsDialogMessageW safely ignores stale/destroyed handles.
-            if unsafe { IsDialogMessageW(HWND(raw as *mut _), msg) }.as_bool() {
-                return true;
-            }
-        }
-        false
-    })
-}
-
-pub fn register_modeless(hwnd: Hwnd) {
-    MODELESS_DIALOGS.with(|l| {
-        let mut v = l.borrow_mut();
-        if !v.contains(&hwnd.0) {
-            v.push(hwnd.0);
-        }
-    });
-}
-
-pub fn unregister_modeless(hwnd: Hwnd) {
-    MODELESS_DIALOGS.with(|l| l.borrow_mut().retain(|&h| h != hwnd.0));
-}
 
 pub fn message_box_info(owner: Hwnd, title: &str, text: &str) {
     let _modal = crate::diagnostics::ModalScope::enter();
@@ -381,14 +353,26 @@ struct DialogDef {
 const DIALOG_STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0);
 const DIALOG_EX_STYLE: WINDOW_EX_STYLE = WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_DLGMODALFRAME.0);
 
-/// Per-dialog behaviour (buttons, timers, close). Called without any host borrow held, so it may
-/// destroy the window.
+/// Per-dialog behaviour (buttons, deadlines, close). Called without any host borrow held, so it
+/// may destroy the window.
 trait DialogLogic {
     fn command(&self, host: &DialogHost, hwnd: Hwnd, id: usize);
-    fn timer(&self, _host: &DialogHost, _hwnd: Hwnd, _id: usize) {}
+    /// Deadline work (the Keep countdown). Returns the milliseconds until it is due again, or
+    /// `None` when the dialog has no deadline. Must be idempotent: it runs on every wake-up.
+    fn poll(&self, _host: &DialogHost, _hwnd: Hwnd) -> Option<u64> {
+        None
+    }
+    /// The Windows session is ending (`WM_ENDSESSION` with `wParam` TRUE). The process can be
+    /// terminated as soon as this returns, so any undo must happen synchronously here.
+    fn session_ending(&self, _host: &DialogHost, _hwnd: Hwnd) {}
     fn close(&self, host: &DialogHost, hwnd: Hwnd);
     fn done(&self) -> bool;
 }
+
+/// One-shot timer re-armed by [`DialogHost::poll`] for the next deadline. It only matters while
+/// another modal loop on this thread (tray menu, message box) runs instead of [`run_modal`],
+/// which waits for the same deadline itself.
+const TIMER_POLL: usize = 1;
 
 struct DialogHost {
     def: DialogDef,
@@ -673,6 +657,22 @@ impl DialogHost {
         };
     }
 
+    /// Runs the logic's deadline work and arms [`TIMER_POLL`] for the next deadline. Returns the
+    /// delay until the next deadline (`None` = none, or the dialog is gone).
+    fn poll(&self, hwnd: Hwnd) -> Option<u64> {
+        let next = self.logic.clone().poll(self, hwnd);
+        if self.logic.done() || !crate::window::is_window(hwnd) {
+            return None;
+        }
+        match next {
+            Some(ms) => {
+                set_timer(hwnd, TIMER_POLL, u32::try_from(ms.max(1)).unwrap_or(u32::MAX));
+            }
+            None => kill_timer(hwnd, TIMER_POLL),
+        }
+        next
+    }
+
     fn ctl_color(&self, hdc: usize, edit: bool) -> isize {
         let hdc = HDC(hdc as *mut _);
         let (bg, brush) = if edit { (DARK_EDIT_BG, self.edit_brush) } else { (DARK_BG, self.bg_brush) };
@@ -732,8 +732,14 @@ impl WindowHandler for DialogHost {
                 self.logic.clone().command(self, hwnd, wparam & 0xffff);
                 Some(0)
             }
-            WM_TIMER => {
-                self.logic.clone().timer(self, hwnd, wparam);
+            WM_TIMER if wparam == TIMER_POLL => {
+                self.poll(hwnd);
+                Some(0)
+            }
+            WM_ENDSESSION => {
+                if wparam != 0 {
+                    self.logic.clone().session_ending(self, hwnd);
+                }
                 Some(0)
             }
             WM_CLOSE => {
@@ -792,28 +798,43 @@ fn open_dialog(def: DialogDef, logic: Rc<dyn DialogLogic>) -> Option<(Hwnd, Rc<D
 }
 
 /// Modal message loop until `logic.done()` or the window is gone; destroys the window.
-fn run_modal(hwnd: Hwnd, logic: &dyn DialogLogic) {
+///
+/// Waits with `MsgWaitForMultipleObjectsEx` until the next message or the logic's next deadline
+/// (see [`DialogLogic::poll`]), so a deadline is met on time even when the queue is busy (a
+/// `WM_TIMER` is only generated once no other message is pending).
+fn run_modal(hwnd: Hwnd, host: &DialogHost) {
+    let logic = host.logic.clone();
     let mut msg = MSG::default();
-    while !logic.done() && crate::window::is_window(hwnd) {
-        // SAFETY: modal loop on this thread's queue.
-        let r = unsafe { GetMessageW(&mut msg, None, 0, 0) }.0;
-        if r <= 0 {
-            if r == 0 {
+    let mut next_deadline = host.poll(hwnd);
+    'modal: while !logic.done() && crate::window::is_window(hwnd) {
+        let timeout = next_deadline.map_or(INFINITE, |ms| u32::try_from(ms).unwrap_or(INFINITE - 1));
+        // SAFETY: no handles; wakes on any queued or new input, or after `timeout` ms.
+        let woke = unsafe { MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        if woke == WAIT_FAILED {
+            log::warn!("dialog: MsgWaitForMultipleObjectsEx failed; closing the dialog");
+            break;
+        }
+        // SAFETY: drains this thread's queue (PM_REMOVE also delivers inbound sent messages).
+        while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if msg.message == WM_QUIT {
                 // Re-post WM_QUIT so the outer app loop observes it.
                 // SAFETY: re-posting WM_QUIT with the original exit code.
                 unsafe { PostQuitMessage(msg.wParam.0 as i32) };
+                break 'modal;
             }
-            break;
+            // SAFETY: standard dialog keyboard handling (Tab / Enter / Esc).
+            if !unsafe { IsDialogMessageW(hwnd.raw(), &msg) }.as_bool() {
+                // SAFETY: standard translate/dispatch.
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            if logic.done() || !crate::window::is_window(hwnd) {
+                break 'modal;
+            }
         }
-        // SAFETY: standard dialog keyboard handling (Tab / Enter / Esc).
-        if unsafe { IsDialogMessageW(hwnd.raw(), &msg) }.as_bool() {
-            continue;
-        }
-        // SAFETY: standard translate/dispatch.
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        next_deadline = host.poll(hwnd);
     }
     destroy(hwnd);
 }
@@ -842,22 +863,31 @@ const ID_EDIT_BASE: usize = 300;
 pub enum KeepRevertChoice {
     Keep,
     Revert,
+    /// The Windows session ended while the dialog was open; the `on_session_end` undo already
+    /// ran (synchronously, inside `WM_ENDSESSION`), so there is nothing left to do.
+    SessionEnded,
 }
 
 const ID_KEEP: usize = ID_OK; // Return activates Keep Arrangement
 const ID_REVERT: usize = ID_CANCEL; // Esc activates Go Back
-const TIMER_COUNTDOWN: usize = 1;
 
 struct KeepRevertLogic {
     heading: String,
     countdown: KeepCountdown,
+    /// Seconds currently shown (the text is only rewritten when it changes).
+    shown_secs: Cell<u64>,
+    /// Undoes the change synchronously when the session ends with the dialog open.
+    on_session_end: RefCell<Option<Box<dyn FnOnce()>>>,
     choice: Cell<Option<KeepRevertChoice>>,
 }
 
 impl KeepRevertLogic {
     fn finish(&self, hwnd: Hwnd, choice: KeepRevertChoice) {
+        if self.choice.get().is_some() {
+            return;
+        }
         self.choice.set(Some(choice));
-        kill_timer(hwnd, TIMER_COUNTDOWN);
+        kill_timer(hwnd, TIMER_POLL);
         destroy(hwnd);
     }
 }
@@ -871,16 +901,34 @@ impl DialogLogic for KeepRevertLogic {
         }
     }
 
-    fn timer(&self, host: &DialogHost, hwnd: Hwnd, id: usize) {
-        if id != TIMER_COUNTDOWN {
+    fn poll(&self, host: &DialogHost, hwnd: Hwnd) -> Option<u64> {
+        if self.choice.get().is_some() {
+            return None;
+        }
+        let now = now_ms();
+        match self.countdown.tick(now) {
+            CountdownState::Remaining(secs) => {
+                if self.shown_secs.replace(secs) != secs {
+                    host.set_text(ID_MESSAGE, &format!("{}\n{}", self.heading, keep_dialog_countdown(secs)));
+                }
+                Some(self.countdown.next_change_in_ms(now))
+            }
+            CountdownState::Revert => {
+                self.finish(hwnd, KeepRevertChoice::Revert);
+                None
+            }
+        }
+    }
+
+    fn session_ending(&self, _host: &DialogHost, hwnd: Hwnd) {
+        if self.choice.get().is_some() {
             return;
         }
-        match self.countdown.tick(now_ms()) {
-            CountdownState::Remaining(secs) => {
-                host.set_text(ID_MESSAGE, &format!("{}\n{}", self.heading, keep_dialog_countdown(secs)));
-            }
-            CountdownState::Revert => self.finish(hwnd, KeepRevertChoice::Revert),
+        log::info!("session ending with the Keep dialog open: going back");
+        if let Some(undo) = self.on_session_end.borrow_mut().take() {
+            undo();
         }
+        self.finish(hwnd, KeepRevertChoice::SessionEnded);
     }
 
     fn close(&self, _host: &DialogHost, hwnd: Hwnd) {
@@ -895,13 +943,18 @@ impl DialogLogic for KeepRevertLogic {
 /// Shows a topmost 15-second Keep / Go Back dialog on the primary display (Mac wording and button
 /// order: "Go Back" on the left / Esc, "Keep Arrangement" on the right / Return). Automatically
 /// returns [`KeepRevertChoice::Revert`] when the countdown reaches 0 or if the window is closed.
-pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
+/// If the session ends (sign-out, restart, shutdown) while it is open, `on_session_end` runs
+/// synchronously inside `WM_ENDSESSION`, before Windows may terminate the process, and the result
+/// is [`KeepRevertChoice::SessionEnded`].
+pub fn show_keep_revert_dialog(preset_title: &str, on_session_end: impl FnOnce() + 'static) -> KeepRevertChoice {
     let _modal = crate::diagnostics::ModalScope::enter();
     let heading = keep_dialog_title(preset_title);
     let initial = format!("{heading}\n{}", keep_dialog_countdown(KeepCountdown::SECONDS));
     let logic = Rc::new(KeepRevertLogic {
         heading: heading.clone(),
         countdown: KeepCountdown::start(now_ms()),
+        shown_secs: Cell::new(KeepCountdown::SECONDS),
+        on_session_end: RefCell::new(Some(Box::new(on_session_end))),
         choice: Cell::new(None),
     });
     let def = DialogDef {
@@ -923,11 +976,10 @@ pub fn show_keep_revert_dialog(preset_title: &str) -> KeepRevertChoice {
             CtlDef::new(ID_KEEP, CtlKind::Button { default: true }, KEEP_DIALOG_KEEP),
         ],
     };
-    let Some((hwnd, _host)) = open_dialog(def, logic.clone()) else {
+    let Some((hwnd, host)) = open_dialog(def, logic.clone()) else {
         return KeepRevertChoice::Revert;
     };
-    set_timer(hwnd, TIMER_COUNTDOWN, 250);
-    run_modal(hwnd, &*logic);
+    run_modal(hwnd, &host);
     logic.choice.get().unwrap_or(KeepRevertChoice::Revert)
 }
 
@@ -1004,8 +1056,8 @@ pub fn edit_zone_rect_dialog(owner: Hwnd, current: PixelRect) -> Option<PixelRec
         },
         controls,
     };
-    let (hwnd, _host) = open_dialog(def, logic.clone())?;
-    run_modal(hwnd, &*logic);
+    let (hwnd, host) = open_dialog(def, logic.clone())?;
+    run_modal(hwnd, &host);
     logic.result.get().flatten()
 }
 
@@ -1058,10 +1110,10 @@ pub fn confirm_discard(owner: Hwnd, title: &str, text: &str, discard_label: &str
             CtlDef::new(ID_OK, CtlKind::Button { default: true }, keep_label),
         ],
     };
-    let Some((hwnd, _host)) = open_dialog(def, logic.clone()) else {
+    let Some((hwnd, host)) = open_dialog(def, logic.clone()) else {
         return confirm_yes_no(owner, title, text);
     };
-    run_modal(hwnd, &*logic);
+    run_modal(hwnd, &host);
     logic.result.get().unwrap_or(false)
 }
 
@@ -1120,8 +1172,8 @@ pub fn custom_size_dialog(owner: Hwnd, initial: (i32, i32)) -> Option<(i32, i32)
         },
         controls,
     };
-    let (hwnd, _host) = open_dialog(def, logic.clone())?;
-    run_modal(hwnd, &*logic);
+    let (hwnd, host) = open_dialog(def, logic.clone())?;
+    run_modal(hwnd, &host);
     logic.result.get().flatten()
 }
 

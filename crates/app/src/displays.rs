@@ -208,7 +208,18 @@ fn apply_preset_inner(app: &Rc<RefCell<AppState>>, arrangement: Arrangement, man
     }
 
     app.borrow_mut().duo_dialog_open = true;
-    let choice = dialogs::show_keep_revert_dialog(arrangement.title());
+    // If Windows signs out / restarts with the question still open, go back right away: the
+    // process may be ended before the modal loop returns, and an unconfirmed arrangement must
+    // not outlive the session's answer (Mac: no answer means Go Back).
+    let session_end_original = backend.original.clone();
+    let choice = dialogs::show_keep_revert_dialog(arrangement.title(), move || {
+        if let Some(orig) = session_end_original {
+            match orig.restore() {
+                Ok(()) => log::info!("session ending: reverted unconfirmed Duo arrangement {arrangement:?}"),
+                Err(e) => log::warn!("session ending: revert failed ({e})"),
+            }
+        }
+    });
     app.borrow_mut().duo_dialog_open = false;
 
     match choice {
@@ -227,6 +238,10 @@ fn apply_preset_inner(app: &Rc<RefCell<AppState>>, arrangement: Arrangement, man
             let msg = saved_for_combo_message(arrangement);
             st.show_toast(&msg, None);
             log::info!("kept Duo arrangement {:?}", arrangement);
+        }
+        KeepRevertChoice::SessionEnded => {
+            log::info!("Keep dialog closed by session end; arrangement {:?} reverted", arrangement);
+            return;
         }
         KeepRevertChoice::Revert => {
             if let Some(orig) = backend.original {

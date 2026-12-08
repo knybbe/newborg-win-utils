@@ -1603,7 +1603,7 @@ fn update_result_view(result: &UpdateCheckResult, cx: &mut ViewContext<SettingsA
             rows.push(KeyedView::new(
                 "sha",
                 TextBlock::new()
-                    .text(format!("SHA-256: {}", m.sha256))
+                    .text(newborg_core::update::sha256_caption(&m.sha256))
                     .font_size(11.0)
                     .text_wrapping(TextWrapping::Wrap),
             ));

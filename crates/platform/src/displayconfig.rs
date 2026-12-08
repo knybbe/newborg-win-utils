@@ -316,16 +316,16 @@ impl DisplayConfig {
         let targets = self.targets();
         let diag_paths = targets
             .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let p = self.paths[i];
+            .filter_map(|t| {
+                // The target's own path, not its position in `targets`.
+                let p = *self.paths.get(t.path_index)?;
                 let mirror_of = targets
                     .iter()
                     .find(|o| {
                         o.path_index < t.path_index && o.source_id == t.source_id && o.adapter == t.adapter
                     })
                     .map(|o| o.path_index as u32);
-                DiagPathInfo {
+                Some(DiagPathInfo {
                     index: t.path_index,
                     active: p.flags & DISPLAYCONFIG_PATH_ACTIVE != 0,
                     gdi_device: t.gdi_device.clone(),
@@ -342,7 +342,7 @@ impl DisplayConfig {
                     adapter_high: t.adapter.1,
                     bounds: t.bounds,
                     mirror_of,
-                }
+                })
             })
             .collect();
 
