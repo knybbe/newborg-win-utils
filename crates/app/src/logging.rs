@@ -1,12 +1,14 @@
 //! Rotating file logger (`newborg.log`, 3 × 1 MB) and global panic hook.
 
 use log::{LevelFilter, Log, Metadata, Record};
+use newborg_core::diagnostics::redact_user_paths_with_profile;
 use newborg_core::logfile::RotatingLog;
 use newborg_platform::paths;
 use std::sync::Mutex;
 
 struct RotatingLogger {
     writer: Mutex<Option<RotatingLog>>,
+    user_profile: Option<String>,
 }
 
 impl Log for RotatingLogger {
@@ -19,12 +21,13 @@ impl Log for RotatingLogger {
             return;
         }
         let (y, mo, d, h, mi, s) = paths::local_time_ymd_hms();
-        let line = format!(
+        let raw = format!(
             "{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02} [{:<5}] {}: {}",
             record.level(),
             record.target(),
             record.args()
         );
+        let line = redact_user_paths_with_profile(&raw, self.user_profile.as_deref());
         if let Ok(mut guard) = self.writer.lock() {
             if let Some(log) = guard.as_mut() {
                 let _ = log.write_line(&line);
@@ -49,7 +52,8 @@ pub fn init() {
     let dir = paths::logs_dir();
     let writer =
         RotatingLog::open(&dir, "newborg", RotatingLog::DEFAULT_MAX_BYTES, RotatingLog::DEFAULT_KEEP).ok();
-    let logger = Box::leak(Box::new(RotatingLogger { writer: Mutex::new(writer) }));
+    let user_profile = std::env::var("USERPROFILE").ok().filter(|s| !s.trim().is_empty());
+    let logger = Box::leak(Box::new(RotatingLogger { writer: Mutex::new(writer), user_profile }));
     if log::set_logger(logger).is_ok() {
         log::set_max_level(LevelFilter::Info);
     }

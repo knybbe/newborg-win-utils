@@ -6,18 +6,19 @@ use crate::paths;
 use crate::process::find_controller_window;
 use crate::window::wm::WM_TIMER;
 use newborg_core::diagnostics::{
-    hang_check_wait, redact_user_paths, BusyInterval, HangAction, HangCheckWait, HangDetectorPolicy,
-    PerfSample, ReportWriter, UtcTimestamp,
+    hang_check_wait, hang_timer_arm_ms, redact_user_paths, BusyInterval, HangAction, HangCheckWait,
+    HangDetectorPolicy, PerfSample, ReportWriter, UtcTimestamp, HANG_THRESHOLD_MS,
 };
 use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HMODULE};
+use windows::Win32::Foundation::{
+    CloseHandle, FILETIME, HANDLE, HMODULE, WAIT_EVENT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, WriteFile, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_READ,
 };
@@ -34,7 +35,8 @@ use windows::Win32::System::ProcessStatus::{
 };
 use windows::Win32::System::SystemInformation::GetSystemTime;
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, GetProcessHandleCount, GetProcessTimes, OpenProcess,
+    CancelWaitableTimer, CreateEventW, CreateWaitableTimerW, GetCurrentProcessId, GetProcessHandleCount,
+    GetProcessTimes, OpenProcess, SetEvent, SetWaitableTimer, WaitForMultipleObjects, INFINITE,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
@@ -442,32 +444,44 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Hang watchdog (background checker that parks while idle, zero idle UI wakeups, unbiased uptime)
+// Hang watchdog (background checker that parks while idle, zero idle wakeups, unbiased uptime)
 // ---------------------------------------------------------------------------
 
 static BUSY_SINCE_MS: AtomicU64 = AtomicU64::new(0);
-/// Messages started by the UI loop (so the checker knows whether it was quiet since last time).
-static ENTER_SEQ: AtomicU64 = AtomicU64::new(0);
-/// The checker sleeps without a timeout and must be woken by the next message start.
-static CHECKER_PARKED: AtomicBool = AtomicBool::new(false);
-
-#[derive(Default)]
-struct CheckerSignal {
-    stop: bool,
-    wake: bool,
-}
-
-static CHECKER_SIGNAL: Mutex<CheckerSignal> = Mutex::new(CheckerSignal { stop: false, wake: false });
-static CHECKER_CV: Condvar = Condvar::new();
-
-fn checker_signal() -> std::sync::MutexGuard<'static, CheckerSignal> {
-    CHECKER_SIGNAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+/// Auto-reset kernel waitable timer owned by `HangWatchdog`. Armed on `note_message_enter` for
+/// `threshold + margin` and cancelled on `note_message_leave` for normal messages, so the checker
+/// thread stays completely asleep during idle ticks (`TIMER_WATCHDOG`, `WM_NB_PONG`) and normal UI
+/// messages, waking only when a dispatch actually exceeds the hang threshold.
+static HANG_TIMER: AtomicIsize = AtomicIsize::new(0);
 static LAST_COMPLETED_START_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_COMPLETED_END_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_MSG: AtomicU32 = AtomicU32::new(0);
 static LAST_WPARAM: AtomicUsize = AtomicUsize::new(0);
 static MODAL_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+fn hang_arm_due_100ns() -> i64 {
+    -(hang_timer_arm_ms(&HangDetectorPolicy::default()) as i64 * 10_000)
+}
+
+fn arm_hang_timer_100ns(due_100ns: i64) {
+    let raw = HANG_TIMER.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    // SAFETY: `HANG_TIMER` holds a live waitable timer created in `HangWatchdog::start` on the UI
+    // thread and only cleared/closed in `HangWatchdog::drop` on this same UI thread. Negative
+    // `due_100ns` is a relative one-shot delay (`lPeriod = 0`, `fResume = false`).
+    let _ = unsafe { SetWaitableTimer(HANDLE(raw as *mut _), &due_100ns, 0, None, None, false) };
+}
+
+fn cancel_hang_timer() {
+    let raw = HANG_TIMER.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    // SAFETY: `HANG_TIMER` is live on the UI thread (see `arm_hang_timer_100ns`).
+    let _ = unsafe { CancelWaitableTimer(HANDLE(raw as *mut _)) };
+}
 
 /// Monotonic milliseconds excluding system sleep/hibernate (`QueryUnbiasedInterruptTime`).
 /// Always returns `>= 1` so `0` unambiguously means "idle".
@@ -484,20 +498,15 @@ fn unbiased_uptime_ms() -> u64 {
 
 /// Called by [`crate::window::run_message_loop`] immediately after `GetMessageW` returns a message.
 ///
-/// Costs two atomic stores and one atomic swap. Only the first message after the checker parked
-/// pays a mutex + condvar notify, to wake it (at most once per idle period).
+/// Arms the one-shot waitable timer for `threshold + margin` without waking the checker thread.
+/// Normal messages cancel the timer in [`note_message_leave`], so idle timers (`TIMER_WATCHDOG`,
+/// `WM_NB_PONG`) cause zero checker wake-ups.
 pub(crate) fn note_message_enter(msg: u32, wparam: usize) {
     LAST_MSG.store(msg, Ordering::Relaxed);
     LAST_WPARAM.store(wparam, Ordering::Relaxed);
-    ENTER_SEQ.fetch_add(1, Ordering::SeqCst);
     if MODAL_DEPTH.load(Ordering::Relaxed) == 0 {
         BUSY_SINCE_MS.store(unbiased_uptime_ms(), Ordering::SeqCst);
-        // SeqCst pairs with the checker's `CHECKER_PARKED.store(true)` + re-check: either it
-        // sees this message, or this swap sees it parked and wakes it.
-        if CHECKER_PARKED.swap(false, Ordering::SeqCst) {
-            checker_signal().wake = true;
-            CHECKER_CV.notify_one();
-        }
+        arm_hang_timer_100ns(hang_arm_due_100ns());
     }
 }
 
@@ -508,6 +517,14 @@ pub(crate) fn note_message_leave() {
         let end = unbiased_uptime_ms();
         LAST_COMPLETED_START_MS.store(start, Ordering::Relaxed);
         LAST_COMPLETED_END_MS.store(end, Ordering::Release);
+        if end.saturating_sub(start) > HANG_THRESHOLD_MS {
+            // Message exceeded the hang threshold (either completed between threshold and the
+            // timer margin, or just ended an open hang): wake the checker immediately so it
+            // records `HangEnded` with the exact duration.
+            arm_hang_timer_100ns(-1);
+        } else {
+            cancel_hang_timer();
+        }
     }
 }
 
@@ -519,6 +536,7 @@ impl ModalScope {
     pub(crate) fn enter() -> Self {
         MODAL_DEPTH.fetch_add(1, Ordering::AcqRel);
         BUSY_SINCE_MS.store(0, Ordering::Release);
+        cancel_hang_timer();
         Self
     }
 }
@@ -529,80 +547,106 @@ impl Drop for ModalScope {
     }
 }
 
-/// Background hang monitor for the tray UI thread (#49). One per process.
+/// Background hang monitor for the tray UI thread (#49). One per process, created and dropped on
+/// the UI thread.
 ///
-/// The checker thread never posts to or wakes the UI thread. It follows
-/// [`hang_check_wait`]: while a message is being processed it sleeps until that message would
-/// cross the 2 s threshold, while a hang is open it checks every second, and once the UI thread
-/// has been idle and quiet for a full check it parks with no timeout until the next message
-/// starts (no idle wake-ups). Gaps > 2 s while processing a message write
+/// The checker thread never posts to or wakes the UI thread. While idle it blocks on
+/// `[stop_event, hang_timer]` with an infinite timeout (`HangCheckWait::UntilActivity`). Because
+/// normal UI messages cancel `hang_timer` before it can fire, the checker has zero wake-ups while
+/// idle (even when `TIMER_WATCHDOG` runs every 5 s). Gaps > 2 s while processing a message write
 /// `hang-<UTC basic>.json` into `logs/reports/`.
 pub struct HangWatchdog {
     thread: Option<JoinHandle<()>>,
+    stop_event: isize,
+    hang_timer: isize,
 }
 
 impl HangWatchdog {
     pub fn start(reports_dir: PathBuf, process_name: &'static str) -> Self {
-        *checker_signal() = CheckerSignal::default();
+        // SAFETY: manual-reset stop event owned by `HangWatchdog`, closed in `Drop` after join.
+        let stop_event = match unsafe { CreateEventW(None, true, false, PCWSTR::null()) } {
+            Ok(h) => h,
+            Err(_) => return Self { thread: None, stop_event: 0, hang_timer: 0 },
+        };
+        // SAFETY: unnamed synchronization (auto-reset) waitable timer owned by `HangWatchdog`.
+        let hang_timer = match unsafe { CreateWaitableTimerW(None, false, PCWSTR::null()) } {
+            Ok(h) => h,
+            Err(_) => {
+                // SAFETY: closing the stop event we just created.
+                let _ = unsafe { CloseHandle(stop_event) };
+                return Self { thread: None, stop_event: 0, hang_timer: 0 };
+            }
+        };
+        let stop_raw = stop_event.0 as isize;
+        let timer_raw = hang_timer.0 as isize;
+        HANG_TIMER.store(timer_raw, Ordering::Release);
+        // If `start` runs inside a dispatched message (e.g. deferred startup), arm the timer for
+        // the active dispatch; `note_message_leave` cancels it as soon as the message returns.
+        if BUSY_SINCE_MS.load(Ordering::Acquire) != 0 {
+            arm_hang_timer_100ns(hang_arm_due_100ns());
+        }
         let thread = thread::Builder::new()
             .name("newborg-hang-watchdog".into())
-            .spawn(move || run_hang_watchdog_loop(reports_dir, process_name))
+            .spawn(move || run_hang_watchdog_loop(reports_dir, process_name, stop_raw, timer_raw))
             .ok();
-        Self { thread }
+        Self { thread, stop_event: stop_raw, hang_timer: timer_raw }
     }
 }
 
 impl Drop for HangWatchdog {
     fn drop(&mut self) {
-        checker_signal().stop = true;
-        CHECKER_CV.notify_all();
+        if self.stop_event != 0 {
+            // SAFETY: signaling the stop event wakes the checker thread promptly.
+            let _ = unsafe { SetEvent(HANDLE(self.stop_event as *mut _)) };
+        }
         if let Some(h) = self.thread.take() {
             let _ = h.join();
+        }
+        // The checker thread has exited and Drop runs on the UI thread, so no one uses the handles.
+        HANG_TIMER.store(0, Ordering::Release);
+        if self.hang_timer != 0 {
+            // SAFETY: closing our owned waitable timer handle after joining the checker thread.
+            let _ = unsafe { CloseHandle(HANDLE(self.hang_timer as *mut _)) };
+            self.hang_timer = 0;
+        }
+        if self.stop_event != 0 {
+            // SAFETY: closing our owned stop event handle after joining the checker thread.
+            let _ = unsafe { CloseHandle(HANDLE(self.stop_event as *mut _)) };
+            self.stop_event = 0;
         }
     }
 }
 
 /// Sleeps as scheduled. Returns false when the watchdog is stopping.
-fn checker_wait(wait: HangCheckWait, last_seq: u64) -> bool {
-    match wait {
-        HangCheckWait::After(secs) => {
-            let timeout = Duration::from_secs_f64(secs.clamp(0.0, 3_600.0));
-            let guard = checker_signal();
-            let (guard, _) = CHECKER_CV
-                .wait_timeout_while(guard, timeout, |s| !s.stop)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            !guard.stop
-        }
-        HangCheckWait::UntilActivity => {
-            CHECKER_PARKED.store(true, Ordering::SeqCst);
-            // A message that started before PARKED was visible did not wake us: look again.
-            if BUSY_SINCE_MS.load(Ordering::SeqCst) != 0 || ENTER_SEQ.load(Ordering::SeqCst) != last_seq {
-                CHECKER_PARKED.store(false, Ordering::SeqCst);
-                return !checker_signal().stop;
-            }
-            let guard = checker_signal();
-            let mut guard = CHECKER_CV
-                .wait_while(guard, |s| !s.wake && !s.stop)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.wake = false;
-            CHECKER_PARKED.store(false, Ordering::SeqCst);
-            !guard.stop
-        }
+fn checker_wait(wait: HangCheckWait, stop_event: HANDLE, hang_timer: HANDLE) -> bool {
+    let handles = [stop_event, hang_timer];
+    let timeout_ms = match wait {
+        HangCheckWait::After(secs) => (secs.clamp(0.0, 3_600.0) * 1_000.0).ceil() as u32,
+        HangCheckWait::UntilActivity => INFINITE,
+    };
+    // SAFETY: both handles remain open until `HangWatchdog::drop` joins this thread.
+    let r = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) };
+    if r == WAIT_OBJECT_0 || r == WAIT_FAILED {
+        return false;
     }
+    r == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) || r == WAIT_TIMEOUT
 }
 
-fn run_hang_watchdog_loop(reports_dir: PathBuf, process_name: &'static str) {
+fn run_hang_watchdog_loop(
+    reports_dir: PathBuf,
+    process_name: &'static str,
+    stop_raw: isize,
+    timer_raw: isize,
+) {
     let mut policy = HangDetectorPolicy::default();
     let writer = ReportWriter::new(reports_dir);
     // SAFETY: GetCurrentProcessId has no preconditions.
     let pid = unsafe { GetCurrentProcessId() };
-    let mut last_seq = 0u64;
+    let stop_event = HANDLE(stop_raw as *mut _);
+    let hang_timer = HANDLE(timer_raw as *mut _);
 
-    loop {
-        let seq = ENTER_SEQ.load(Ordering::SeqCst);
-        let activity = seq != last_seq;
-        last_seq = seq;
-
+    let mut wait = HangCheckWait::UntilActivity;
+    while checker_wait(wait, stop_event, hang_timer) {
         let busy_ms = BUSY_SINCE_MS.load(Ordering::SeqCst);
         let busy_since = (busy_ms != 0).then(|| busy_ms as f64 / 1_000.0);
         let end_ms = LAST_COMPLETED_END_MS.load(Ordering::Acquire);
@@ -612,7 +656,7 @@ fn run_hang_watchdog_loop(reports_dir: PathBuf, process_name: &'static str) {
         let now_secs = unbiased_uptime_ms() as f64 / 1_000.0;
 
         let actions = policy.evaluate(busy_since, last_completed, now_secs);
-        let wait = hang_check_wait(&policy, busy_since, activity, now_secs);
+        wait = hang_check_wait(&policy, busy_since, now_secs);
         let last_msg = LAST_MSG.load(Ordering::Relaxed);
         let last_wparam = LAST_WPARAM.load(Ordering::Relaxed);
 
@@ -643,9 +687,6 @@ fn run_hang_watchdog_loop(reports_dir: PathBuf, process_name: &'static str) {
                 timer_id,
                 ts,
             );
-        }
-        if !checker_wait(wait, last_seq) {
-            break;
         }
     }
 }

@@ -358,6 +358,9 @@ impl AppState {
     /// (whose Reload may still be queued behind this command) are never overwritten with this
     /// process's older copy. The in-memory settings only take the new tab.
     pub fn remember_flyout_tab(&mut self, tab: FlyoutTab) {
+        if self.settings.value.flyout_tab == tab {
+            return;
+        }
         self.settings.value.flyout_tab = tab;
         if !self.settings.persist {
             return;
@@ -366,6 +369,9 @@ impl AppState {
         let mut on_disk = Persisted::load(store, AppSettings::default);
         if let Some(e) = on_disk.load_error() {
             log::warn!("flyout tab not saved: settings.json could not be read ({e})");
+            return;
+        }
+        if on_disk.value.flyout_tab == tab {
             return;
         }
         if let Err(e) = on_disk.update(|s| s.flyout_tab = tab) {

@@ -39,6 +39,7 @@ const CMD_LL_INSTALL: u32 = WM_APP + 0x100;
 const CMD_LL_UNINSTALL: u32 = WM_APP + 0x101;
 const CMD_PING: u32 = WM_APP + 0x102;
 const CMD_REHOOK: u32 = WM_APP + 0x103;
+const CMD_FG_INSTALL: u32 = WM_APP + 0x104;
 
 /// Where callbacks post to (the app's controller window).
 static TARGET: AtomicIsize = AtomicIsize::new(0);
@@ -195,14 +196,26 @@ pub struct InputThread {
 }
 
 impl InputThread {
-    /// Starts the thread and installs the WinEvent hook. Events are posted to `target`.
+    /// Starts the thread and installs both WinEvent hooks (move/size + foreground). Events are
+    /// posted to `target`.
     pub fn spawn(target: Hwnd) -> Result<InputThread, String> {
+        Self::spawn_with_foreground(target, true)
+    }
+
+    /// Starts the thread with only the move/size WinEvent hook; call
+    /// [`Self::enable_foreground_tracking`] once the tray icon is up to defer the second
+    /// `SetWinEventHook` off the startup path.
+    pub fn spawn_without_foreground(target: Hwnd) -> Result<InputThread, String> {
+        Self::spawn_with_foreground(target, false)
+    }
+
+    fn spawn_with_foreground(target: Hwnd, install_foreground: bool) -> Result<InputThread, String> {
         TARGET.store(target.0, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel::<Result<u32, String>>();
         let join = std::thread::Builder::new()
             .name("newborg-input".into())
             .spawn(move || {
-                let _ = std::panic::catch_unwind(move || thread_main(tx));
+                let _ = std::panic::catch_unwind(move || thread_main(tx, install_foreground));
             })
             .map_err(|e| e.to_string())?;
         match rx.recv_timeout(Duration::from_secs(3)) {
@@ -237,6 +250,11 @@ impl InputThread {
     /// Re-registers the WinEvent hook (resume, unlock, display change).
     pub fn rehook(&self) -> bool {
         self.command(CMD_REHOOK, 0)
+    }
+
+    /// Installs the `EVENT_SYSTEM_FOREGROUND` WinEvent hook if it was deferred at startup.
+    pub fn enable_foreground_tracking(&self) -> bool {
+        self.command(CMD_FG_INSTALL, 0)
     }
 
     /// Asks the thread to exit; waits briefly, then detaches (never blocks the UI for long).
@@ -385,7 +403,7 @@ struct Hooks {
 
 /// Input thread body. Hooks live in [`Hooks`], so a failed `CMD_REHOOK` (which used to unhook
 /// the old move/size hook a second time on exit) can no longer release a handle twice.
-fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
+fn thread_main(tx: mpsc::Sender<Result<u32, String>>, install_foreground: bool) {
     let mut msg = MSG::default();
     // Force creation of this thread's message queue before reporting the id.
     // SAFETY: valid out-pointer; PM_NOREMOVE leaves the queue untouched.
@@ -396,7 +414,8 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
         let _ = tx.send(Err("SetWinEventHook failed".into()));
         return;
     };
-    let mut hooks = Hooks { mouse_ll: None, foreground: install_fg_event(), move_size: Some(move_size) };
+    let foreground = if install_foreground { install_fg_event() } else { None };
+    let mut hooks = Hooks { mouse_ll: None, foreground, move_size: Some(move_size) };
     // SAFETY: no preconditions.
     if tx.send(Ok(unsafe { GetCurrentThreadId() })).is_err() {
         // `spawn` gave up waiting (start took > 3 s) and nobody knows this thread's id, so it
@@ -441,6 +460,12 @@ fn thread_main(tx: mpsc::Sender<Result<u32, String>>) {
                         hooks.mouse_ll = None;
                         hooks.mouse_ll = MouseHook::install();
                         post_target(WM_NB_LL_STATUS, usize::from(hooks.mouse_ll.is_some()), 0);
+                    }
+                    continue;
+                }
+                CMD_FG_INSTALL => {
+                    if hooks.foreground.is_none() {
+                        hooks.foreground = install_fg_event();
                     }
                     continue;
                 }

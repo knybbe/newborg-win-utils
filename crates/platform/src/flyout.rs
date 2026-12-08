@@ -245,7 +245,13 @@ pub fn configure_flyout_window(hwnd: Hwnd, rect: PixelRect) -> bool {
         unsafe { SetWindowSubclass(raw, Some(flyout_subclass_proc), FLYOUT_SUBCLASS_ID, 0) }.as_bool();
 
     // Thread-local WH_GETMESSAGE hook captures Escape even when focus is inside a XAML Island child HWND.
+    // Always clear any prior hook; if the subclass failed to install, WM_NCDESTROY would never run
+    // to unhook it, so bail out without installing a new hook.
     unhook_escape();
+    if !sub_ok {
+        FLYOUT_HWND.store(0, Ordering::Release);
+        return false;
+    }
     let hook =
         // SAFETY: thread-local hook on GetCurrentThreadId() requires no DLL and only sees our own thread.
         unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(flyout_getmsg_proc), None, GetCurrentThreadId()) };
@@ -254,5 +260,5 @@ pub fn configure_flyout_window(hwnd: Hwnd, rect: PixelRect) -> bool {
     }
 
     ARMED.store(true, Ordering::Release);
-    sub_ok
+    true
 }

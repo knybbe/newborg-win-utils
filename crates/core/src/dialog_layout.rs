@@ -33,6 +33,8 @@ pub const BUTTON_TEXT_PAD_DIP: i32 = 24;
 /// Vertical padding added to the font line height for buttons and edit boxes.
 pub const BUTTON_VPAD_DIP: i32 = 12;
 pub const EDIT_VPAD_DIP: i32 = 10;
+/// Horizontal text padding inside edit boxes (each side, DIP).
+pub const EDIT_HPAD_DIP: i32 = 4;
 
 /// Scales `dip` to physical pixels at `dpi` (MulDiv rounding: half away from zero).
 pub fn scale(dip: i32, dpi: u32) -> i32 {
@@ -176,6 +178,32 @@ pub fn center_in(work: PixelRect, width: i32, height: i32) -> PixelRect {
     let x = work.x + ((work.width - width) / 2).max(0);
     let y = work.y + ((work.height - height) / 2).max(0);
     PixelRect::new(x, y, width, height)
+}
+
+/// Control id that should receive initial keyboard focus when a dialog opens: the first edit box
+/// for forms with fields (Custom size, Zone rect), else the default push button (Keep Arrangement,
+/// Keep Editing), else the first button.
+pub fn initial_focus_control(spec: &FormSpec, default_button: Option<usize>) -> Option<usize> {
+    if let Some(&(_, edit_id)) = spec.fields.first() {
+        return Some(edit_id);
+    }
+    if let Some(id) = default_button {
+        if spec.buttons.contains(&id) {
+            return Some(id);
+        }
+    }
+    spec.buttons.first().copied()
+}
+
+/// Formatting rectangle (`EM_SETRECT`) that vertically centres a `line_height`-pixel line inside
+/// an edit control's `client_width × client_height` client area, with `h_pad` horizontal padding
+/// on each side.
+pub fn edit_text_rect(client_width: i32, client_height: i32, line_height: i32, h_pad: i32) -> PixelRect {
+    let cw = client_width.max(1);
+    let ch = client_height.max(1);
+    let pad = h_pad.max(0).min(cw / 4);
+    let top = ((ch - line_height.max(1)) / 2).max(0);
+    PixelRect::new(pad, top, (cw - 2 * pad).max(1), (ch - top).max(1))
 }
 
 /// Dialogs that `newborg-win-utils.exe --show-dialog <kind>` opens standalone (dev only).
@@ -427,6 +455,33 @@ mod tests {
         let err = parse_show_dialog_arg(&a(&["--show-dialog"])).unwrap().unwrap_err();
         assert!(err.contains("keep|custom|discard|zonerect"), "{err}");
         assert!(parse_show_dialog_arg(&a(&["--show-dialog", "nope"])).unwrap().is_err());
+    }
+
+    #[test]
+    fn initial_focus_and_centered_edit_rect() {
+        // Button-only dialog (Keep/Go Back, Discard): default button gets focus.
+        assert_eq!(initial_focus_control(&keep_spec(), Some(1)), Some(1));
+        // Unknown default falls back to the first button.
+        assert_eq!(initial_focus_control(&keep_spec(), Some(99)), Some(2));
+        // Form with fields (Custom size, Zone rect): first edit box gets focus over default button.
+        assert_eq!(initial_focus_control(&fields_spec(), Some(1)), Some(300));
+        let empty = FormSpec {
+            min_content_width_dip: 100,
+            message: None,
+            fields: vec![],
+            status: None,
+            buttons: vec![],
+            align: ButtonAlign::Right,
+        };
+        assert_eq!(initial_focus_control(&empty, None), None);
+
+        // 100 % DPI: 21 px client height, 15 px font -> top = 3 px (3 px top, 3 px bottom).
+        assert_eq!(edit_text_rect(120, 21, 15, 4), PixelRect::new(4, 3, 112, 18));
+        // 200 % DPI: 46 px client height, 30 px font -> top = 8 px (8 px top, 8 px bottom).
+        assert_eq!(edit_text_rect(240, 46, 30, 8), PixelRect::new(8, 8, 224, 38));
+        // Font taller than client area never produces negative offsets or zero sizes.
+        assert_eq!(edit_text_rect(10, 12, 20, 4), PixelRect::new(2, 0, 6, 12));
+        assert_eq!(edit_text_rect(0, 0, 0, -5), PixelRect::new(0, 0, 1, 1));
     }
 
     #[test]

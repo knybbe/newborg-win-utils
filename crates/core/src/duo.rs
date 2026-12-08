@@ -705,6 +705,11 @@ impl AutoRestoreGuard {
         auto_restore_enabled: bool,
         busy: bool,
     ) -> AutoRestoreDecision {
+        // Never mutate `last_combination` or clear an active episode while a confirmation dialog
+        // is open; once the dialog finishes, its own result/revert will update the guard.
+        if busy {
+            return AutoRestoreDecision::DisabledOrBusy;
+        }
         if now_ms < self.self_change_until_ms {
             if let Some(e) = self.episode.as_mut() {
                 e.note_produced(combo.clone());
@@ -726,7 +731,7 @@ impl AutoRestoreGuard {
         }
         // A genuinely different set of screens: forget the previous episode.
         self.episode = None;
-        if !auto_restore_enabled || busy {
+        if !auto_restore_enabled {
             return AutoRestoreDecision::DisabledOrBusy;
         }
         self.episode = Some(SelfChangeEpisode::new(combo.clone(), true));
@@ -1136,6 +1141,26 @@ mod tests {
             g.note_self_result(i, CombinationKey(format!("c{i}")));
         }
         assert_eq!(g.episode.as_ref().unwrap().produced.len(), MAX_SELF_PRODUCED);
+    }
+
+    #[test]
+    fn auto_restore_guard_preserves_episode_while_busy() {
+        let single = CombinationKey("builtin".into());
+        let duo = CombinationKey("builtin+L+U".into());
+        let upper_only = CombinationKey("builtin+U".into());
+        let other = CombinationKey("builtin+X".into());
+
+        // Busy (Keep/Go Back dialog open): a settle with a different combo must not clear the
+        // episode or clobber `last_combination`.
+        let mut g = AutoRestoreGuard::new(Some(single));
+        assert_eq!(g.on_settled(1_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo.clone()));
+        g.begin_self_change(1_100, &duo);
+        g.note_self_result(1_200, upper_only.clone());
+        assert_eq!(g.on_settled(9_000, other, true, true), AutoRestoreDecision::DisabledOrBusy);
+        // Episode and last_combination survived the busy settle: `upper_only` is still unchanged
+        // and returning to `duo` still reports AlreadyAppliedForCombo instead of re-evaluating.
+        assert_eq!(g.on_settled(10_000, upper_only, true, false), AutoRestoreDecision::Unchanged);
+        assert_eq!(g.on_settled(11_000, duo, true, false), AutoRestoreDecision::AlreadyAppliedForCombo);
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub const MAX_REDIRECTS: usize = 3;
 pub const MAX_FEED_BYTES: usize = 256 * 1024;
 /// Release notes are shown with at most this many lines (Mac `.lineLimit(4)`).
 pub const NOTES_MAX_LINES: usize = 4;
+/// Total character cap for [`UpdateManifest::notes_preview`] so one giant line cannot flood the UI.
+pub const NOTES_MAX_CHARS: usize = 400;
 
 pub const MSG_NOT_PUBLISHED: &str =
     "No public release is published yet — check Newborg Labs for the latest builds.";
@@ -213,10 +215,14 @@ pub enum ManifestInvalid {
     Checksum,
 }
 
-/// True for `https://<host>[:port][/path…]` with a plausible host and no whitespace.
+/// True for `https://<host>[:port][/path…]` with a plausible host and no whitespace, control
+/// characters, or shell/URI-breaking characters (`"`, `'`, `<`, `>`, `\`, `` ` ``).
 pub fn is_https_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else { return false };
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '<' | '>' | '\\' | '`'))
+    {
         return false;
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -310,15 +316,23 @@ impl UpdateManifest {
         Ok(())
     }
 
-    /// The release notes cut to [`NOTES_MAX_LINES`] lines ("…" when shortened).
+    /// The release notes cut to [`NOTES_MAX_LINES`] lines and [`NOTES_MAX_CHARS`] characters
+    /// ("…" appended when shortened, included within the character cap).
     pub fn notes_preview(&self) -> String {
         let lines: Vec<&str> = self.release_notes.trim().lines().collect();
-        if lines.len() <= NOTES_MAX_LINES {
-            return lines.join("\n");
+        let line_cut = lines.len() > NOTES_MAX_LINES;
+        let joined = if line_cut { lines[..NOTES_MAX_LINES].join("\n") } else { lines.join("\n") };
+        let char_count = joined.chars().count();
+        let char_cut = char_count > NOTES_MAX_CHARS || (line_cut && char_count >= NOTES_MAX_CHARS);
+        let mut out = if char_cut {
+            joined.chars().take(NOTES_MAX_CHARS.saturating_sub(1)).collect::<String>().trim_end().to_string()
+        } else {
+            joined
+        };
+        if line_cut || char_cut {
+            out.push('…');
         }
-        let mut s = lines[..NOTES_MAX_LINES].join("\n");
-        s.push('…');
-        s
+        out
     }
 }
 
@@ -628,6 +642,20 @@ mod tests {
         );
         assert_eq!(https_parts("http://example.com/"), None);
         assert_eq!(https_parts("https://example.com:99999/"), None);
+        // Reject spaces, quotes, angle brackets, backslashes, backticks and control characters.
+        for bad in [
+            "https://knybbe.github.io/a b",
+            "https://knybbe.github.io/\"a\"",
+            "https://knybbe.github.io/'a'",
+            "https://knybbe.github.io/<tag>",
+            "https://knybbe.github.io/a>b",
+            r"https://knybbe.github.io/\evil",
+            "https://knybbe.github.io/`cmd`",
+            "https://knybbe.github.io/a\nb",
+        ] {
+            assert!(!is_https_url(bad), "should reject {bad:?}");
+            assert!(!is_allowed_update_url(bad), "should reject {bad:?}");
+        }
     }
 
     #[test]
@@ -642,5 +670,17 @@ mod tests {
         assert_eq!(m.notes_preview(), "a\nb\nc\nd…");
         m.release_notes = " one line \n".into();
         assert_eq!(m.notes_preview(), "one line");
+        // Single huge line is capped to NOTES_MAX_CHARS (including the trailing ellipsis).
+        m.release_notes = "x".repeat(NOTES_MAX_CHARS);
+        assert_eq!(m.notes_preview(), "x".repeat(NOTES_MAX_CHARS));
+        m.release_notes = "ö".repeat(NOTES_MAX_CHARS + 200);
+        let preview = m.notes_preview();
+        assert!(preview.ends_with('…'));
+        assert_eq!(preview.chars().count(), NOTES_MAX_CHARS);
+        // 5 lines whose first 4 lines already fill NOTES_MAX_CHARS stay within the cap.
+        m.release_notes = format!("{}\nextra", "a".repeat(NOTES_MAX_CHARS));
+        let preview = m.notes_preview();
+        assert!(preview.ends_with('…'));
+        assert_eq!(preview.chars().count(), NOTES_MAX_CHARS);
     }
 }

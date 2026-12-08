@@ -78,6 +78,10 @@ fn build_tray_icon(system_light: bool, accent: Color) -> Option<HiconGuard> {
 /// current one is not replaced again, so a hang costs at most one extra thread instead of one
 /// leaked thread per recovery attempt.
 pub fn spawn_input_thread(st: &mut AppState) -> bool {
+    spawn_input_thread_inner(st, true)
+}
+
+fn spawn_input_thread_inner(st: &mut AppState, install_foreground: bool) -> bool {
     if st.retired_input_thread.as_mut().is_some_and(|r| r.try_reap()) {
         st.retired_input_thread = None;
     }
@@ -95,7 +99,12 @@ pub fn spawn_input_thread(st: &mut AppState) -> bool {
             log::warn!("input thread (tid {}) did not exit; parked until it does", r.thread_id());
         }
     }
-    match InputThread::spawn(st.controller) {
+    let spawned = if install_foreground {
+        InputThread::spawn(st.controller)
+    } else {
+        InputThread::spawn_without_foreground(st.controller)
+    };
+    match spawned {
         Ok(it) => {
             st.input_thread = Some(it);
             log::info!("input thread started");
@@ -566,6 +575,9 @@ struct ControllerHandler {
     restoring_tray: Cell<bool>,
     /// `AppState::finish_deferred_startup` has not run yet.
     startup_pending: Cell<bool>,
+    /// Background hang watchdog started inside `WM_NB_DEFERRED` (kept alive by `run_tray_app`
+    /// until after `run_message_loop` exits).
+    hang_watchdog: Rc<RefCell<Option<HangWatchdog>>>,
 }
 
 impl ControllerHandler {
@@ -601,7 +613,17 @@ impl ControllerHandler {
 
     fn finish_startup(&self) {
         if self.startup_pending.replace(false) {
-            self.app.borrow_mut().finish_deferred_startup();
+            {
+                let mut st = self.app.borrow_mut();
+                st.finish_deferred_startup();
+                if let Some(it) = st.input_thread.as_ref() {
+                    let _ = it.enable_foreground_tracking();
+                }
+            }
+            let mut wd = self.hang_watchdog.borrow_mut();
+            if wd.is_none() {
+                *wd = Some(HangWatchdog::start(paths::reports_dir(), "newborg-win-utils"));
+            }
         }
     }
 
@@ -893,6 +915,7 @@ impl WindowHandler for ControllerHandler {
 /// input thread, and watchdog timer, then runs the main Win32 message loop.
 pub fn run_tray_app() -> i32 {
     let app = Rc::new(RefCell::new(AppState::load(true)));
+    let hang_watchdog: Rc<RefCell<Option<HangWatchdog>>> = Rc::new(RefCell::new(None));
     let taskbar_created = taskbar_created_message();
 
     let ctrl_spec =
@@ -906,6 +929,7 @@ pub fn run_tray_app() -> i32 {
             pending_taskbar_created: Cell::new(false),
             restoring_tray: Cell::new(false),
             startup_pending: Cell::new(true),
+            hang_watchdog: Rc::clone(&hang_watchdog),
         }),
     ) {
         Ok(h) => h,
@@ -945,18 +969,18 @@ pub fn run_tray_app() -> i32 {
             }
         }
         // Everything not needed for the icon (display baseline, foreground target,
-        // hotkeys-status.json) runs from this message once the loop starts.
+        // hotkeys-status.json, foreground WinEvent hook, HangWatchdog) runs from this message once
+        // the loop starts.
         post(ctrl_hwnd, WM_NB_DEFERRED, DEFERRED_STARTUP, 0);
 
         st.hotkeys = Some(HotkeySet::new(ctrl_hwnd));
         st.register_hotkeys();
 
-        spawn_input_thread(&mut st);
+        spawn_input_thread_inner(&mut st, false);
         set_timer(ctrl_hwnd, TIMER_WATCHDOG, 5_000);
         set_timer(ctrl_hwnd, TIMER_WER_HARVEST, WER_HARVEST_DELAY_MS);
     }
 
-    let _hang_watchdog = HangWatchdog::start(paths::reports_dir(), "newborg-win-utils");
     log::info!("Newborg Win Utils v{} ready", newborg_core::VERSION);
     let code = newborg_platform::window::run_message_loop();
     // WM_QUIT can also arrive without WM_DESTROY of the controller (e.g. re-posted by a modal
@@ -965,5 +989,6 @@ pub fn run_tray_app() -> i32 {
         st.tray = None;
     }
     destroy(ctrl_hwnd);
+    drop(hang_watchdog.borrow_mut().take());
     code
 }

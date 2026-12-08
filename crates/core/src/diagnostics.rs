@@ -237,6 +237,112 @@ pub fn redact_user_paths(s: &str) -> String {
     out
 }
 
+fn match_segment_ci(s: &str, seg: &str) -> Option<usize> {
+    let mut si = s.char_indices();
+    for nc in seg.chars() {
+        let (_, sc) = si.next()?;
+        if !sc.to_lowercase().eq(nc.to_lowercase()) {
+            return None;
+        }
+    }
+    Some(si.next().map_or(s.len(), |(idx, _)| idx))
+}
+
+fn redact_profile_prefix(s: &str, profile: &str) -> String {
+    let trimmed = profile.trim().trim_end_matches(['\\', '/']);
+    let leading_sep = trimmed.starts_with(['\\', '/']);
+    let segments: Vec<&str> = trimmed.split(['\\', '/']).filter(|seg| !seg.is_empty()).collect();
+    if segments.len() < 2 || segments.last() == Some(&REDACTED_USER) {
+        return s.to_string();
+    }
+    let is_boundary_after = |rest: &str| match rest.chars().next() {
+        None => true,
+        Some(c) => {
+            c == '\\'
+                || c == '/'
+                || c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '"' | '\'' | '<' | '>' | '|' | ':' | '*' | '?' | '`' | ';' | ',' | ')' | ']' | '}'
+                )
+        }
+    };
+
+    let mut out = String::with_capacity(s.len());
+    let mut copied = 0usize;
+    let mut i = 0usize;
+    while i < s.len() {
+        let ch = match s[i..].chars().next() {
+            Some(c) => c,
+            None => break,
+        };
+        let prev_is_alnum = s[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+        let mut matched = None;
+        if leading_sep || !prev_is_alnum {
+            let mut pos = i;
+            let mut ok = true;
+            if leading_sep {
+                let start = pos;
+                while s.as_bytes().get(pos).is_some_and(|&b| b == b'\\' || b == b'/') {
+                    pos += 1;
+                }
+                if pos == start {
+                    ok = false;
+                }
+            }
+            let mut leaf_start = pos;
+            if ok {
+                for (k, seg) in segments.iter().enumerate() {
+                    if k > 0 {
+                        let sep_start = pos;
+                        while s.as_bytes().get(pos).is_some_and(|&b| b == b'\\' || b == b'/') {
+                            pos += 1;
+                        }
+                        if pos == sep_start {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if k + 1 == segments.len() {
+                        leaf_start = pos;
+                    }
+                    match match_segment_ci(&s[pos..], seg) {
+                        Some(adv) => pos += adv,
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if ok && is_boundary_after(&s[pos..]) {
+                matched = Some((leaf_start, pos));
+            }
+        }
+        if let Some((leaf_start, end)) = matched {
+            out.push_str(&s[copied..leaf_start]);
+            out.push_str(REDACTED_USER);
+            copied = end;
+            i = end;
+        } else {
+            i += ch.len_utf8();
+        }
+    }
+    out.push_str(&s[copied..]);
+    out
+}
+
+/// Redacts both any explicit `USERPROFILE`-style path (including custom profile locations outside
+/// `\Users\`, e.g. `D:\Profiles\<name>` or `C:\Documents and Settings\<name>`) and any generic
+/// `\Users\<name>` path.
+pub fn redact_user_paths_with_profile(s: &str, user_profile: Option<&str>) -> String {
+    match user_profile {
+        Some(p) if !p.trim().is_empty() => redact_user_paths(&redact_profile_prefix(s, p)),
+        _ => redact_user_paths(s),
+    }
+}
+
 /// JSON diagnostic report writer with atomic write and automatic rotation (30 files / 5 MB).
 #[derive(Clone, Debug)]
 pub struct ReportWriter {
@@ -527,29 +633,29 @@ pub enum HangCheckWait {
     UntilActivity,
 }
 
-/// Check interval while a hang is open or the UI thread was recently active (Mac: 1 s).
+/// Default hang threshold in milliseconds (mirrors `HangDetectorPolicy::default()` = 2.0 s).
+pub const HANG_THRESHOLD_MS: u64 = 2_000;
+/// Check interval while a hang is open (Mac: 1 s).
 pub const HANG_CHECK_INTERVAL_SECS: f64 = 1.0;
 /// Margin past the threshold, so the check after the wait sees `now - busy > threshold`.
 pub const HANG_CHECK_MARGIN_SECS: f64 = 0.05;
 /// Shortest wait, so a clock quirk can never make the checker spin.
 pub const HANG_CHECK_MIN_WAIT_SECS: f64 = 0.01;
 
+/// Delay (ms) before the kernel waitable timer wakes the checker thread when a UI message starts.
+pub fn hang_timer_arm_ms(policy: &HangDetectorPolicy) -> u64 {
+    ((policy.threshold_secs + HANG_CHECK_MARGIN_SECS) * 1_000.0).ceil().max(1.0) as u64
+}
+
 /// When the hang checker must look again, after `policy.evaluate(busy_since, …, now_secs)`.
 ///
 /// - A hang is open: every [`HANG_CHECK_INTERVAL_SECS`], to see it end.
 /// - The UI thread is busy: exactly when that message would cross the threshold.
-/// - Idle, but a message started since the previous check (`activity_since_last_check`): one
-///   more interval, so a burst of messages costs ~1 wake-up per second instead of one per
-///   message.
-/// - Idle and quiet: [`HangCheckWait::UntilActivity`]: no wake-ups at all until the next
-///   message. Idle, a hang cannot start without a message starting first, and the start of
-///   that message wakes the checker, so nothing is missed.
-pub fn hang_check_wait(
-    policy: &HangDetectorPolicy,
-    busy_since: Option<f64>,
-    activity_since_last_check: bool,
-    now_secs: f64,
-) -> HangCheckWait {
+/// - Idle (`busy_since` is `None` and no hang is open): [`HangCheckWait::UntilActivity`]: park
+///   with no timeout so the checker thread never wakes while the UI thread is idle (the UI
+///   thread's one-shot waitable timer only fires if a message actually stays busy past the
+///   threshold).
+pub fn hang_check_wait(policy: &HangDetectorPolicy, busy_since: Option<f64>, now_secs: f64) -> HangCheckWait {
     if policy.is_hang_open() {
         return HangCheckWait::After(HANG_CHECK_INTERVAL_SECS);
     }
@@ -558,9 +664,6 @@ pub fn hang_check_wait(
         let until_threshold = b + longest - now_secs;
         let wait = if until_threshold.is_finite() { until_threshold } else { HANG_CHECK_INTERVAL_SECS };
         return HangCheckWait::After(wait.clamp(HANG_CHECK_MIN_WAIT_SECS, longest));
-    }
-    if activity_since_last_check {
-        return HangCheckWait::After(HANG_CHECK_INTERVAL_SECS);
     }
     HangCheckWait::UntilActivity
 }
@@ -1275,21 +1378,43 @@ mod tests {
     }
 
     /// Runs the hang checker (policy + [`hang_check_wait`]) against a scripted UI thread whose
-    /// messages are `busy` intervals, the way `run_hang_watchdog_loop` does: parked until a
-    /// message starts, otherwise sleeping the scheduled time. Returns `(time, action)` pairs and
-    /// the number of checker wake-ups.
+    /// messages are `busy` intervals, modelling the waitable-timer wakeup in
+    /// `newborg-platform::diagnostics`:
+    /// - A message shorter than or equal to `threshold_secs` cancels its timer on leave and never
+    ///   wakes the checker.
+    /// - A message lasting past `threshold_secs + HANG_CHECK_MARGIN_SECS` wakes the checker at
+    ///   `start + threshold_secs + HANG_CHECK_MARGIN_SECS`, and wakes it again on completion (`end`)
+    ///   so `HangEnded` is recorded right away.
+    /// - A message lasting between `threshold_secs` and `threshold_secs + HANG_CHECK_MARGIN_SECS`
+    ///   triggers an immediate wakeup on completion (`end`).
     fn simulate_checker(busy: &[(f64, f64)], until: f64) -> (Vec<(f64, HangAction)>, usize) {
         let mut policy = HangDetectorPolicy::new(2.0, 60.0);
+        let arm_delay = policy.threshold_secs + HANG_CHECK_MARGIN_SECS;
+        // Compute all kernel-timer fire times emitted by the scripted UI messages.
+        let mut timer_fires = Vec::new();
+        for &(s, e) in busy {
+            if e - s > policy.threshold_secs {
+                if e >= s + arm_delay {
+                    timer_fires.push(s + arm_delay);
+                }
+                timer_fires.push(e);
+            }
+        }
+        timer_fires.sort_by(|a, b| a.total_cmp(b));
+
         let mut actions = Vec::new();
         let mut wakes = 0;
         let mut prev = 0.0;
         let mut wait = HangCheckWait::UntilActivity;
         loop {
+            let next_timer = timer_fires.iter().copied().find(|&t| t > prev);
             let now = match wait {
-                HangCheckWait::After(d) => prev + d,
-                // The UI thread's note_message_enter wakes a parked checker.
-                HangCheckWait::UntilActivity => match busy.iter().find(|(s, _)| *s > prev) {
-                    Some((s, _)) => *s,
+                HangCheckWait::After(d) => match next_timer {
+                    Some(t) if t < prev + d => t,
+                    _ => prev + d,
+                },
+                HangCheckWait::UntilActivity => match next_timer {
+                    Some(t) => t,
                     None => break,
                 },
             };
@@ -1300,11 +1425,10 @@ mod tests {
             let busy_since = busy.iter().find(|(s, e)| *s <= now && now < *e).map(|(s, _)| *s);
             let last_completed =
                 busy.iter().rev().find(|(_, e)| *e <= now).map(|(s, e)| BusyInterval::new(*s, *e));
-            let activity = busy.iter().any(|(s, _)| *s > prev && *s <= now);
             for a in policy.evaluate(busy_since, last_completed, now) {
                 actions.push((now, a));
             }
-            wait = hang_check_wait(&policy, busy_since, activity, now);
+            wait = hang_check_wait(&policy, busy_since, now);
             prev = now;
         }
         (actions, wakes)
@@ -1312,8 +1436,17 @@ mod tests {
 
     #[test]
     fn hang_checker_parks_when_idle_and_still_reports_simulated_hang() {
-        // Idle for an hour: never wakes (the old loop woke 3 600 times).
+        // Completely idle for an hour: 0 wake-ups.
         assert_eq!(simulate_checker(&[], 3_600.0), (vec![], 0));
+
+        // 90 s idle with TIMER_WATCHDOG + WM_NB_PONG every 5 s (each ~1 ms): 0 wake-ups.
+        let mut idle_ticks = Vec::new();
+        for i in 1..=18 {
+            let t = f64::from(i) * 5.0;
+            idle_ticks.push((t, t + 0.001)); // WM_TIMER (TIMER_WATCHDOG)
+            idle_ticks.push((t + 0.002, t + 0.003)); // WM_NB_PONG
+        }
+        assert_eq!(simulate_checker(&idle_ticks, 90.0), (vec![], 0));
 
         // --simulate-hang 3: the IPC drain message blocks the UI thread from 10 s to 13 s.
         let (actions, wakes) = simulate_checker(&[(10.0, 13.0)], 3_600.0);
@@ -1323,22 +1456,26 @@ mod tests {
         assert!(matches!(started, HangAction::HangStarted { duration_secs, sample: true }
             if duration_secs > 2.0 && duration_secs < 2.1));
         let (t_end, ended) = actions[1];
-        assert!(t_end > 13.0 && t_end <= 14.05 + 1e-9);
+        assert!((t_end - 13.0).abs() < 1e-9, "ended reported right on leave: {t_end}");
         assert_eq!(ended, HangAction::HangEnded { duration_secs: 3.0 });
-        // Wake at the message, at the threshold, once to see the end; then parked again.
-        assert_eq!(wakes, 3);
+        // Wakes once at threshold (HangStarted) and once on leave (HangEnded), then parks.
+        assert_eq!(wakes, 2);
 
-        // A burst of 100 short messages (1 ms every 20 ms): about one wake-up per second, no
-        // hang, parked afterwards.
+        // A hang just over threshold (2.02 s, shorter than the 2.05 s timer) is still reported.
+        let (actions, wakes) = simulate_checker(&[(10.0, 12.02)], 3_600.0);
+        assert_eq!(wakes, 1);
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(actions[0].1, HangAction::HangEnded { duration_secs }
+            if (duration_secs - 2.02).abs() < 1e-9));
+
+        // A burst of 100 short messages (1 ms every 20 ms): 0 wake-ups, no hang.
         let burst: Vec<(f64, f64)> =
             (0..100).map(|i| (100.0 + f64::from(i) * 0.02, 100.001 + f64::from(i) * 0.02)).collect();
-        let (actions, wakes) = simulate_checker(&burst, 3_600.0);
-        assert!(actions.is_empty(), "{actions:?}");
-        assert!(wakes <= 4, "{wakes} wake-ups for a 2 s burst");
+        assert_eq!(simulate_checker(&burst, 3_600.0), (vec![], 0));
 
-        // A hang that starts while the checker is already awake (not parked) is still caught,
-        // as is a second one later on.
-        let (actions, _) = simulate_checker(&[(0.0, 0.001), (0.5, 3.0), (50.0, 54.0)], 3_600.0);
+        // Multiple hangs separated by idle ticks are all reported cleanly.
+        let (actions, _) =
+            simulate_checker(&[(0.0, 0.001), (0.5, 3.0), (10.0, 10.001), (50.0, 54.0)], 3_600.0);
         let started: Vec<f64> = actions
             .iter()
             .filter_map(|(_, a)| match a {
@@ -1358,30 +1495,22 @@ mod tests {
     #[test]
     fn hang_check_wait_schedule() {
         let mut p = HangDetectorPolicy::new(2.0, 60.0);
-        assert_eq!(hang_check_wait(&p, None, false, 5.0), HangCheckWait::UntilActivity);
-        assert_eq!(hang_check_wait(&p, None, true, 5.0), HangCheckWait::After(HANG_CHECK_INTERVAL_SECS));
+        assert_eq!(hang_timer_arm_ms(&p), 2_050);
+        // Idle (busy_since = None) always parks, never schedules a 1 s follow-up wake-up.
+        assert_eq!(hang_check_wait(&p, None, 5.0), HangCheckWait::UntilActivity);
         // Busy: wait until just past the threshold, never longer, never a spin.
-        assert_eq!(hang_check_wait(&p, Some(5.0), true, 5.0), HangCheckWait::After(2.05));
-        match hang_check_wait(&p, Some(5.0), false, 6.5) {
+        assert_eq!(hang_check_wait(&p, Some(5.0), 5.0), HangCheckWait::After(2.05));
+        match hang_check_wait(&p, Some(5.0), 6.5) {
             HangCheckWait::After(d) => assert!((d - 0.55).abs() < 1e-9),
             w => panic!("{w:?}"),
         }
-        assert_eq!(
-            hang_check_wait(&p, Some(5.0), false, 7.06),
-            HangCheckWait::After(HANG_CHECK_MIN_WAIT_SECS)
-        );
-        assert_eq!(hang_check_wait(&p, Some(f64::NAN), false, 7.0), HangCheckWait::UntilActivity);
+        assert_eq!(hang_check_wait(&p, Some(5.0), 7.06), HangCheckWait::After(HANG_CHECK_MIN_WAIT_SECS));
+        assert_eq!(hang_check_wait(&p, Some(f64::NAN), 7.0), HangCheckWait::UntilActivity);
         // Open hang: poll every interval until it ends.
         assert_eq!(p.evaluate(Some(5.0), None, 7.5).len(), 1);
         assert!(p.is_hang_open());
-        assert_eq!(
-            hang_check_wait(&p, Some(5.0), false, 7.5),
-            HangCheckWait::After(HANG_CHECK_INTERVAL_SECS)
-        );
-        assert_eq!(
-            hang_check_wait(&p, None, false, f64::INFINITY),
-            HangCheckWait::After(HANG_CHECK_INTERVAL_SECS)
-        );
+        assert_eq!(hang_check_wait(&p, Some(5.0), 7.5), HangCheckWait::After(HANG_CHECK_INTERVAL_SECS));
+        assert_eq!(hang_check_wait(&p, None, f64::INFINITY), HangCheckWait::After(HANG_CHECK_INTERVAL_SECS));
     }
 
     #[test]
@@ -1494,6 +1623,43 @@ mod tests {
         assert_eq!(redact_user_paths(r"C:\UsersX\kim"), r"C:\UsersX\kim");
         assert_eq!(redact_user_paths(r"C:\Users\"), r"C:\Users\");
         assert_eq!(redact_user_paths("no paths – ok"), "no paths – ok");
+
+        // Explicit USERPROFILE (including non-\Users\ profile roots, escaped separators, spaces,
+        // non-ASCII names, and parenthesized log errors).
+        let custom = Some(r"D:\Profiles\Kim Nyberg");
+        assert_eq!(
+            redact_user_paths_with_profile(
+                r"failed to save screenshot to D:\Profiles\Kim Nyberg\Pictures\a.png",
+                custom
+            ),
+            r"failed to save screenshot to D:\Profiles\<user>\Pictures\a.png"
+        );
+        assert_eq!(
+            redact_user_paths_with_profile(r"could not launch (d:/profiles/kim nyberg/app.exe)", custom),
+            r"could not launch (d:/profiles/<user>/app.exe)"
+        );
+        assert_eq!(
+            redact_user_paths_with_profile(r#""D:\\Profiles\\Kim Nyberg\\x""#, custom),
+            r#""D:\\Profiles\\<user>\\x""#
+        );
+        // Right-boundary check: do not partially redact a longer sibling directory name.
+        assert_eq!(
+            redact_user_paths_with_profile(r"D:\Profiles\Kimberly\x", Some(r"D:\Profiles\Kim")),
+            r"D:\Profiles\Kimberly\x"
+        );
+        // Standard C:\Users\<name> plus trailing ')' in log messages and unrelated \Users\ paths.
+        assert_eq!(
+            redact_user_paths_with_profile(
+                r"missing (C:\Users\kim) and C:\Users\other\a",
+                Some(r"C:\Users\kim")
+            ),
+            r"missing (C:\Users\<user>) and C:\Users\<user>\a"
+        );
+        // Unix-style profile paths.
+        assert_eq!(
+            redact_user_paths_with_profile("open /home/kim/a.png", Some("/home/kim")),
+            "open /home/<user>/a.png"
+        );
     }
 
     #[test]

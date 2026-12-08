@@ -41,7 +41,7 @@ use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::System::WindowsProgramming::{
     ACTCTX_FLAG_HMODULE_VALID, ACTCTX_FLAG_RESOURCE_NAME_VALID,
 };
-use windows::Win32::UI::Controls::SetWindowTheme;
+use windows::Win32::UI::Controls::{SetWindowTheme, EM_SETRECT, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, SystemParametersInfoForDpi,
     MDT_EFFECTIVE_DPI,
@@ -56,8 +56,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DispatchMessageW, GetClientRect, GetSystemMetrics, GetWindowRect, GetWindowTextW,
     IsDialogMessageW, IsWindowVisible, MessageBoxW, MsgWaitForMultipleObjectsEx, PeekMessageW,
     PostQuitMessage, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW, TranslateMessage,
-    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, EN_CHANGE, ES_AUTOHSCROLL, ES_NUMBER, HMENU, IDYES, MB_ICONERROR,
-    MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG,
+    BS_DEFPUSHBUTTON, BS_PUSHBUTTON, EN_CHANGE, ES_AUTOHSCROLL, ES_MULTILINE, ES_NUMBER, HMENU, IDYES,
+    MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG,
     MWMO_INPUTAVAILABLE, NONCLIENTMETRICSW, PM_REMOVE, QS_ALLINPUT, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DPICHANGED, WM_ENDSESSION,
@@ -385,6 +385,7 @@ struct DialogHost {
     controls: RefCell<Vec<(usize, CtlKind, Hwnd)>>,
     font: RefCell<Option<Font>>,
     dpi: Cell<u32>,
+    line_height: Cell<i32>,
     dark: Cell<bool>,
     bg_brush: HBRUSH,
     edit_brush: HBRUSH,
@@ -463,9 +464,13 @@ fn placement_monitor(owner: Hwnd) -> (PixelRect, u32) {
 fn create_child(parent: Hwnd, ctl: &CtlDef, rect: PixelRect, font: &Font) -> Option<Hwnd> {
     let (class, style, ex_style) = match ctl.kind {
         CtlKind::Message | CtlKind::Label | CtlKind::Status => ("STATIC", SS_LEFT.0 | SS_NOPREFIX.0, 0),
-        CtlKind::Edit => {
-            ("EDIT", WS_TABSTOP.0 | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32, WS_EX_CLIENTEDGE.0)
-        }
+        CtlKind::Edit => (
+            "EDIT",
+            // ES_MULTILINE (without ES_WANTRETURN) enables EM_SETRECT for vertical centring while
+            // IsDialogMessageW still routes Return to the default button and Tab between controls.
+            WS_TABSTOP.0 | ES_MULTILINE as u32 | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32,
+            WS_EX_CLIENTEDGE.0,
+        ),
         CtlKind::Button { default } => {
             let bs = if default { BS_DEFPUSHBUTTON } else { BS_PUSHBUTTON };
             ("BUTTON", bs as u32 | WS_TABSTOP.0, 0)
@@ -508,14 +513,16 @@ impl DialogHost {
             controls: RefCell::new(Vec::new()),
             font: RefCell::new(None),
             dpi: Cell::new(dpi),
+            line_height: Cell::new(dialog_layout::scale(16, layout_dpi(dpi))),
             dark: Cell::new(false),
             bg_brush,
             edit_brush,
         }
     }
 
-    /// Lays the dialog out at `dpi` with `font` (measuring all texts with it).
-    fn layout(&self, font: &Font, dpi: u32) -> FormLayout {
+    /// Lays the dialog out at `dpi` with `font` (measuring all texts with it). Pure query: returns
+    /// `(layout, line_height)` without mutating host state (safe for `WM_GETDPISCALEDSIZE`).
+    fn layout(&self, font: &Font, dpi: u32) -> (FormLayout, i32) {
         let measurer = Measurer::new(font);
         let fallback_line = dialog_layout::scale(16, dpi);
         let line = measurer.as_ref().map(|m| m.line_height()).filter(|&h| h > 0).unwrap_or(fallback_line);
@@ -558,7 +565,7 @@ impl DialogHost {
             message_height: &message_height,
             status_height: &status_height,
         };
-        layout_form(&self.def.form, &m)
+        (layout_form(&self.def.form, &m), line)
     }
 
     fn control(&self, id: usize) -> Hwnd {
@@ -594,11 +601,72 @@ impl DialogHost {
         *self.controls.borrow_mut() = created;
     }
 
+    /// Vertically centres text inside every edit control via `EM_SETRECT`. Call after creating
+    /// controls, after `WM_SETFONT`/resize, and after `SetWindowTheme` (which resets the edit
+    /// formatting rectangle). Holds no `RefCell` borrows across `SendMessageW`.
+    fn center_edit_controls(&self, dpi: u32) {
+        let line = self.line_height.get().max(1);
+        let h_pad = dialog_layout::scale(dialog_layout::EDIT_HPAD_DIP, dpi);
+        let controls = self.controls.borrow().clone();
+        for (_, kind, h) in controls {
+            if kind != CtlKind::Edit {
+                continue;
+            }
+            let mut client = RECT::default();
+            // SAFETY: valid RECT out-pointer for our own child edit control.
+            if unsafe { GetClientRect(h.raw(), &mut client) }.is_err() {
+                continue;
+            }
+            let r = dialog_layout::edit_text_rect(
+                client.right - client.left,
+                client.bottom - client.top,
+                line,
+                h_pad,
+            );
+            let fmt = RECT { left: r.x, top: r.y, right: r.x + r.width, bottom: r.y + r.height };
+            // SAFETY: EM_SETRECT reads `fmt` synchronously during SendMessageW.
+            unsafe {
+                let _ = SendMessageW(
+                    h.raw(),
+                    EM_SETRECT,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(&fmt as *const RECT as isize)),
+                );
+            }
+        }
+    }
+
+    /// Gives initial keyboard focus to the first edit box (selecting its text) or, for
+    /// button-only dialogs (Keep/Go Back, Discard), to the default button.
+    fn focus_initial(&self) {
+        let default_btn = self
+            .def
+            .controls
+            .iter()
+            .find(|c| matches!(c.kind, CtlKind::Button { default: true }))
+            .map(|c| c.id);
+        let Some(id) = dialog_layout::initial_focus_control(&self.def.form, default_btn) else {
+            return;
+        };
+        let target = self.controls.borrow().iter().find(|(i, _, _)| *i == id).map(|&(_, kind, h)| (kind, h));
+        if let Some((kind, h)) = target {
+            crate::window::set_focus(h);
+            if kind == CtlKind::Edit {
+                // SAFETY: EM_SETSEL on our own edit control selects all text for quick overtyping.
+                unsafe {
+                    let _ = SendMessageW(h.raw(), EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                }
+            }
+        }
+    }
+
     /// Re-lays the dialog out for `dpi`: new font, new child rects, new outer size. Placed at
     /// `origin` (WM_DPICHANGED suggestion) or re-centred on the current position.
     fn relayout(&self, hwnd: Hwnd, dpi: u32, origin: Option<(i32, i32)>) {
-        let font = Font::for_dpi(layout_dpi(dpi));
-        let layout = self.layout(&font, layout_dpi(dpi));
+        let ld = layout_dpi(dpi);
+        let font = Font::for_dpi(ld);
+        let (layout, line) = self.layout(&font, ld);
+        self.line_height.set(line);
         let controls = self.controls.borrow().clone();
         for (id, _, h) in controls {
             let r = layout.rect(id).unwrap_or_default();
@@ -610,6 +678,7 @@ impl DialogHost {
                     SendMessageW(h.raw(), WM_SETFONT, Some(WPARAM(font.obj().0 as usize)), Some(LPARAM(1)));
             }
         }
+        self.center_edit_controls(ld);
         let (w, h) = outer_size(&layout, dpi);
         let (x, y) = origin.unwrap_or_else(|| {
             let mut cur = RECT::default();
@@ -619,12 +688,15 @@ impl DialogHost {
             let cy = (cur.top + cur.bottom) / 2;
             (cx - w / 2, cy - h / 2)
         });
-        // SAFETY: resizing our own top-level window.
-        let _ = unsafe { SetWindowPos(hwnd.raw(), None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
+        // Update `dpi` and swap/drop the previous font BEFORE the outer `SetWindowPos`, because
+        // moving/resizing the top-level window can synchronously re-enter `WM_DPICHANGED`; doing
+        // this afterwards would overwrite the newer DPI and drop the font the inner relayout just
+        // installed on the controls. No RefCell borrows are held across SetWindowPos.
         self.dpi.set(dpi);
-        // The previous font is deleted only now that every control uses the new one.
         let old = self.font.replace(Some(font));
         drop(old);
+        // SAFETY: resizing our own top-level window.
+        let _ = unsafe { SetWindowPos(hwnd.raw(), None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE) };
         crate::window::invalidate(hwnd);
     }
 
@@ -659,6 +731,7 @@ impl DialogHost {
             // SAFETY: (re)theming our own control; NULL restores the default theme.
             let _ = unsafe { SetWindowTheme(h.raw(), name, PCWSTR::null()) };
         }
+        self.center_edit_controls(layout_dpi(self.dpi.get()));
         // SAFETY: repaint our own window, frame and children with the new colours.
         let _ = unsafe {
             RedrawWindow(
@@ -705,7 +778,8 @@ impl WindowHandler for DialogHost {
                 // already fits the re-laid-out content (no clipping, no DPI ping-pong).
                 let dpi = wparam as u32;
                 let font = Font::for_dpi(layout_dpi(dpi));
-                let (w, h) = outer_size(&self.layout(&font, layout_dpi(dpi)), dpi);
+                let (layout, _) = self.layout(&font, layout_dpi(dpi));
+                let (w, h) = outer_size(&layout, dpi);
                 let size = lparam as *mut SIZE;
                 // SAFETY: for WM_GETDPISCALEDSIZE lParam points to a writable SIZE.
                 match unsafe { size.as_mut() } {
@@ -777,7 +851,8 @@ fn open_dialog(def: DialogDef, logic: Rc<dyn DialogLogic>) -> Option<(Hwnd, Rc<D
     let title = def.title.clone();
     let host = Rc::new(DialogHost::new(def, logic, dpi));
     let font = Font::for_dpi(layout_dpi(dpi));
-    let layout = host.layout(&font, layout_dpi(dpi));
+    let (layout, line) = host.layout(&font, layout_dpi(dpi));
+    host.line_height.set(line);
     let (w, h) = outer_size(&layout, dpi);
     let pos = dialog_layout::center_in(work, w, h);
     let spec = WindowSpec {
@@ -808,10 +883,12 @@ fn open_dialog(def: DialogDef, logic: Rc<dyn DialogLogic>) -> Option<(Hwnd, Rc<D
         host.relayout(hwnd, actual, None);
     }
     host.apply_theme(hwnd, !crate::theme::is_app_light_theme(), true);
+    host.center_edit_controls(layout_dpi(host.dpi.get()));
     host.logic.clone().on_open(&host, hwnd);
     show(hwnd, SW_SHOW.0);
     // SAFETY: bring the dialog to the front so it can be clicked/typed into right away.
     let _ = unsafe { SetForegroundWindow(hwnd.raw()) };
+    host.focus_initial();
     Some((hwnd, host))
 }
 
@@ -832,6 +909,7 @@ fn run_modal(hwnd: Hwnd, host: &DialogHost) {
             log::warn!("dialog: MsgWaitForMultipleObjectsEx failed; closing the dialog");
             break;
         }
+        let mut polled = false;
         // SAFETY: drains this thread's queue (PM_REMOVE also delivers inbound sent messages).
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_QUIT {
@@ -851,8 +929,17 @@ fn run_modal(hwnd: Hwnd, host: &DialogHost) {
             if logic.done() || !crate::window::is_window(hwnd) {
                 break 'modal;
             }
+            // Poll deadlines inside the drain loop too so a continuous message stream cannot
+            // starve the Keep/Go Back revert deadline.
+            next_deadline = host.poll(hwnd);
+            polled = true;
+            if logic.done() || !crate::window::is_window(hwnd) {
+                break 'modal;
+            }
         }
-        next_deadline = host.poll(hwnd);
+        if !polled {
+            next_deadline = host.poll(hwnd);
+        }
     }
     destroy(hwnd);
 }
@@ -943,7 +1030,9 @@ impl DialogLogic for KeepRevertLogic {
             return;
         }
         log::info!("session ending with the Keep dialog open: going back");
-        if let Some(undo) = self.on_session_end.borrow_mut().take() {
+        // Drop the RefMut borrow before invoking `undo` (SetDisplayConfig can pump messages).
+        let undo = self.on_session_end.borrow_mut().take();
+        if let Some(undo) = undo {
             undo();
         }
         self.finish(hwnd, KeepRevertChoice::SessionEnded);
