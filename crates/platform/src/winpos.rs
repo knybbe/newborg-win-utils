@@ -7,6 +7,7 @@ use crate::util::{from_wide, rect_from, Hwnd};
 use newborg_core::diagnostics::WindowDumpEntry;
 use newborg_core::geometry::PixelRect;
 use newborg_core::placement::FrameInsets;
+use newborg_core::target::{self, TargetCandidate};
 use std::ffi::c_void;
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -146,17 +147,6 @@ pub fn is_maximized(h: Hwnd) -> bool {
     unsafe { IsZoomed(h.raw()).as_bool() }
 }
 
-const SHELL_CLASSES: [&str; 8] = [
-    "Progman",
-    "WorkerW",
-    "Shell_TrayWnd",
-    "Shell_SecondaryTrayWnd",
-    "Windows.UI.Core.CoreWindow",
-    "XamlExplorerHostIslandWindow",
-    "NotifyIconOverflowWindow",
-    "TopLevelWindowForOverflowXamlIsland",
-];
-
 /// Executable file name (e.g. `"notepad.exe"`) of the process owning `h`.
 pub fn process_exe_name(h: Hwnd) -> Option<String> {
     let mut pid = 0u32;
@@ -220,42 +210,57 @@ pub fn is_newborg_window(h: Hwnd) -> bool {
     if pid != 0 && pid == unsafe { GetCurrentProcessId() } {
         return true;
     }
-    process_exe_name(h).is_some_and(|exe| {
-        exe.eq_ignore_ascii_case("newborg-win-utils.exe") || exe.eq_ignore_ascii_case("newborg-settings.exe")
-    })
+    process_exe_name(h).is_some_and(|exe| target::is_our_exe_name(&exe))
 }
 
 /// True when `h` is a normal non-Newborg, non-shell visible top-level window that the tray should
-/// remember as the target for flyout actions (resize / window screenshot).
+/// remember as the target for flyout / Window Menu / screenshot actions.
 pub fn is_trackable_target(h: Hwnd) -> bool {
     if h.is_null() || !crate::window::is_window(h) {
         return false;
     }
+    let mut pid = 0u32;
+    // SAFETY: valid out-pointer.
+    unsafe { GetWindowThreadProcessId(h.raw(), Some(&mut pid)) };
     // SAFETY: no preconditions.
-    if h.raw() == unsafe { GetShellWindow() } {
-        return false;
-    }
-    if !is_visible(h) || is_minimized(h) || is_cloaked(h) {
-        return false;
-    }
-    let (st, ex) = (style(h), ex_style(h));
-    if st & WS_CHILD.0 != 0 {
-        return false;
-    }
-    if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
-        return false;
-    }
-    if ex & WS_EX_NOACTIVATE.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0 {
-        return false;
-    }
+    let is_own_process = pid != 0 && pid == unsafe { GetCurrentProcessId() };
+    // SAFETY: no preconditions.
+    let is_shell_window = h.raw() == unsafe { GetShellWindow() };
     let class = class_name(h);
-    if SHELL_CLASSES.iter().any(|c| class == *c) {
+    let visible = is_visible(h);
+    let minimized = is_minimized(h);
+    let cloaked = is_cloaked(h);
+    let (st, ex) = (style(h), ex_style(h));
+    let is_child = st & WS_CHILD.0 != 0;
+    let is_tool_window = ex & WS_EX_TOOLWINDOW.0 != 0;
+    let is_no_activate = ex & WS_EX_NOACTIVATE.0 != 0;
+    let is_transparent = ex & WS_EX_TRANSPARENT.0 != 0;
+
+    // Fast-path skip of `OpenProcess` / `DwmGetWindowAttribute(EXTENDED_FRAME_BOUNDS)` when the
+    // pure predicate already rejects on cheap flags or class name (taskbar/overflow/tooltips).
+    let cheap_candidate = TargetCandidate {
+        is_valid: true,
+        is_shell_window,
+        is_own_process,
+        exe_name: None,
+        class_name: &class,
+        visible,
+        minimized,
+        cloaked,
+        is_child,
+        is_tool_window,
+        is_no_activate,
+        is_transparent,
+        has_positive_bounds: true,
+    };
+    if !target::is_trackable_target(&cheap_candidate) {
         return false;
     }
-    if is_newborg_window(h) {
-        return false;
-    }
-    visible_frame(h).is_some_and(|r| r.is_positive())
+
+    let exe = process_exe_name(h);
+    let has_positive_bounds = visible_frame(h).is_some_and(|r| r.is_positive());
+    let candidate = TargetCandidate { exe_name: exe.as_deref(), has_positive_bounds, ..cheap_candidate };
+    target::is_trackable_target(&candidate)
 }
 
 /// Extracts `h`'s window icon as a square RGBA PNG (`size × size`), if cheaply available.
@@ -398,7 +403,7 @@ pub fn unsnappable_reason(h: Hwnd) -> Option<&'static str> {
         return Some("cloaked");
     }
     let class = class_name(h);
-    if SHELL_CLASSES.iter().any(|c| class == *c) {
+    if target::is_ignored_system_class(&class) {
         return Some("shell window");
     }
     if process::window_is_elevated_above_us(h) {
@@ -523,7 +528,7 @@ pub fn is_occluded(h: Hwnd, rect: &PixelRect, skip: &[Hwnd]) -> bool {
         if w == h {
             return false;
         }
-        if r.intersects(rect) && SHELL_CLASSES.iter().all(|c| class_name(w) != *c) {
+        if r.intersects(rect) && !target::is_ignored_system_class(&class_name(w)) {
             return true;
         }
     }

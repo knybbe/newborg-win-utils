@@ -211,7 +211,9 @@ fn toggle_flyout(app: &Rc<RefCell<AppState>>) {
         let mut st = app.borrow_mut();
         let icon_rect = st.tray.as_ref().and_then(|t| t.rect());
         st.reset_flyout_state();
-        let target = st.active_target_window(true);
+        // Strictly take the tracked foreground target at toggle time; do not re-query
+        // GetForegroundWindow after our own tray/overflow click.
+        let target = st.tracked_target_window(true);
         (icon_rect, target)
     };
     if let Err(e) = launch_flyout_exe(icon_rect, target) {
@@ -321,11 +323,12 @@ fn build_tray_menu(st: &AppState, window_menu_target: Option<Hwnd>) -> Vec<MenuI
 }
 
 fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
-    let (owner, wm_target, items) = {
+    let (owner, wm_target, shot_target, items) = {
         let mut st = app.borrow_mut();
         st.refresh_monitors();
-        let wm_target = st.active_target_window(false);
-        (st.controller, wm_target, build_tray_menu(&st, wm_target))
+        let wm_target = st.tracked_target_window(false);
+        let shot_target = st.tracked_target_window(true);
+        (st.controller, wm_target, shot_target, build_tray_menu(&st, wm_target))
     };
     let Some(pt) = input::cursor_pos() else { return };
     let Some(chosen) = menu::show_popup(owner, pt, &items) else { return };
@@ -345,7 +348,12 @@ fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
         CMD_REGION_SHOT => screenshot::open_region_capture(app),
         CMD_WINDOW_SHOT => {
             std::thread::sleep(std::time::Duration::from_millis(60));
-            screenshot::capture_foreground_window(&mut app.borrow_mut());
+            let mut st = app.borrow_mut();
+            if let Some(target) = shot_target.filter(|&h| winpos::is_trackable_target(h)) {
+                screenshot::capture_window(&mut st, target);
+            } else {
+                screenshot::capture_foreground_window(&mut st);
+            }
         }
         CMD_WINDOW_MENU => {
             if let Some(target) = wm_target {
@@ -434,7 +442,7 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
         TrayCommand::UndoDuoRestore => displays::undo_last_restore(app),
         TrayCommand::SwapDuoScreens => displays::swap_duo_screens(&mut app.borrow_mut()),
         TrayCommand::CaptureRegion => screenshot::open_region_capture(app),
-        TrayCommand::CaptureWindow => screenshot::capture_foreground_window(&mut app.borrow_mut()),
+        TrayCommand::CaptureWindow => screenshot::capture_tracked_window(&mut app.borrow_mut()),
         TrayCommand::ShowWindowMenu => window_menu::show_for_foreground(app),
         TrayCommand::ResizeTargetAspect { id, keep } => {
             screenshot::resize_foreground_to_aspect(&mut app.borrow_mut(), &id, keep);
@@ -615,10 +623,10 @@ impl ControllerHandler {
         if self.startup_pending.replace(false) {
             {
                 let mut st = self.app.borrow_mut();
-                st.finish_deferred_startup();
                 if let Some(it) = st.input_thread.as_ref() {
                     let _ = it.enable_foreground_tracking();
                 }
+                st.finish_deferred_startup();
             }
             let mut wd = self.hang_watchdog.borrow_mut();
             if wd.is_none() {
@@ -981,7 +989,7 @@ pub fn run_tray_app() -> i32 {
         set_timer(ctrl_hwnd, TIMER_WER_HARVEST, WER_HARVEST_DELAY_MS);
     }
 
-    log::info!("Newborg Win Utils v{} ready", newborg_core::VERSION);
+    log::info!("Newborg Win Utils v{} (build {}) ready", newborg_core::VERSION, newborg_core::BUILD_COMMIT);
     let code = newborg_platform::window::run_message_loop();
     // WM_QUIT can also arrive without WM_DESTROY of the controller (e.g. re-posted by a modal
     // loop); make sure the tray icon is removed (NIM_DELETE in TrayIcon::drop) in every case.

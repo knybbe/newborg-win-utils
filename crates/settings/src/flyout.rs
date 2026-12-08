@@ -779,7 +779,20 @@ impl FlyoutApp {
                 KeyedView::new(if custom_valid { "apply-on" } else { "apply-off" }, apply_view),
             ]);
 
-        let mut exact_items: Vec<KeyedView> = vec![
+        // Reserve a fixed-height row below the custom inputs so "At least 50 px" / "At most 32768 px"
+        // never shifts the card or clips at the bottom of the flyout viewport (N4).
+        let hint_slot: View = if let Some(hint) = custom_hint {
+            Border::new().min_height(18.0).content(
+                TextBlock::new()
+                    .text(hint)
+                    .font_size(11.5)
+                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
+                    .text_wrapping(TextWrapping::Wrap),
+            )
+        } else {
+            Border::new().min_height(18.0).into()
+        };
+        let exact_items: Vec<KeyedView> = vec![
             KeyedView::new(
                 "exact-hdr",
                 StackPanel::new().orientation(Orientation::Horizontal).spacing(6.0).children((
@@ -793,17 +806,8 @@ impl FlyoutApp {
             ),
             KeyedView::new("presets", preset_grid),
             KeyedView::new("custom", custom_row),
+            KeyedView::new("custom-hint-slot", hint_slot),
         ];
-        if let Some(hint) = custom_hint {
-            exact_items.push(KeyedView::new(
-                "custom-hint",
-                TextBlock::new()
-                    .text(hint)
-                    .font_size(11.5)
-                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
-                    .text_wrapping(TextWrapping::Wrap),
-            ));
-        }
         let exact_card = flyout_card(StackPanel::new().spacing(6.0).keyed_children(exact_items));
 
         let items: Vec<KeyedView> = vec![

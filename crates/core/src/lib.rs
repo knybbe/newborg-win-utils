@@ -34,6 +34,7 @@ pub mod screenshot;
 pub mod selection;
 pub mod settings;
 pub mod store;
+pub mod target;
 pub mod tray;
 pub mod update;
 pub mod window_menu;
@@ -42,3 +43,6 @@ pub use geometry::{PixelPoint, PixelRect};
 
 /// Product version shown in Settings → About.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Short git commit hash embedded at build time (or `"unknown"` outside git).
+pub const BUILD_COMMIT: &str = env!("NEWBORG_BUILD_COMMIT");

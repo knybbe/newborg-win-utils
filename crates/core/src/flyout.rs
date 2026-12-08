@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 
 /// Logical width of the flyout in DIPs (matches Mac popover 380 pt).
 pub const FLYOUT_WIDTH_DIP: f64 = 380.0;
-/// Preferred logical height of the flyout in DIPs (clamped to screen work area).
-pub const FLYOUT_PREFERRED_HEIGHT_DIP: f64 = 640.0;
+/// Preferred logical height of the flyout in DIPs (clamped to screen work area; includes space
+/// for the reserved custom-size validation hint row so it never clips).
+pub const FLYOUT_PREFERRED_HEIGHT_DIP: f64 = 664.0;
 /// Minimum logical height of the flyout in DIPs.
 pub const FLYOUT_MIN_HEIGHT_DIP: f64 = 320.0;
 /// Preferred logical client size of the Settings window in DIPs.

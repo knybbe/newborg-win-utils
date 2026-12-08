@@ -309,9 +309,19 @@ impl AppState {
         layout
     }
 
-    /// Resolves the target window for Screenshot actions: prefers the live foreground window
-    /// when it is a normal non-Newborg app window, otherwise falls back to the last foreground
-    /// window remembered by `EVENT_SYSTEM_FOREGROUND` (e.g. while the tray flyout has focus).
+    /// Returns the last tracked real foreground window (recorded by `EVENT_SYSTEM_FOREGROUND` or
+    /// seeded lazily in `finish_deferred_startup`) if it is still a valid target. Does not
+    /// re-query `GetForegroundWindow`, so clicking the tray icon or overflow popup cannot swap the
+    /// target out from under the user.
+    pub fn tracked_target_window(&self, for_capture: bool) -> Option<Hwnd> {
+        self.last_foreground_target.filter(|&h| {
+            winpos::is_trackable_target(h) && (for_capture || winpos::unsnappable_reason(h).is_none())
+        })
+    }
+
+    /// Resolves the target window for hotkey / flyout actions: prefers the live foreground window
+    /// when it is a normal non-Newborg app window, otherwise falls back to the last tracked
+    /// foreground window (e.g. while the tray flyout has focus).
     pub fn active_target_window(&self, for_capture: bool) -> Option<Hwnd> {
         let usable = |h: Hwnd| {
             winpos::is_trackable_target(h) && (for_capture || winpos::unsnappable_reason(h).is_none())
@@ -320,7 +330,7 @@ impl AppState {
         if usable(fg) {
             return Some(fg);
         }
-        self.last_foreground_target.filter(|&h| usable(h))
+        self.tracked_target_window(for_capture)
     }
 
     /// Persists `flyout-state.json` (sequence number + last action status) for the flyout process.

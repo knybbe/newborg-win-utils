@@ -73,8 +73,8 @@ pub fn capture_window(st: &mut AppState, target: Hwnd) {
     }
 }
 
-/// Captures the active target window (live foreground, or remembered foreground when triggered
-/// from the tray flyout).
+/// Captures the active target window (live foreground for global hotkeys, falling back to the
+/// tracked foreground window).
 pub fn capture_foreground_window(st: &mut AppState) {
     let Some(fg) = st.active_target_window(true) else {
         log::info!("no foreground window to capture");
@@ -84,8 +84,19 @@ pub fn capture_foreground_window(st: &mut AppState) {
     capture_window(st, fg);
 }
 
+/// Captures the tracked foreground target window (flyout action; never re-queries
+/// `GetForegroundWindow`).
+pub fn capture_tracked_window(st: &mut AppState) {
+    let Some(fg) = st.tracked_target_window(true) else {
+        log::info!("no tracked target window to capture");
+        st.report_flyout_or_toast(NO_CAPTURE_TARGET, false);
+        return;
+    };
+    capture_window(st, fg);
+}
+
 fn foreground_resize_target(st: &mut AppState) -> Option<Hwnd> {
-    let Some(fg) = st.active_target_window(false) else {
+    let Some(fg) = st.tracked_target_window(false) else {
         st.report_flyout_or_toast(NO_TARGET, true);
         return None;
     };

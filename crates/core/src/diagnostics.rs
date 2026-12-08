@@ -1029,6 +1029,7 @@ pub struct PerfSample {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PerfProbeReport {
+    pub build: String,
     pub pid: u32,
     pub window_seconds: f64,
     pub elapsed_seconds: f64,
@@ -1067,6 +1068,7 @@ pub fn compute_perf_report(
     };
     const MIB: f64 = 1_048_576.0;
     PerfProbeReport {
+        build: crate::BUILD_COMMIT.to_string(),
         pid,
         window_seconds: round3(window_secs),
         elapsed_seconds: round3(elapsed_secs),
@@ -1197,7 +1199,7 @@ fn fmt_opt_rect(r: Option<PixelRect>) -> String {
 /// Formats an `EnumWindows` snapshot into a human-readable diagnostic report (#56).
 pub fn format_window_dump(entries: &[WindowDumpEntry], foreground_hwnd: u64, self_elevated: bool) -> String {
     let mut lines = Vec::with_capacity(entries.len() * 2 + 8);
-    lines.push(format!("Newborg Win Utils window dump (v{})", crate::VERSION));
+    lines.push(format!("Newborg Win Utils window dump (v{}, build {})", crate::VERSION, crate::BUILD_COMMIT));
     lines.push(format!("self_elevated={self_elevated} foreground=0x{foreground_hwnd:X}"));
     lines.push("======= WINDOWS (z-order) =======".to_string());
 
@@ -1753,6 +1755,9 @@ mod tests {
             handle_count: 155,
         };
         let rep = compute_perf_report(1234, a, b, 10.0, 10.0);
+        assert_eq!(rep.build, crate::BUILD_COMMIT);
+        let json: serde_json::Value = serde_json::to_value(&rep).unwrap();
+        assert_eq!(json["build"], crate::BUILD_COMMIT);
         assert_eq!(rep.pid, 1234);
         assert_eq!(rep.kernel_ms, 15.0);
         assert_eq!(rep.user_ms, 35.0);
@@ -1808,6 +1813,11 @@ mod tests {
             },
         ];
         let out = format_window_dump(&entries, 0x1234, false);
+        assert!(out.starts_with(&format!(
+            "Newborg Win Utils window dump (v{}, build {})\n",
+            crate::VERSION,
+            crate::BUILD_COMMIT
+        )));
         assert!(out.contains("hwnd=0x1234"));
         assert!(out.contains("snappable=yes"));
         assert!(out.contains("snappable=no (elevated (run as administrator))"));

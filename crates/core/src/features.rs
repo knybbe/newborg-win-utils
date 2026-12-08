@@ -84,6 +84,10 @@ pub fn version_line(version: &str) -> String {
     format!("Version {version}")
 }
 
+pub fn build_line(commit: &str) -> String {
+    format!("Build {commit}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +105,8 @@ mod tests {
         assert_eq!(NAV_LABELS[0], "General");
         assert_eq!(NAV_LABELS[5], "About & Updates");
         assert_eq!(version_line("0.1.15"), "Version 0.1.15");
+        assert_eq!(build_line("1a2b3c4"), "Build 1a2b3c4");
+        assert!(!crate::BUILD_COMMIT.is_empty());
     }
 
     #[test]

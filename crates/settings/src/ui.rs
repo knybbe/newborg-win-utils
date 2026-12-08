@@ -91,6 +91,8 @@ pub enum Msg {
     ExportAllLayouts,
     DismissImportExportNotice,
     ToggleImportExportDetails(bool),
+    /// One-shot post-layout focus + bring-into-view for Snap feedback bars (N1).
+    FocusSnapFeedback(u64),
     // Screenshot
     ToggleScreenshot(bool),
     ToggleSaveToPictures(bool),
@@ -123,10 +125,26 @@ pub enum Msg {
     OpenUrl(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapFocusTarget {
+    ImportExport,
+    PasteConfirm,
+    RowNoticeButton,
+    RowNoticeLink,
+    Undo,
+}
+
 pub struct SettingsApp {
     page: Page,
     model: SettingsModel,
     initial_client_dip: (f64, f64),
+    snap_focus_seq: u64,
+    snap_focus_target: Option<SnapFocusTarget>,
+    import_export_focus: ElementRef<Button>,
+    paste_apply_focus: ElementRef<Button>,
+    row_notice_btn_focus: ElementRef<Button>,
+    row_notice_link_focus: ElementRef<HyperlinkButton>,
+    undo_focus: ElementRef<Button>,
 }
 
 impl SettingsApp {
@@ -142,6 +160,47 @@ impl SettingsApp {
             flyout::SETTINGS_PREFERRED_SIZE_DIP
         }
     }
+
+    /// Schedules focus on a newly revealed Snap feedback bar after WinUI lays it out, so
+    /// `ScrollViewer.BringIntoViewOnFocusChange` scrolls it into view and keyboard/UIA users land
+    /// directly on its primary button.
+    fn request_snap_focus(
+        &mut self,
+        target: SnapFocusTarget,
+        delay_ms: u64,
+        context: &ComponentContext<Self>,
+    ) {
+        self.snap_focus_seq = self.snap_focus_seq.wrapping_add(1).max(1);
+        self.snap_focus_target = Some(target);
+        let seq = self.snap_focus_seq;
+        context.spawn_background_with_rejection(
+            move |_cancel| {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                Msg::FocusSnapFeedback(seq)
+            },
+            Msg::FocusSnapFeedback(seq),
+        );
+    }
+
+    fn clear_snap_focus(&mut self) {
+        self.snap_focus_target = None;
+    }
+
+    fn apply_snap_focus(&self, target: SnapFocusTarget) {
+        let _ = match target {
+            SnapFocusTarget::ImportExport => self.import_export_focus.request_focus(),
+            SnapFocusTarget::PasteConfirm => self.paste_apply_focus.request_focus(),
+            SnapFocusTarget::RowNoticeButton => self.row_notice_btn_focus.request_focus(),
+            SnapFocusTarget::RowNoticeLink => self.row_notice_link_focus.request_focus(),
+            SnapFocusTarget::Undo => self.undo_focus.request_focus(),
+        };
+    }
+
+    fn row_notice_focus_target(&self) -> Option<SnapFocusTarget> {
+        self.model.row_notice.as_ref().map(|n| {
+            if n.link.is_some() { SnapFocusTarget::RowNoticeLink } else { SnapFocusTarget::RowNoticeButton }
+        })
+    }
 }
 
 impl Component for SettingsApp {
@@ -153,6 +212,13 @@ impl Component for SettingsApp {
             page: input.page,
             model: SettingsModel::load(input.theme),
             initial_client_dip: Self::compute_initial_client_dip(),
+            snap_focus_seq: 0,
+            snap_focus_target: None,
+            import_export_focus: ElementRef::new(),
+            paste_apply_focus: ElementRef::new(),
+            row_notice_btn_focus: ElementRef::new(),
+            row_notice_link_focus: ElementRef::new(),
+            undo_focus: ElementRef::new(),
         }
     }
 
@@ -160,6 +226,7 @@ impl Component for SettingsApp {
         match msg {
             Msg::SelectPage(Some(tag)) => {
                 self.page = Page::from_tag(&tag).unwrap_or(Page::General);
+                self.clear_snap_focus();
                 self.model.refresh_hardware();
                 match self.page {
                     Page::Snap => self.model.refresh_conflicts(),
@@ -220,15 +287,60 @@ impl Component for SettingsApp {
             Msg::SetBand(v) => self.model.save_and_notify(|s| s.snap.band = v.round() as i32),
             Msg::EditLayout(device) => self.model.notify_tray(&TrayCommand::EditLayout { device }),
             Msg::ResetLayout(device) => self.model.reset_layout(&device),
-            Msg::CopyLayout { from, to } => self.model.copy_layout(&from, &to),
-            Msg::CopyGrid(source) => self.model.copy_grid_to_clipboard(&source),
-            Msg::PasteGrid(device) => self.model.paste_grid(&device),
-            Msg::ApplyPaste => self.model.apply_paste(),
-            Msg::CancelPaste => self.model.cancel_paste(),
-            Msg::UndoGrid => self.model.undo_grid(),
-            Msg::DismissUndo => self.model.undo = None,
-            Msg::DismissRowNotice => self.model.row_notice = None,
-            Msg::ImportLayouts => self.model.import_layouts(),
+            Msg::CopyLayout { from, to } => {
+                self.model.copy_layout(&from, &to);
+                if self.model.undo.is_some() {
+                    self.request_snap_focus(SnapFocusTarget::Undo, 80, context);
+                } else if let Some(target) = self.row_notice_focus_target() {
+                    self.request_snap_focus(target, 80, context);
+                }
+            }
+            Msg::CopyGrid(source) => {
+                self.model.copy_grid_to_clipboard(&source);
+                if let Some(target) = self.row_notice_focus_target() {
+                    self.request_snap_focus(target, 80, context);
+                }
+            }
+            Msg::PasteGrid(device) => {
+                self.model.paste_grid(&device);
+                if self.model.pending_paste.is_some() {
+                    self.request_snap_focus(SnapFocusTarget::PasteConfirm, 80, context);
+                } else if let Some(target) = self.row_notice_focus_target() {
+                    self.request_snap_focus(target, 80, context);
+                }
+            }
+            Msg::ApplyPaste => {
+                self.model.apply_paste();
+                if self.model.undo.is_some() {
+                    self.request_snap_focus(SnapFocusTarget::Undo, 80, context);
+                } else if let Some(target) = self.row_notice_focus_target() {
+                    self.request_snap_focus(target, 80, context);
+                }
+            }
+            Msg::CancelPaste => {
+                self.model.cancel_paste();
+                self.clear_snap_focus();
+            }
+            Msg::UndoGrid => {
+                self.model.undo_grid();
+                if let Some(target) = self.row_notice_focus_target() {
+                    self.request_snap_focus(target, 80, context);
+                }
+            }
+            Msg::DismissUndo => {
+                self.model.undo = None;
+                self.clear_snap_focus();
+            }
+            Msg::DismissRowNotice => {
+                self.model.row_notice = None;
+                self.clear_snap_focus();
+            }
+            Msg::ImportLayouts => {
+                self.model.import_layouts();
+                if self.model.import_export_notice.is_some() {
+                    self.request_snap_focus(SnapFocusTarget::ImportExport, 80, context);
+                }
+            }
             Msg::ImportConflictChoice(res) => {
                 let strategy = match res {
                     ContentDialogResult::Primary => Some(ImportConflict::Duplicate),
@@ -236,12 +348,32 @@ impl Component for SettingsApp {
                     _ => None,
                 };
                 self.model.resolve_import(strategy);
+                if self.model.import_export_notice.is_some() {
+                    // Let ContentDialog finish closing and restoring focus before moving focus to the bar.
+                    self.request_snap_focus(SnapFocusTarget::ImportExport, 120, context);
+                }
             }
-            Msg::ExportAllLayouts => self.model.export_all_layouts(),
-            Msg::DismissImportExportNotice => self.model.import_export_notice = None,
+            Msg::ExportAllLayouts => {
+                self.model.export_all_layouts();
+                if self.model.import_export_notice.is_some() {
+                    self.request_snap_focus(SnapFocusTarget::ImportExport, 80, context);
+                }
+            }
+            Msg::DismissImportExportNotice => {
+                self.model.import_export_notice = None;
+                self.clear_snap_focus();
+            }
             Msg::ToggleImportExportDetails(open) => {
                 if let Some(n) = self.model.import_export_notice.as_mut() {
                     n.details_open = open;
+                }
+            }
+            Msg::FocusSnapFeedback(seq) => {
+                if self.page == Page::Snap
+                    && self.snap_focus_seq == seq
+                    && let Some(target) = self.snap_focus_target.take()
+                {
+                    self.apply_snap_focus(target);
                 }
             }
             Msg::ToggleScreenshot(on) => {
@@ -351,6 +483,24 @@ impl Component for SettingsApp {
         cx.use_effect("settings-clamp-work-area", (), move || {
             if let Some(hwnd) = plat_flyout::find_own_window_by_title(SETTINGS_WINDOW_TITLE) {
                 let _ = plat_flyout::clamp_window_to_monitor_work_area(hwnd);
+            }
+            None
+        });
+        let snap_focus_target = (self.page == Page::Snap).then_some(self.snap_focus_target).flatten();
+        let ie_ref = self.import_export_focus.clone();
+        let paste_ref = self.paste_apply_focus.clone();
+        let row_btn_ref = self.row_notice_btn_focus.clone();
+        let row_link_ref = self.row_notice_link_focus.clone();
+        let undo_ref = self.undo_focus.clone();
+        cx.use_effect("snap-feedback-focus", (self.page == Page::Snap, self.snap_focus_seq), move || {
+            if let Some(target) = snap_focus_target {
+                let _ = match target {
+                    SnapFocusTarget::ImportExport => ie_ref.request_focus(),
+                    SnapFocusTarget::PasteConfirm => paste_ref.request_focus(),
+                    SnapFocusTarget::RowNoticeButton => row_btn_ref.request_focus(),
+                    SnapFocusTarget::RowNoticeLink => row_link_ref.request_focus(),
+                    SnapFocusTarget::Undo => undo_ref.request_focus(),
+                };
             }
             None
         });
@@ -641,11 +791,19 @@ impl SettingsApp {
             .undo
             .as_ref()
             .filter(|u| !self.model.display_rows.iter().any(|r| !r.inactive && r.device == u.device));
+        let mut undo_ref_used = false;
+        let mut paste_ref_used = false;
+        let mut row_notice_ref_used = false;
         if let Some(entry) = orphan_undo {
-            display_cards.push(KeyedView::new("undo-orphan", undo_view(&entry.message, cx)));
+            undo_ref_used = true;
+            display_cards
+                .push(KeyedView::new("undo-orphan", undo_view(&entry.message, Some(&self.undo_focus), cx)));
         }
         for row in &self.model.display_rows {
-            let card_view = KeyedView::new(row.source.row_key(), self.display_card(row, cx));
+            let card_view = KeyedView::new(
+                row.source.row_key(),
+                self.display_card(row, &mut paste_ref_used, &mut undo_ref_used, &mut row_notice_ref_used, cx),
+            );
             if row.inactive {
                 inactive_cards.push(card_view);
             } else {
@@ -782,8 +940,7 @@ impl SettingsApp {
                     .message(n.message.clone())
                     .severity(if n.is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
                     .is_open(true)
-                    .is_closable(true)
-                    .on_closed(cx.message(Msg::DismissImportExportNotice)),
+                    .is_closable(false),
             ));
             if let Some(detail) = &n.details {
                 items.push(KeyedView::new(
@@ -808,6 +965,16 @@ impl SettingsApp {
                         ]),
                 ));
             }
+            items.push(KeyedView::new(
+                "import-export-dismiss",
+                Button::new()
+                    .element_ref(&self.import_export_focus)
+                    .style(ButtonStyle::Subtle)
+                    .automation_name("Dismiss import or export message")
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(cx.message(Msg::DismissImportExportNotice))
+                    .content("Dismiss"),
+            ));
         }
         StackPanel::new().spacing(8.0).keyed_children(items)
     }
@@ -815,7 +982,14 @@ impl SettingsApp {
     /// One display row on the Snap page: connected (thumbnail, status, Edit Layout / Reset /
     /// Copy to ▾ / Copy Grid / Paste Grid…) or inactive (greyed thumbnail, Inactive badge,
     /// Copy to ▾ / Copy Grid / reason).
-    fn display_card(&self, row: &DisplayRow, cx: &mut ViewContext<Self>) -> View {
+    fn display_card(
+        &self,
+        row: &DisplayRow,
+        paste_ref_used: &mut bool,
+        undo_ref_used: &mut bool,
+        row_notice_ref_used: &mut bool,
+        cx: &mut ViewContext<Self>,
+    ) -> View {
         let m = &self.model;
         let row_key = row.source.row_key();
         let mut items: Vec<KeyedView> = Vec::new();
@@ -1000,32 +1174,60 @@ impl SettingsApp {
         }
 
         if let Some(p) = m.pending_paste.as_ref().filter(|p| !row.inactive && p.device == row.device) {
-            items.push(KeyedView::new("paste-confirm", paste_confirmation(p, cx)));
+            let apply_ref = if !*paste_ref_used {
+                *paste_ref_used = true;
+                Some(&self.paste_apply_focus)
+            } else {
+                None
+            };
+            items.push(KeyedView::new("paste-confirm", paste_confirmation(p, apply_ref, cx)));
         }
         if let Some(entry) = m.undo.as_ref().filter(|u| !row.inactive && u.device == row.device) {
-            items.push(KeyedView::new("undo", undo_view(&entry.message, cx)));
+            let undo_ref = if !*undo_ref_used {
+                *undo_ref_used = true;
+                Some(&self.undo_focus)
+            } else {
+                None
+            };
+            items.push(KeyedView::new("undo", undo_view(&entry.message, undo_ref, cx)));
         }
         if let Some(n) = m.row_notice.as_ref().filter(|n| n.row_key == row_key) {
+            let attach_ref = !*row_notice_ref_used;
+            *row_notice_ref_used = true;
             let bar = InfoBar::new()
                 .automation_name(if n.is_err { "Grid problem" } else { "Grid copied" })
                 .message(n.text.clone())
                 .severity(if n.is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
                 .is_open(true)
-                .is_closable(true)
-                .on_closed(cx.message(Msg::DismissRowNotice));
-            let notice_view: View = if let Some((label, url)) = &n.link {
-                StackPanel::new().spacing(4.0).children((
-                    bar,
-                    HyperlinkButton::new()
-                        .automation_name(label.clone())
-                        .horizontal_alignment(HorizontalAlignment::Left)
-                        .on_click(cx.message(Msg::OpenUrl(url.clone())))
-                        .content(label.clone())
-                        .tooltip(url.clone()),
-                ))
-            } else {
-                bar.into()
-            };
+                .is_closable(false);
+            let mut notice_actions: Vec<KeyedView> = Vec::new();
+            if let Some((label, url)) = &n.link {
+                let mut link_btn = HyperlinkButton::new()
+                    .automation_name(label.clone())
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(cx.message(Msg::OpenUrl(url.clone())));
+                if attach_ref {
+                    link_btn = link_btn.element_ref(&self.row_notice_link_focus);
+                }
+                notice_actions
+                    .push(KeyedView::new("link", link_btn.content(label.clone()).tooltip(url.clone())));
+            }
+            let mut dismiss_btn = Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(if n.is_err { "Dismiss grid problem" } else { "Dismiss grid message" })
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(cx.message(Msg::DismissRowNotice));
+            if attach_ref && n.link.is_none() {
+                dismiss_btn = dismiss_btn.element_ref(&self.row_notice_btn_focus);
+            }
+            notice_actions.push(KeyedView::new("dismiss", dismiss_btn.content("Dismiss")));
+            let notice_view = StackPanel::new().spacing(4.0).children((
+                bar,
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .keyed_children(notice_actions),
+            ));
             items.push(KeyedView::new("row-notice", notice_view));
         }
         card(StackPanel::new().spacing(8.0).keyed_children(items))
@@ -1623,6 +1825,7 @@ impl SettingsApp {
             StackPanel::new().spacing(2.0).vertical_alignment(VerticalAlignment::Center).children((
                 TextBlock::new().text("Newborg Win Utils").font_size(18.0).font_weight(FontWeight::SEMI_BOLD),
                 TextBlock::new().text(features::version_line(newborg_core::VERSION)).font_size(13.0),
+                TextBlock::new().text(features::build_line(newborg_core::BUILD_COMMIT)).font_size(12.0),
                 TextBlock::new().text(features::LICENCE_LINE).font_size(12.0),
             ));
         let identity_content: View = if let Some(png_bytes) = &self.model.app_glyph {
@@ -1884,7 +2087,11 @@ fn inactive_badge() -> View {
 
 /// Inline confirmation for a pasted grid (Mac PasteGridSheet rows & preview, kept inline so the
 /// tray and the rest of the window stay usable).
-fn paste_confirmation(p: &PendingPaste, cx: &mut ViewContext<SettingsApp>) -> View {
+fn paste_confirmation(
+    p: &PendingPaste,
+    apply_focus: Option<&ElementRef<Button>>,
+    cx: &mut ViewContext<SettingsApp>,
+) -> View {
     let l = &p.plan.layout;
     let source = layout_rows::paste_source_line(&p.source_name, p.source_platform.as_deref());
     let layout_line = layout_rows::layout_line(l);
@@ -1936,14 +2143,17 @@ fn paste_confirmation(p: &PendingPaste, cx: &mut ViewContext<SettingsApp>) -> Vi
         "replace",
         TextBlock::new().text(replace_line).font_size(12.0).text_wrapping(TextWrapping::Wrap),
     ));
+    let mut apply_btn = Button::new()
+        .automation_name("Apply grid")
+        .style(ButtonStyle::Accent)
+        .on_click(cx.message(Msg::ApplyPaste));
+    if let Some(r) = apply_focus {
+        apply_btn = apply_btn.element_ref(r);
+    }
     rows.push(KeyedView::new(
         "buttons",
         StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-            Button::new()
-                .automation_name("Apply grid")
-                .style(ButtonStyle::Accent)
-                .on_click(cx.message(Msg::ApplyPaste))
-                .content("Apply"),
+            apply_btn.content("Apply"),
             Button::new()
                 .automation_name("Cancel pasted grid")
                 .on_click(cx.message(Msg::CancelPaste))
@@ -1967,7 +2177,18 @@ fn paste_meta_row(label: &str, value: &str) -> View {
 }
 
 /// Success notice after a grid was applied, with the one-shot Undo.
-fn undo_view(message: &str, cx: &mut ViewContext<SettingsApp>) -> View {
+fn undo_view(
+    message: &str,
+    undo_focus: Option<&ElementRef<Button>>,
+    cx: &mut ViewContext<SettingsApp>,
+) -> View {
+    let mut undo_btn = Button::new()
+        .automation_name("Undo grid change")
+        .horizontal_alignment(HorizontalAlignment::Left)
+        .on_click(cx.message(Msg::UndoGrid));
+    if let Some(r) = undo_focus {
+        undo_btn = undo_btn.element_ref(r);
+    }
     StackPanel::new().spacing(8.0).children((
         InfoBar::new()
             .automation_name("Grid applied")
@@ -1977,11 +2198,7 @@ fn undo_view(message: &str, cx: &mut ViewContext<SettingsApp>) -> View {
             .is_open(true)
             .is_closable(true)
             .on_closed(cx.message(Msg::DismissUndo)),
-        Button::new()
-            .automation_name("Undo grid change")
-            .horizontal_alignment(HorizontalAlignment::Left)
-            .on_click(cx.message(Msg::UndoGrid))
-            .content("Undo"),
+        undo_btn.content("Undo"),
     ))
 }
 
