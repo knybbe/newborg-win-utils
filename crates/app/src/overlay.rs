@@ -8,9 +8,7 @@ use newborg_core::layout::Zone;
 use newborg_core::raster::{Canvas, Color};
 use newborg_core::selection::ZoneSelection;
 use newborg_platform::gdi::{draw_text_on_canvas, TextAlign};
-use newborg_platform::layered::{
-    create_clickthrough_overlay, create_nonactivating_layered, LayeredSurface,
-};
+use newborg_platform::layered::{create_clickthrough_overlay, create_nonactivating_layered, LayeredSurface};
 use newborg_platform::messages::WM_NB_UNDO_DUO;
 use newborg_platform::util::lparam_point;
 use newborg_platform::window::wm::{
@@ -379,13 +377,14 @@ impl IdentifyOverlays {
                 Color::WHITE,
             );
 
-            let subtitle = if ep.is_reference {
-                format!("{} (Main)", ep.name)
-            } else {
-                ep.name.clone()
-            };
+            let subtitle = if ep.is_reference { format!("{} (Main)", ep.name) } else { ep.name.clone() };
             let name_y = scale_px(16, scale) + num_h;
-            let name_rect = PixelRect::new(scale_px(18, scale), name_y, w - scale_px(36, scale), h - name_y - scale_px(14, scale));
+            let name_rect = PixelRect::new(
+                scale_px(18, scale),
+                name_y,
+                w - scale_px(36, scale),
+                h - name_y - scale_px(14, scale),
+            );
             draw_text_on_canvas(
                 &mut canvas,
                 &subtitle,
@@ -502,7 +501,8 @@ impl ActionToast {
             }
             None => {
                 let handler = Rc::new(ActionToastHandler { owner, button_rect: Cell::new(btn_rect) });
-                match create_nonactivating_layered("NewborgWinUtils.ActionToast", x, y, w, h, handler.clone()) {
+                match create_nonactivating_layered("NewborgWinUtils.ActionToast", x, y, w, h, handler.clone())
+                {
                     Ok(h) => {
                         self.hwnd = Some(h);
                         self.handler = Some(handler);

@@ -9,8 +9,8 @@ use newborg_core::duo::{
 use newborg_core::flyout::arrangement_tile_state;
 use newborg_platform::dialogs::{self, KeepRevertChoice};
 use newborg_platform::displayconfig::{DisplayConfig, Win32DisplayBackend};
-use newborg_platform::util::now_ms;
 use newborg_platform::paths;
+use newborg_platform::util::now_ms;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -31,18 +31,12 @@ pub fn tray_menu_state(st: &AppState) -> (Vec<(Arrangement, bool)>, Option<Strin
     let conn = DuoConnection::resolve(&endpoints, enrollment.as_ref());
     match conn {
         DuoConnection::Both(_, _) | DuoConnection::UpperOnly(_) | DuoConnection::LowerOnly(_) => {
-            let items = Arrangement::ALL
-                .into_iter()
-                .map(|a| (a, arrangement_tile_state(&conn, a).enabled))
-                .collect();
+            let items =
+                Arrangement::ALL.into_iter().map(|a| (a, arrangement_tile_state(&conn, a).enabled)).collect();
             (items, None)
         }
-        DuoConnection::Ambiguous => {
-            (Vec::new(), Some("The two screens report the same identity.".into()))
-        }
-        DuoConnection::NotEnrolled => {
-            (Vec::new(), Some("Set up Duo screens in Settings › Displays.".into()))
-        }
+        DuoConnection::Ambiguous => (Vec::new(), Some("The two screens report the same identity.".into())),
+        DuoConnection::NotEnrolled => (Vec::new(), Some("Set up Duo screens in Settings › Displays.".into())),
         DuoConnection::Absent => (Vec::new(), Some("Duo isn’t connected.".into())),
     }
 }
@@ -217,8 +211,7 @@ fn show_restore_undo_toast(st: &mut AppState, arrangement: Arrangement) {
     if st.monitors.is_empty() {
         st.refresh_monitors();
     }
-    let Some(mon) = st.monitors.iter().find(|m| m.is_primary).or_else(|| st.monitors.first()).cloned()
-    else {
+    let Some(mon) = st.monitors.iter().find(|m| m.is_primary).or_else(|| st.monitors.first()).cloned() else {
         return;
     };
     let msg = restored_message(arrangement);
@@ -240,9 +233,9 @@ pub fn handle_topology_settled(app: &Rc<RefCell<AppState>>) {
             AutoRestoreDecision::Evaluate(key) => {
                 let conn = DuoConnection::resolve(&endpoints, st.profiles.value.enrollment.as_ref());
                 match conn {
-                    DuoConnection::Both(_, _)
-                    | DuoConnection::UpperOnly(_)
-                    | DuoConnection::LowerOnly(_) => st.profiles.value.last_confirmed.get(&key.0).copied(),
+                    DuoConnection::Both(_, _) | DuoConnection::UpperOnly(_) | DuoConnection::LowerOnly(_) => {
+                        st.profiles.value.last_confirmed.get(&key.0).copied()
+                    }
                     _ => None,
                 }
             }

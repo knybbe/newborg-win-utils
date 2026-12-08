@@ -472,8 +472,9 @@ impl ControllerHandler {
                 Some(0)
             }
             WM_NB_MOVESIZE | WM_NB_POINTER | WM_NB_LL_STATUS | WM_NB_PONG | WM_NB_TRAY
-            | WM_NB_OPEN_SETTINGS | WM_NB_FOREGROUND | WM_NB_FLYOUT_CLOSED | WM_NB_UNDO_DUO
-            | WM_HOTKEY => Some(0),
+            | WM_NB_OPEN_SETTINGS | WM_NB_FOREGROUND | WM_NB_FLYOUT_CLOSED | WM_NB_UNDO_DUO | WM_HOTKEY => {
+                Some(0)
+            }
             _ => None,
         }
     }

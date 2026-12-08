@@ -511,7 +511,11 @@ pub fn identify_labels(endpoints: &[Endpoint]) -> Vec<(u32, String)> {
 }
 
 pub fn identify_label_for(id: u32, endpoints: &[Endpoint]) -> String {
-    identify_labels(endpoints).into_iter().find(|(eid, _)| *eid == id).map(|(_, lbl)| lbl).unwrap_or_else(|| "?".into())
+    identify_labels(endpoints)
+        .into_iter()
+        .find(|(eid, _)| *eid == id)
+        .map(|(_, lbl)| lbl)
+        .unwrap_or_else(|| "?".into())
 }
 
 /// Mac-aligned Keep / Go Back dialog wording (#41).
@@ -549,7 +553,9 @@ pub const DIAGNOSTICS_PRIVACY_NOTE: &str = "Diagnostics stay on this PC and leav
 pub fn external_screens_warning(external_count: usize) -> Option<String> {
     if external_count < 2 {
         let plural = if external_count == 1 { "" } else { "s" };
-        Some(format!("Newborg sees {external_count} external screen{plural}. Connect both Duo screens to set them up."))
+        Some(format!(
+            "Newborg sees {external_count} external screen{plural}. Connect both Duo screens to set them up."
+        ))
     } else {
         None
     }
@@ -707,8 +713,8 @@ pub fn format_display_diagnostics(
         let name = if p.friendly_name.is_empty() { "(unnamed)" } else { p.friendly_name.as_str() };
         let gdi = if p.gdi_device.is_empty() { "—" } else { p.gdi_device.as_str() };
         let edid = if p.edid_valid {
-            let pnp = crate::display::decode_edid_manufacturer(p.manufacturer_id)
-                .unwrap_or_else(|| "???".into());
+            let pnp =
+                crate::display::decode_edid_manufacturer(p.manufacturer_id).unwrap_or_else(|| "???".into());
             format!("EDID mfg 0x{:04X} ({pnp}), product 0x{:04X}", p.manufacturer_id, p.product_id)
         } else {
             "EDID unavailable".into()
@@ -736,11 +742,18 @@ pub fn format_display_diagnostics(
     for m in modes {
         match m {
             DiagModeInfo::Source { index, id, width, height, pos_x, pos_y } => {
-                lines.push(format!(
-                    "• [{index}] Source id {id} — {width}×{height} at ({pos_x}, {pos_y})"
-                ));
+                lines.push(format!("• [{index}] Source id {id} — {width}×{height} at ({pos_x}, {pos_y})"));
             }
-            DiagModeInfo::Target { index, id, active_w, active_h, total_w, total_h, vsync_num, vsync_den } => {
+            DiagModeInfo::Target {
+                index,
+                id,
+                active_w,
+                active_h,
+                total_w,
+                total_h,
+                vsync_num,
+                vsync_den,
+            } => {
                 let hz = if *vsync_den > 0 {
                     format!("{:.2} Hz", f64::from(*vsync_num) / f64::from(*vsync_den))
                 } else {
@@ -767,10 +780,7 @@ pub fn format_display_diagnostics(
         DuoConnection::Ambiguous => "Ambiguous (colliding identities)".to_string(),
     };
     lines.push(format!("• Connection: {conn_desc}"));
-    lines.push(format!(
-        "• Last confirmed: {}",
-        remembered.map(|a| a.title()).unwrap_or("none")
-    ));
+    lines.push(format!("• Last confirmed: {}", remembered.map(|a| a.title()).unwrap_or("none")));
     lines.push(format!("• Auto-restore: {}", if auto_restore { "on" } else { "off" }));
     lines.push(format!("• Top Strip offset: {top_strip_offset} px"));
     lines.join("\n")
@@ -924,10 +934,7 @@ mod tests {
         assert_eq!(g.on_settled(1_000, single.clone(), true, false), AutoRestoreDecision::Unchanged);
 
         // Duo plugged in -> evaluates once.
-        assert_eq!(
-            g.on_settled(2_000, duo.clone(), true, false),
-            AutoRestoreDecision::Evaluate(duo.clone())
-        );
+        assert_eq!(g.on_settled(2_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo.clone()));
 
         // Our own SetDisplayConfig fires WM_DISPLAYCHANGE within 4 s (e.g. Top Strip disables L).
         g.note_self_change(2_050);
@@ -946,16 +953,10 @@ mod tests {
         assert_eq!(g.on_settled(10_000, duo.clone(), true, false), AutoRestoreDecision::Unchanged);
 
         // Unplug Duo (genuinely different settled combo) -> clears guard.
-        assert_eq!(
-            g.on_settled(15_000, single.clone(), true, false),
-            AutoRestoreDecision::Evaluate(single)
-        );
+        assert_eq!(g.on_settled(15_000, single.clone(), true, false), AutoRestoreDecision::Evaluate(single));
 
         // Plug Duo in again -> evaluates once again.
-        assert_eq!(
-            g.on_settled(20_000, duo.clone(), true, false),
-            AutoRestoreDecision::Evaluate(duo)
-        );
+        assert_eq!(g.on_settled(20_000, duo.clone(), true, false), AutoRestoreDecision::Evaluate(duo));
     }
 
     #[test]
@@ -1018,8 +1019,14 @@ mod tests {
         assert_eq!(keep_dialog_countdown(12), "Going back in 12 s");
         assert_eq!(restored_message(Arrangement::Left), "Restored Left.");
         assert_eq!(saved_for_combo_message(Arrangement::Right), "Right saved for this set of screens.");
-        assert_eq!(external_screens_warning(0).as_deref(), Some("Newborg sees 0 external screens. Connect both Duo screens to set them up."));
-        assert_eq!(external_screens_warning(1).as_deref(), Some("Newborg sees 1 external screen. Connect both Duo screens to set them up."));
+        assert_eq!(
+            external_screens_warning(0).as_deref(),
+            Some("Newborg sees 0 external screens. Connect both Duo screens to set them up.")
+        );
+        assert_eq!(
+            external_screens_warning(1).as_deref(),
+            Some("Newborg sees 1 external screen. Connect both Duo screens to set them up.")
+        );
         assert_eq!(external_screens_warning(2), None);
         assert_eq!(clamp_top_strip_offset(-999), -600);
         assert_eq!(clamp_top_strip_offset(999), 600);

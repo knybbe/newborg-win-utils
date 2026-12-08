@@ -1390,57 +1390,61 @@ impl SettingsApp {
             KeyedView::new("top_hdr", section_heading_icon("Top Strip", Symbol::AlignCenter)),
             KeyedView::new(
                 "top_card",
-                card(StackPanel::new().spacing(8.0).children((
-                    Grid::new()
-                        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Pixel(64.0)])
-                        .column_spacing(12.0)
-                        .children((
-                            TextBlock::new()
-                                .grid_column(0)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .text("Horizontal offset")
-                                .font_weight(FontWeight::SEMI_BOLD),
-                            Slider::new()
-                                .grid_column(1)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .horizontal_alignment(HorizontalAlignment::Stretch)
-                                .automation_name("Top Strip horizontal offset")
-                                .minimum(f64::from(duo::TOP_STRIP_OFFSET_MIN))
-                                .maximum(f64::from(duo::TOP_STRIP_OFFSET_MAX))
-                                .step_frequency(f64::from(duo::TOP_STRIP_OFFSET_STEP))
-                                .value(f64::from(offset))
-                                .on_value_changed(cx.callback(Msg::SetTopStripOffset)),
-                            TextBlock::new()
-                                .grid_column(2)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .horizontal_alignment(HorizontalAlignment::Right)
-                                .text(format!("{offset} px")),
-                        )),
-                    TextBlock::new()
-                        .text(duo::TOP_STRIP_NOTE)
-                        .font_size(12.0)
-                        .text_wrapping(TextWrapping::Wrap),
-                ))),
+                card(
+                    StackPanel::new().spacing(8.0).children((
+                        Grid::new()
+                            .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Pixel(64.0)])
+                            .column_spacing(12.0)
+                            .children((
+                                TextBlock::new()
+                                    .grid_column(0)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .text("Horizontal offset")
+                                    .font_weight(FontWeight::SEMI_BOLD),
+                                Slider::new()
+                                    .grid_column(1)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                                    .automation_name("Top Strip horizontal offset")
+                                    .minimum(f64::from(duo::TOP_STRIP_OFFSET_MIN))
+                                    .maximum(f64::from(duo::TOP_STRIP_OFFSET_MAX))
+                                    .step_frequency(f64::from(duo::TOP_STRIP_OFFSET_STEP))
+                                    .value(f64::from(offset))
+                                    .on_value_changed(cx.callback(Msg::SetTopStripOffset)),
+                                TextBlock::new()
+                                    .grid_column(2)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .horizontal_alignment(HorizontalAlignment::Right)
+                                    .text(format!("{offset} px")),
+                            )),
+                        TextBlock::new()
+                            .text(duo::TOP_STRIP_NOTE)
+                            .font_size(12.0)
+                            .text_wrapping(TextWrapping::Wrap),
+                    )),
+                ),
             ),
             KeyedView::new("diag_hdr", section_heading_icon("Troubleshooting", Symbol::Repair)),
             KeyedView::new(
                 "diag_card",
-                card(StackPanel::new().spacing(8.0).children((
-                    StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
-                        Button::new()
-                            .automation_name("Copy Display Diagnostics")
-                            .on_click(cx.message(Msg::CopyDisplayDiagnostics))
-                            .content(copy_label),
-                        Button::new()
-                            .automation_name("Open Display settings")
-                            .on_click(cx.message(Msg::OpenDisplaySettings))
-                            .content("Open Display settings"),
+                card(
+                    StackPanel::new().spacing(8.0).children((
+                        StackPanel::new().orientation(Orientation::Horizontal).spacing(8.0).children((
+                            Button::new()
+                                .automation_name("Copy Display Diagnostics")
+                                .on_click(cx.message(Msg::CopyDisplayDiagnostics))
+                                .content(copy_label),
+                            Button::new()
+                                .automation_name("Open Display settings")
+                                .on_click(cx.message(Msg::OpenDisplaySettings))
+                                .content("Open Display settings"),
+                        )),
+                        TextBlock::new()
+                            .text(duo::DIAGNOSTICS_PRIVACY_NOTE)
+                            .font_size(12.0)
+                            .text_wrapping(TextWrapping::Wrap),
                     )),
-                    TextBlock::new()
-                        .text(duo::DIAGNOSTICS_PRIVACY_NOTE)
-                        .font_size(12.0)
-                        .text_wrapping(TextWrapping::Wrap),
-                ))),
+                ),
             ),
             KeyedView::new("screens_hdr", section_heading_icon("Detected screens", Symbol::Refresh)),
             KeyedView::new(

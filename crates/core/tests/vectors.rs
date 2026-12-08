@@ -203,8 +203,7 @@ fn duo_arrangement() {
             let p = got.unwrap();
             assert_eq!(p.origins, de(&expect["origins"]), "{c}");
             assert_eq!(p.mirrors, de(&expect["mirrors"]), "{c}");
-            let want_deact: Vec<u32> =
-                expect.get("deactivate").map(de).unwrap_or_default();
+            let want_deact: Vec<u32> = expect.get("deactivate").map(de).unwrap_or_default();
             assert_eq!(p.deactivate, want_deact, "{c}");
             assert!(p.awaiting_disconnect.is_empty());
         }
