@@ -291,8 +291,7 @@ pub fn build_snap_rows(
     }
     let connected: Vec<_> = monitors.iter().map(|m| m.key.clone()).collect();
     for d in inactive_displays(library, &connected, catalog) {
-        let compat: Vec<&MonitorInfo> =
-            monitors.iter().filter(|m| m.key.is_copy_compatible(d.key)).collect();
+        let compat: Vec<&MonitorInfo> = monitors.iter().filter(|m| m.key.is_copy_compatible(d.key)).collect();
         let compat_names: Vec<String> = compat.iter().map(|m| m.name.clone()).collect();
         let menu_labels = layout_rows::unique_menu_labels(&compat_names);
         let copy_targets: Vec<(String, String)> =
@@ -302,14 +301,8 @@ pub fn build_snap_rows(
             monitors.len(),
             &d.key.pixel_label(),
         );
-        let thumbnail = encode_thumbnail(
-            Some(d.layout),
-            d.key.pixel_width,
-            d.key.pixel_height,
-            240,
-            140,
-            thumb_inactive,
-        );
+        let thumbnail =
+            encode_thumbnail(Some(d.layout), d.key.pixel_width, d.key.pixel_height, 240, 140, thumb_inactive);
         rows.push(DisplayRow {
             source: GridSource::Saved(d.layout.id),
             device: String::new(),
@@ -333,8 +326,6 @@ pub fn build_snap_rows(
 #[derive(Clone, Debug)]
 pub struct DuoSummary {
     pub connection: DuoConnection,
-    pub available: bool,
-    pub reason: Option<String>,
     pub upper: Option<String>,
     pub lower: Option<String>,
     pub remembered: Option<Arrangement>,
@@ -345,8 +336,6 @@ impl DuoSummary {
     pub fn empty() -> Self {
         DuoSummary {
             connection: DuoConnection::NotEnrolled,
-            available: false,
-            reason: None,
             upper: None,
             lower: None,
             remembered: None,
@@ -375,8 +364,6 @@ pub fn build_duo_summary(
     if !enabled {
         return DuoSummary {
             connection: DuoConnection::Absent,
-            available: false,
-            reason: Some("Displays presets are turned off.".into()),
             upper: None,
             lower: None,
             remembered: None,
@@ -386,8 +373,6 @@ pub fn build_duo_summary(
     let Ok(cfg) = DisplayConfig::query() else {
         return DuoSummary {
             connection: DuoConnection::Absent,
-            available: false,
-            reason: Some("Could not read display configuration from Windows.".into()),
             upper: None,
             lower: None,
             remembered: None,
@@ -397,56 +382,15 @@ pub fn build_duo_summary(
     let endpoints = cfg.endpoints();
     let combo = CombinationKey::new(&endpoints).to_string();
     let remembered = profiles.last_confirmed.get(&combo).copied();
-    let enrollment =
-        profiles.enrollment.clone().or_else(|| DuoConnection::propose_enrollment(&endpoints));
+    let enrollment = profiles.enrollment.clone().or_else(|| DuoConnection::propose_enrollment(&endpoints));
     let connection = DuoConnection::resolve(&endpoints, enrollment.as_ref());
-    match &connection {
-        DuoConnection::Both(u, l) => DuoSummary {
-            available: true,
-            reason: None,
-            upper: Some(u.name.clone()),
-            lower: Some(l.name.clone()),
-            remembered,
-            connection,
-            diagrams,
-        },
-        DuoConnection::UpperOnly(u) => DuoSummary {
-            available: true,
-            reason: None,
-            upper: Some(u.name.clone()),
-            lower: None,
-            remembered,
-            connection,
-            diagrams,
-        },
-        DuoConnection::LowerOnly(l) => DuoSummary {
-            available: true,
-            reason: None,
-            upper: None,
-            lower: Some(l.name.clone()),
-            remembered,
-            connection,
-            diagrams,
-        },
-        DuoConnection::Ambiguous => DuoSummary {
-            available: false,
-            reason: Some(flyout::duo_connection_text(&connection, remembered)),
-            upper: None,
-            lower: None,
-            remembered,
-            connection,
-            diagrams,
-        },
-        DuoConnection::NotEnrolled | DuoConnection::Absent => DuoSummary {
-            available: false,
-            reason: Some(flyout::duo_connection_text(&connection, remembered)),
-            upper: None,
-            lower: None,
-            remembered,
-            connection,
-            diagrams,
-        },
-    }
+    let (upper, lower) = match &connection {
+        DuoConnection::Both(u, l) => (Some(u.name.clone()), Some(l.name.clone())),
+        DuoConnection::UpperOnly(u) => (Some(u.name.clone()), None),
+        DuoConnection::LowerOnly(l) => (None, Some(l.name.clone())),
+        DuoConnection::Ambiguous | DuoConnection::NotEnrolled | DuoConnection::Absent => (None, None),
+    };
+    DuoSummary { connection, upper, lower, remembered, diagrams }
 }
 
 pub struct SettingsModel {
@@ -756,7 +700,8 @@ impl SettingsModel {
             self.pending_paste = None;
         }
 
-        self.duo = build_duo_summary(&self.profiles.value, self.settings.value.displays.enabled, self.accent, dark);
+        self.duo =
+            build_duo_summary(&self.profiles.value, self.settings.value.displays.enabled, self.accent, dark);
     }
 
     pub fn save_and_notify(&mut self, mutate: impl FnOnce(&mut AppSettings)) {

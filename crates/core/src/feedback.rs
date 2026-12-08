@@ -53,13 +53,15 @@ pub fn capture_message(width: u32, height: u32, saved: bool) -> String {
 /// Parses the two custom size fields (whitespace allowed). `None` when either is not a whole
 /// number in `MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE`.
 pub fn parse_custom_size(width: &str, height: &str) -> Option<(i32, i32)> {
-    let parse = |s: &str| s.trim().parse::<i32>().ok().filter(|v| (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(v));
+    let parse =
+        |s: &str| s.trim().parse::<i32>().ok().filter(|v| (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(v));
     Some((parse(width)?, parse(height)?))
 }
 
 /// True when a custom size may be applied.
 pub fn custom_size_ok(width: i32, height: i32) -> bool {
-    (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(&width) && (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(&height)
+    (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(&width)
+        && (MIN_CUSTOM_SIZE..=MAX_CUSTOM_SIZE).contains(&height)
 }
 
 /// The two feedback sounds (Mac system sounds 1057 and 1108).
@@ -111,7 +113,10 @@ mod tests {
             resize_message(&t, &PixelRect::new(0, 0, 1600, 1080)),
             "The app kept the window at 1600 × 1080 px."
         );
-        assert_eq!(snap_limited_message(&PixelRect::new(0, 0, 800, 600)), "This app limits its size to 800 × 600 px");
+        assert_eq!(
+            snap_limited_message(&PixelRect::new(0, 0, 800, 600)),
+            "This app limits its size to 800 × 600 px"
+        );
         assert_eq!(capture_message(800, 600, false), "Copied 800 × 600 px to the clipboard.");
         assert!(capture_message(800, 600, true).starts_with("Copied 800 × 600 px to the clipboard"));
     }

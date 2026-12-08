@@ -257,7 +257,11 @@ fn spawn_exe_with_args(exe: &std::path::Path, args: &str) -> Result<(), String> 
     use std::os::windows::ffi::OsStrExt;
     let app: Vec<u16> = exe.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // Command line must be writable and starts with the quoted program path.
-    let line = if args.is_empty() { format!("\"{}\"", exe.display()) } else { format!("\"{}\" {args}", exe.display()) };
+    let line = if args.is_empty() {
+        format!("\"{}\"", exe.display())
+    } else {
+        format!("\"{}\" {args}", exe.display())
+    };
     let mut cmdline: Vec<u16> = line.encode_utf16().chain(std::iter::once(0)).collect();
     let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
     let mut pi = PROCESS_INFORMATION::default();

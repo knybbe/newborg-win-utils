@@ -3,16 +3,44 @@
 #[cfg(windows)]
 mod data;
 #[cfg(windows)]
+mod flyout;
+#[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]
 fn main() {
+    use newborg_core::flyout::SettingsLaunchArgs;
     use newborg_platform::Hwnd;
     use newborg_platform::com::ComGuard;
     use newborg_platform::dialogs;
-    use newborg_platform::process::{InstanceCheck, ensure_per_monitor_v2, single_instance_settings};
+    use newborg_platform::process::{
+        InstanceCheck, ensure_per_monitor_v2, single_instance_flyout, single_instance_settings,
+    };
+    use std::time::Instant;
 
+    let start = Instant::now();
     ensure_per_monitor_v2();
+
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let launch = SettingsLaunchArgs::parse(&raw_args);
+
+    if launch.flyout {
+        let _instance = match single_instance_flyout() {
+            InstanceCheck::First(guard) => guard,
+            InstanceCheck::AlreadyRunning { .. } => return,
+        };
+        let _com = ComGuard::init_sta().ok();
+        let init = flyout::FlyoutInit {
+            icon_rect: launch.icon_rect,
+            target_hwnd: launch.target_hwnd,
+            theme: launch.theme,
+            start,
+        };
+        if let Err(err) = windows_reactor::App::run_component::<flyout::FlyoutApp>(init) {
+            data::log_flyout_line(&format!("flyout failed to start: {err}"));
+        }
+        return;
+    }
 
     let _instance = match single_instance_settings() {
         InstanceCheck::First(guard) => guard,
@@ -21,7 +49,12 @@ fn main() {
 
     let _com = ComGuard::init_sta().ok();
 
-    if let Err(err) = windows_reactor::App::run_component::<ui::SettingsApp>(()) {
+    let init = ui::SettingsInit {
+        page: launch.page.as_deref().map(ui::Page::from_tag).unwrap_or(ui::Page::General),
+        theme: launch.theme,
+    };
+
+    if let Err(err) = windows_reactor::App::run_component::<ui::SettingsApp>(init) {
         dialogs::message_box_info(
             Hwnd::NULL,
             "Newborg Win Utils Settings",

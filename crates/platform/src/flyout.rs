@@ -10,9 +10,7 @@ use newborg_core::geometry::PixelRect;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -200,13 +198,15 @@ pub fn configure_flyout_window(hwnd: Hwnd, rect: PixelRect) -> bool {
 
     // Install subclass for WA_INACTIVE close and WM_NCDESTROY cleanup.
     // SAFETY: subclassing our own window on its owning UI thread with a valid extern "system" proc.
-    let sub_ok = unsafe { SetWindowSubclass(raw, Some(flyout_subclass_proc), FLYOUT_SUBCLASS_ID, 0) }.as_bool();
+    let sub_ok =
+        unsafe { SetWindowSubclass(raw, Some(flyout_subclass_proc), FLYOUT_SUBCLASS_ID, 0) }.as_bool();
 
     // Thread-local WH_GETMESSAGE hook captures Escape even when focus is inside a XAML Island child HWND.
     unhook_escape();
-    // SAFETY: thread-local hook on GetCurrentThreadId() requires no DLL and only sees our own thread.
-    if let Ok(hook) = unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(flyout_getmsg_proc), None, GetCurrentThreadId()) }
-    {
+    let hook =
+        // SAFETY: thread-local hook on GetCurrentThreadId() requires no DLL and only sees our own thread.
+        unsafe { SetWindowsHookExW(WH_GETMESSAGE, Some(flyout_getmsg_proc), None, GetCurrentThreadId()) };
+    if let Ok(hook) = hook {
         GETMSG_HOOK.store(hook.0 as isize, Ordering::Release);
     }
 

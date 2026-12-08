@@ -240,7 +240,10 @@ mod tests {
             TrayCommand::EditLayout { device: r"\\.\DISPLAY1".into() },
             TrayCommand::ApplyDuoPreset { arrangement: Arrangement::TopStrip },
             TrayCommand::CaptureRegion,
-            TrayCommand::ResizeTargetAspect { id: "16:9".into(), keep: DimensionPreservation::PreserveHeight },
+            TrayCommand::ResizeTargetAspect {
+                id: "16:9".into(),
+                keep: DimensionPreservation::PreserveHeight,
+            },
             TrayCommand::ResizeTargetPreset { id: "1080p".into() },
             TrayCommand::ResizeTargetCustom { width: 1280, height: 720 },
         ];
@@ -251,7 +254,10 @@ mod tests {
         assert!(TrayCommand::parse(&"x".repeat(MAX_MESSAGE_BYTES + 1)).is_err());
         assert_eq!(
             TrayCommand::parse(r#"{"type":"resizeTargetAspect","id":"4:3","keep":"preserveWidth"}"#),
-            Ok(TrayCommand::ResizeTargetAspect { id: "4:3".into(), keep: DimensionPreservation::PreserveWidth })
+            Ok(TrayCommand::ResizeTargetAspect {
+                id: "4:3".into(),
+                keep: DimensionPreservation::PreserveWidth
+            })
         );
     }
 }

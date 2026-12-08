@@ -152,19 +152,11 @@ pub fn anchor_flyout(
 
     let min_x = work.x + margin;
     let max_x = work.max_x() - w - margin;
-    let x = if min_x <= max_x {
-        raw_x.clamp(min_x, max_x)
-    } else {
-        work.x + (work.width - w) / 2
-    };
+    let x = if min_x <= max_x { raw_x.clamp(min_x, max_x) } else { work.x + (work.width - w) / 2 };
 
     let min_y = work.y + margin;
     let max_y = work.max_y() - h - margin;
-    let y = if min_y <= max_y {
-        raw_y.clamp(min_y, max_y)
-    } else {
-        work.y + (work.height - h) / 2
-    };
+    let y = if min_y <= max_y { raw_y.clamp(min_y, max_y) } else { work.y + (work.height - h) / 2 };
 
     PixelRect::new(x, y, w, h)
 }
@@ -179,10 +171,7 @@ pub fn flyout_height_dip(work_height_px: i32, scale_percent: u32) -> f64 {
 /// Computes the physical-pixel flyout size for a given monitor scale and work-area height.
 pub fn flyout_size_px(work_height_px: i32, scale_percent: u32) -> (i32, i32) {
     let h_dip = flyout_height_dip(work_height_px, scale_percent);
-    (
-        scale_px(FLYOUT_WIDTH_DIP.round() as i32, scale_percent),
-        scale_px(h_dip.round() as i32, scale_percent),
-    )
+    (scale_px(FLYOUT_WIDTH_DIP.round() as i32, scale_percent), scale_px(h_dip.round() as i32, scale_percent))
 }
 
 /// Picks which monitor should anchor the flyout: the one containing `icon_rect` (if valid),
@@ -305,7 +294,8 @@ pub fn duo_connection_text(conn: &DuoConnection, remembered: Option<Arrangement>
             None => "Both screens connected.".into(),
         },
         DuoConnection::Ambiguous => {
-            "The two screens report the same identity. Choose an arrangement yourself; Newborg won’t guess.".into()
+            "The two screens report the same identity. Choose an arrangement yourself; Newborg won’t guess."
+                .into()
         }
     }
 }
@@ -328,10 +318,9 @@ pub fn arrangement_tile_state(conn: &DuoConnection, arr: Arrangement) -> Arrange
             Arrangement::Tent => {
                 ArrangementTileState { enabled: false, disabled_reason: Some("Needs both screens") }
             }
-            Arrangement::TopStrip => ArrangementTileState {
-                enabled: false,
-                disabled_reason: Some("Needs both screens"),
-            },
+            Arrangement::TopStrip => {
+                ArrangementTileState { enabled: false, disabled_reason: Some("Needs both screens") }
+            }
         },
         DuoConnection::NotEnrolled | DuoConnection::Absent | DuoConnection::Ambiguous => {
             ArrangementTileState { enabled: false, disabled_reason: None }
@@ -579,10 +568,7 @@ mod tests {
 
     #[test]
     fn monitor_selection_prefers_icon_then_cursor_then_primary() {
-        let mons = [
-            (PixelRect::new(0, 0, 1920, 1080), true),
-            (PixelRect::new(1920, 0, 1920, 1080), false),
-        ];
+        let mons = [(PixelRect::new(0, 0, 1920, 1080), true), (PixelRect::new(1920, 0, 1920, 1080), false)];
         assert_eq!(pick_flyout_monitor_index(&mons, Some(PixelRect::new(3700, 1040, 24, 32)), None), Some(1));
         assert_eq!(pick_flyout_monitor_index(&mons, None, Some(PixelPoint::new(2000, 500))), Some(1));
         assert_eq!(pick_flyout_monitor_index(&mons, None, None), Some(0));
@@ -639,9 +625,18 @@ mod tests {
             duo_connection_text(&DuoConnection::Both(u.clone(), l.clone()), Some(Arrangement::Left)),
             "Both screens connected · last used Left"
         );
-        assert_eq!(duo_connection_text(&DuoConnection::Both(u.clone(), l.clone()), None), "Both screens connected.");
-        assert_eq!(duo_connection_text(&DuoConnection::UpperOnly(u.clone()), None), "Upper screen connected.");
-        assert_eq!(duo_connection_text(&DuoConnection::LowerOnly(l.clone()), None), "Lower screen connected.");
+        assert_eq!(
+            duo_connection_text(&DuoConnection::Both(u.clone(), l.clone()), None),
+            "Both screens connected."
+        );
+        assert_eq!(
+            duo_connection_text(&DuoConnection::UpperOnly(u.clone()), None),
+            "Upper screen connected."
+        );
+        assert_eq!(
+            duo_connection_text(&DuoConnection::LowerOnly(l.clone()), None),
+            "Lower screen connected."
+        );
         assert_eq!(duo_connection_text(&DuoConnection::Absent, None), "Duo isn’t connected.");
         assert!(duo_connection_text(&DuoConnection::NotEnrolled, None).starts_with("Tell Newborg"));
         assert!(duo_connection_text(&DuoConnection::Ambiguous, None).contains("same identity"));

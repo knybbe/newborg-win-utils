@@ -83,6 +83,31 @@ pub fn enumerate() -> Vec<MonitorInfo> {
     out
 }
 
+/// Fast monitor geometry enumeration without `QueryDisplayConfig` (bounds, work area, scale %,
+/// is_primary) for low-latency flyout anchoring on startup.
+pub fn enumerate_geometry(
+) -> Vec<(newborg_core::geometry::PixelRect, newborg_core::geometry::PixelRect, u32, bool)> {
+    let mut out = Vec::new();
+    for h in enumerate_handles() {
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: MONITORINFOEXW with cbSize set is the documented extended form.
+        if !unsafe { GetMonitorInfoW(h, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool() {
+            continue;
+        }
+        let (mut dx, mut dy) = (96u32, 96u32);
+        // SAFETY: valid out-pointers; failure leaves 96 DPI.
+        let _ = unsafe { GetDpiForMonitor(h, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+        let scale = render_scale_override().unwrap_or_else(|| scale_percent_from_dpi(dx));
+        let bounds = rect_from(&mi.monitorInfo.rcMonitor);
+        let work = rect_from(&mi.monitorInfo.rcWork);
+        let primary = mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0;
+        out.push((bounds, work, scale, primary));
+    }
+    out.sort_by_key(|(b, _, _, primary)| (!*primary, b.x, b.y));
+    out
+}
+
 /// The virtual screen (union of all monitors).
 pub fn virtual_screen(monitors: &[MonitorInfo]) -> newborg_core::geometry::PixelRect {
     monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).unwrap_or_default()

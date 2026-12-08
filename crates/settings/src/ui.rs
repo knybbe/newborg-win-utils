@@ -1152,24 +1152,26 @@ impl SettingsApp {
         let mut duo_card_items: Vec<KeyedView> = vec![
             KeyedView::new(
                 "duo-head",
-                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(8.0).children((
-                    StackPanel::new()
-                        .grid_column(0)
-                        .orientation(Orientation::Horizontal)
-                        .spacing(8.0)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .children((
-                            SymbolIcon::new().symbol(Symbol::Video),
-                            TextBlock::new()
-                                .text("Zenbook Duo")
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .vertical_alignment(VerticalAlignment::Center),
-                        )),
-                    Border::new()
-                        .grid_column(1)
-                        .vertical_alignment(VerticalAlignment::Center)
-                        .content(duo_badge_view(flyout::duo_badge(&duo.connection))),
-                )),
+                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(8.0).children(
+                    (
+                        StackPanel::new()
+                            .grid_column(0)
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .children((
+                                SymbolIcon::new().symbol(Symbol::Video),
+                                TextBlock::new()
+                                    .text("Zenbook Duo")
+                                    .font_weight(FontWeight::SEMI_BOLD)
+                                    .vertical_alignment(VerticalAlignment::Center),
+                            )),
+                        Border::new()
+                            .grid_column(1)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .content(duo_badge_view(flyout::duo_badge(&duo.connection))),
+                    ),
+                ),
             ),
             KeyedView::new(
                 "duo-text",
@@ -1672,7 +1674,14 @@ pub(crate) fn duo_tiles_grid(
             .border_brush(border_brush)
             .border_thickness(Thickness::uniform(border_thick))
             .corner_radius(CornerRadius::uniform(8.0))
-            .content(btn.content(StackPanel::new().spacing(4.0).padding_or_margin_zero(stack_items)));
+            .content(
+                btn.content(
+                    StackPanel::new()
+                        .spacing(4.0)
+                        .margin(Thickness::new(2.0, 4.0, 2.0, 4.0))
+                        .keyed_children(stack_items),
+                ),
+            );
         cells.push(KeyedView::new(format!("tile-{arr:?}"), tile));
     }
     Grid::new()
