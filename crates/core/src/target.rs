@@ -137,6 +137,33 @@ pub fn is_trackable_target(c: &TargetCandidate<'_>) -> bool {
     evaluate_target(c).is_ok()
 }
 
+/// One trackable top-level window in z-order (topmost first), as seen at tray-click time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZEntry {
+    pub id: u64,
+    /// `WS_EX_TOPMOST` (always-on-top band).
+    pub topmost: bool,
+}
+
+/// Picks the window the flyout / tray actions should act on.
+///
+/// `tracked` is the last window reported by `EVENT_SYSTEM_FOREGROUND`. That event is **not**
+/// raised when the user switches between two windows that share a UI thread (two Edge, Explorer,
+/// Terminal or Notepad windows), so `tracked` can be stale. Activation always raises the window to
+/// the top of its z-order band, so the first trackable window of the normal (non-topmost) band is
+/// the truth in that case. A tracked always-on-top window is kept as is, because the topmost band
+/// sits above every normal window and says nothing about which one was used last.
+///
+/// `z` lists trackable windows, topmost first; it may stop after the first normal-band window.
+pub fn choose_flyout_target(tracked: Option<u64>, z: &[ZEntry]) -> Option<u64> {
+    if let Some(t) = tracked {
+        if z.iter().any(|e| e.id == t && e.topmost) {
+            return Some(t);
+        }
+    }
+    z.iter().find(|e| !e.topmost).map(|e| e.id).or_else(|| tracked.filter(|t| z.iter().any(|e| e.id == *t)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,5 +294,40 @@ mod tests {
         let mut c = normal_window("Notepad", Some("notepad.exe"));
         c.has_positive_bounds = false;
         assert_eq!(evaluate_target(&c), Err(TargetRejectReason::EmptyBounds));
+    }
+
+    fn ze(id: u64, topmost: bool) -> ZEntry {
+        ZEntry { id, topmost }
+    }
+
+    #[test]
+    fn stale_tracked_loses_to_z_order_top() {
+        // Same-thread window switch: no foreground event, tracked still B, z-order top is A.
+        let z = [ze(1, false), ze(2, false)];
+        assert_eq!(choose_flyout_target(Some(2), &z), Some(1));
+        assert_eq!(choose_flyout_target(Some(1), &z), Some(1));
+    }
+
+    #[test]
+    fn tracked_missing_or_closed_uses_z_order_top() {
+        let z = [ze(7, false), ze(8, false)];
+        assert_eq!(choose_flyout_target(None, &z), Some(7));
+        assert_eq!(choose_flyout_target(Some(99), &z), Some(7));
+    }
+
+    #[test]
+    fn tracked_topmost_window_is_kept() {
+        let z = [ze(5, true), ze(1, false)];
+        assert_eq!(choose_flyout_target(Some(5), &z), Some(5));
+        // A topmost window the user did not use last does not hijack the target.
+        assert_eq!(choose_flyout_target(Some(1), &z), Some(1));
+    }
+
+    #[test]
+    fn only_topmost_windows_fall_back_to_tracked() {
+        let z = [ze(5, true)];
+        assert_eq!(choose_flyout_target(Some(5), &z), Some(5));
+        assert_eq!(choose_flyout_target(None, &z), None);
+        assert_eq!(choose_flyout_target(Some(1), &[]), None);
     }
 }

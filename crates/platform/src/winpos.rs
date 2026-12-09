@@ -522,6 +522,23 @@ pub fn visible_windows(skip: &[Hwnd]) -> Vec<(Hwnd, PixelRect)> {
     st.out
 }
 
+/// Trackable top-level windows in z-order (topmost first), stopping after the first window of the
+/// normal (non-topmost) band. Input for `newborg_core::target::choose_flyout_target`.
+pub fn z_ordered_targets() -> Vec<newborg_core::target::ZEntry> {
+    let mut out = Vec::new();
+    for (h, _) in visible_windows(&[]) {
+        if !is_trackable_target(h) {
+            continue;
+        }
+        let topmost = is_topmost(h);
+        out.push(newborg_core::target::ZEntry { id: h.as_u64(), topmost });
+        if !topmost {
+            break;
+        }
+    }
+    out
+}
+
 /// True when another visible window above `h` overlaps `rect` (capture needs PrintWindow).
 pub fn is_occluded(h: Hwnd, rect: &PixelRect, skip: &[Hwnd]) -> bool {
     for (w, r) in visible_windows(skip) {

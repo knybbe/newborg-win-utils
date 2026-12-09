@@ -314,9 +314,14 @@ impl AppState {
     /// re-query `GetForegroundWindow`, so clicking the tray icon or overflow popup cannot swap the
     /// target out from under the user.
     pub fn tracked_target_window(&self, for_capture: bool) -> Option<Hwnd> {
-        self.last_foreground_target.filter(|&h| {
-            winpos::is_trackable_target(h) && (for_capture || winpos::unsnappable_reason(h).is_none())
-        })
+        // The foreground event is not raised when switching between two windows of the same UI
+        // thread (e.g. two Edge or Explorer windows), so the event-tracked window is checked
+        // against the z-order (activation raises a window) before it is used.
+        let tracked = self.last_foreground_target.filter(|&h| winpos::is_trackable_target(h));
+        let z = winpos::z_ordered_targets();
+        let chosen = newborg_core::target::choose_flyout_target(tracked.map(|h| h.as_u64()), &z)
+            .map(Hwnd::from_u64)?;
+        (for_capture || winpos::unsnappable_reason(chosen).is_none()).then_some(chosen)
     }
 
     /// Resolves the target window for hotkey / flyout actions: prefers the live foreground window
