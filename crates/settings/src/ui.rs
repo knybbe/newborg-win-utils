@@ -578,7 +578,11 @@ impl Component for SettingsApp {
             ));
         }
 
+        let pinned: Vec<KeyedView> =
+            if self.page == Page::Snap { self.snap_feedback(cx) } else { Vec::new() };
+        let has_pinned = !pinned.is_empty();
         let scroller = ScrollViewer::new()
+            .grid_row(1)
             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
             .content(
@@ -600,7 +604,29 @@ impl Component for SettingsApp {
             .on_selected_tag_changed(cx.callback(Msg::SelectPage))
             .slots([
                 SlotView::collection(NavigationViewSlot::MenuItems, nav_items),
-                SlotView::new(NavigationViewSlot::Content, scroller),
+                SlotView::new(
+                    NavigationViewSlot::Content,
+                    Grid::new().rows([GridLength::Auto, GridLength::Star(1.0)]).children((
+                        ScrollViewer::new()
+                            .grid_row(0)
+                            .max_height(250.0)
+                            .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
+                            .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
+                            .content(
+                                StackPanel::new()
+                                    .spacing(8.0)
+                                    .margin(if has_pinned {
+                                        Thickness::new(24.0, 12.0, 24.0, 0.0)
+                                    } else {
+                                        Thickness::uniform(0.0)
+                                    })
+                                    .max_width(760.0)
+                                    .horizontal_alignment(HorizontalAlignment::Stretch)
+                                    .keyed_children(pinned),
+                            ),
+                        scroller,
+                    )),
+                ),
             ])
     }
 }
@@ -778,35 +804,18 @@ impl SettingsApp {
         StackPanel::new().spacing(8.0).keyed_children(items)
     }
 
-    fn view_snap(&self, cx: &mut ViewContext<Self>) -> View {
-        let snap = &self.model.settings.value.snap;
-        let mod_idx = SnapModifier::ALL.iter().position(|&m| m == snap.modifier).unwrap_or(0);
-        let mod_labels: Vec<String> = SnapModifier::ALL.iter().map(|m| m.label().to_string()).collect();
-
-        let mut display_cards: Vec<KeyedView> = Vec::new();
-        let mut inactive_cards: Vec<KeyedView> = Vec::new();
-        // The undo notice sits in its screen's row; if that screen is gone, above the list.
-        let orphan_undo = self
-            .model
-            .undo
-            .as_ref()
-            .filter(|u| !self.model.display_rows.iter().any(|r| !r.inactive && r.device == u.device));
-        if let Some(entry) = orphan_undo {
-            display_cards
-                .push(KeyedView::new("undo-orphan", undo_view(&entry.message, Some(&self.undo_focus), cx)));
-        }
-        // N1: Snap feedback (paste preview, undo, row notices) is shown at the top of the Layouts
-        // list, right under the "Layouts" heading, so it is visible in the default window without
-        // scrolling. Inside the screen cards it landed below the fold.
-
+    /// N1: Snap feedback (paste preview, undo, row notices) is pinned above the scrolling page
+    /// so it is always fully visible, wherever the user had scrolled when they clicked.
+    fn snap_feedback(&self, cx: &mut ViewContext<Self>) -> Vec<KeyedView> {
+        let mut feedback: Vec<KeyedView> = Vec::new();
         if let Some(p) = self.model.pending_paste.as_ref() {
-            display_cards.push(KeyedView::new(
+            feedback.push(KeyedView::new(
                 "paste-confirm",
                 paste_confirmation(p, Some(&self.paste_apply_focus), cx),
             ));
         }
-        if let Some(entry) = self.model.undo.as_ref().filter(|_| orphan_undo.is_none()) {
-            display_cards.push(KeyedView::new("undo", undo_view(&entry.message, Some(&self.undo_focus), cx)));
+        if let Some(entry) = self.model.undo.as_ref() {
+            feedback.push(KeyedView::new("undo", undo_view(&entry.message, Some(&self.undo_focus), cx)));
         }
         if let Some(n) = self.model.row_notice.as_ref() {
             let bar = InfoBar::new()
@@ -828,22 +837,40 @@ impl SettingsApp {
             let mut dismiss_btn = Button::new()
                 .style(ButtonStyle::Subtle)
                 .automation_name(if n.is_err { "Dismiss grid problem" } else { "Dismiss grid message" })
-                .horizontal_alignment(HorizontalAlignment::Left)
+                .grid_column(1)
+                .vertical_alignment(VerticalAlignment::Center)
                 .on_click(cx.message(Msg::DismissRowNotice));
             if n.link.is_none() {
                 dismiss_btn = dismiss_btn.element_ref(&self.row_notice_btn_focus);
             }
-            notice_actions.push(KeyedView::new("dismiss", dismiss_btn.content("Dismiss")));
-            let notice_view = StackPanel::new().spacing(4.0).children((
-                bar,
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .keyed_children(notice_actions),
-            ));
-            display_cards.push(KeyedView::new("row-notice", notice_view));
+            // Dismiss sits on the bar's own row so the whole notice is one short strip.
+            let bar_row = Grid::new()
+                .columns([GridLength::Star(1.0), GridLength::Auto])
+                .column_spacing(8.0)
+                .children((bar.grid_column(0), dismiss_btn.content("Dismiss")));
+            let notice_view = StackPanel::new().spacing(4.0).keyed_children(vec![
+                KeyedView::new("bar", bar_row),
+                KeyedView::new(
+                    "actions",
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(8.0)
+                        .keyed_children(notice_actions),
+                ),
+            ]);
+            feedback.push(KeyedView::new("row-notice", notice_view));
         }
 
+        feedback
+    }
+
+    fn view_snap(&self, cx: &mut ViewContext<Self>) -> View {
+        let snap = &self.model.settings.value.snap;
+        let mod_idx = SnapModifier::ALL.iter().position(|&m| m == snap.modifier).unwrap_or(0);
+        let mod_labels: Vec<String> = SnapModifier::ALL.iter().map(|m| m.label().to_string()).collect();
+
+        let mut display_cards: Vec<KeyedView> = Vec::new();
+        let mut inactive_cards: Vec<KeyedView> = Vec::new();
         for row in &self.model.display_rows {
             let card_view = KeyedView::new(row.source.row_key(), self.display_card(row, cx));
             if row.inactive {
@@ -2089,25 +2116,29 @@ fn paste_confirmation(
                 .text_wrapping(TextWrapping::Wrap),
         )),
     )];
+    let meta = StackPanel::new().spacing(3.0).children((
+        paste_meta_row("From", &source),
+        paste_meta_row("Size", &p.source_size),
+        paste_meta_row("Layout", &layout_line),
+    ));
+    // The preview sits beside the details so the pinned card stays short.
     if let Some(png_bytes) = &p.thumbnail {
         rows.push(KeyedView::new(
-            "thumb",
-            Image::new()
-                .source_data(EncodedImage::new(png_bytes.clone()))
-                .width(180.0)
-                .height(105.0)
-                .stretch(Stretch::Uniform)
-                .horizontal_alignment(HorizontalAlignment::Left),
+            "preview",
+            Grid::new().columns([GridLength::Auto, GridLength::Star(1.0)]).column_spacing(12.0).children((
+                Image::new()
+                    .grid_column(0)
+                    .source_data(EncodedImage::new(png_bytes.clone()))
+                    .width(150.0)
+                    .height(88.0)
+                    .stretch(Stretch::Uniform)
+                    .vertical_alignment(VerticalAlignment::Top),
+                Border::new().grid_column(1).content(meta),
+            )),
         ));
+    } else {
+        rows.push(KeyedView::new("meta", meta));
     }
-    rows.push(KeyedView::new(
-        "meta",
-        StackPanel::new().spacing(3.0).children((
-            paste_meta_row("From", &source),
-            paste_meta_row("Size", &p.source_size),
-            paste_meta_row("Layout", &layout_line),
-        )),
-    ));
     if p.plan.adjusted {
         rows.push(KeyedView::new(
             "adjusted",
@@ -2163,13 +2194,15 @@ fn undo_view(
 ) -> View {
     let mut undo_btn = Button::new()
         .automation_name("Undo grid change")
-        .horizontal_alignment(HorizontalAlignment::Left)
+        .grid_column(1)
+        .vertical_alignment(VerticalAlignment::Center)
         .on_click(cx.message(Msg::UndoGrid));
     if let Some(r) = undo_focus {
         undo_btn = undo_btn.element_ref(r);
     }
-    StackPanel::new().spacing(8.0).children((
+    Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(8.0).children((
         InfoBar::new()
+            .grid_column(0)
             .automation_name("Grid applied")
             .title("Grid applied")
             .message(message.to_string())
