@@ -909,24 +909,9 @@ impl SettingsApp {
     }
 
     fn view_import_export_bar(&self, cx: &mut ViewContext<Self>, has_layouts: bool) -> View {
-        let mut items: Vec<KeyedView> = vec![KeyedView::new(
-            "buttons",
-            StackPanel::new()
-                .orientation(Orientation::Horizontal)
-                .spacing(8.0)
-                .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
-                .children((
-                    Button::new()
-                        .automation_name("Import layouts")
-                        .on_click(cx.message(Msg::ImportLayouts))
-                        .content("Import…"),
-                    Button::new()
-                        .automation_name("Export all layouts")
-                        .is_enabled(has_layouts)
-                        .on_click(cx.message(Msg::ExportAllLayouts))
-                        .content("Export All…"),
-                )),
-        )];
+        // N1: the Import/Export result is shown above the Import…/Export All… buttons so it is
+        // visible without scrolling when the user clicked them at the bottom of the Snap page.
+        let mut items: Vec<KeyedView> = Vec::new();
         if let Some(n) = &self.model.import_export_notice {
             items.push(KeyedView::new(
                 "import-export-notice",
@@ -976,6 +961,24 @@ impl SettingsApp {
                     .content("Dismiss"),
             ));
         }
+        items.push(KeyedView::new(
+            "buttons",
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .margin(Thickness::new(0.0, 4.0, 0.0, 0.0))
+                .children((
+                    Button::new()
+                        .automation_name("Import layouts")
+                        .on_click(cx.message(Msg::ImportLayouts))
+                        .content("Import…"),
+                    Button::new()
+                        .automation_name("Export all layouts")
+                        .is_enabled(has_layouts)
+                        .on_click(cx.message(Msg::ExportAllLayouts))
+                        .content("Export All…"),
+                )),
+        ));
         StackPanel::new().spacing(8.0).keyed_children(items)
     }
 
@@ -1082,6 +1085,67 @@ impl SettingsApp {
         };
         items.push(KeyedView::new("header", header));
 
+        // N1: feedback (paste preview, undo, row notice) sits above the row's buttons so it is
+        // visible in the default window without scrolling when the user clicked those buttons.
+
+        if let Some(p) = m.pending_paste.as_ref().filter(|p| !row.inactive && p.device == row.device) {
+            let apply_ref = if !*paste_ref_used {
+                *paste_ref_used = true;
+                Some(&self.paste_apply_focus)
+            } else {
+                None
+            };
+            items.push(KeyedView::new("paste-confirm", paste_confirmation(p, apply_ref, cx)));
+        }
+        if let Some(entry) = m.undo.as_ref().filter(|u| !row.inactive && u.device == row.device) {
+            let undo_ref = if !*undo_ref_used {
+                *undo_ref_used = true;
+                Some(&self.undo_focus)
+            } else {
+                None
+            };
+            items.push(KeyedView::new("undo", undo_view(&entry.message, undo_ref, cx)));
+        }
+        if let Some(n) = m.row_notice.as_ref().filter(|n| n.row_key == row_key) {
+            let attach_ref = !*row_notice_ref_used;
+            *row_notice_ref_used = true;
+            let bar = InfoBar::new()
+                .automation_name(if n.is_err { "Grid problem" } else { "Grid copied" })
+                .message(n.text.clone())
+                .severity(if n.is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
+                .is_open(true)
+                .is_closable(false);
+            let mut notice_actions: Vec<KeyedView> = Vec::new();
+            if let Some((label, url)) = &n.link {
+                let mut link_btn = HyperlinkButton::new()
+                    .automation_name(label.clone())
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(cx.message(Msg::OpenUrl(url.clone())));
+                if attach_ref {
+                    link_btn = link_btn.element_ref(&self.row_notice_link_focus);
+                }
+                notice_actions
+                    .push(KeyedView::new("link", link_btn.content(label.clone()).tooltip(url.clone())));
+            }
+            let mut dismiss_btn = Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(if n.is_err { "Dismiss grid problem" } else { "Dismiss grid message" })
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(cx.message(Msg::DismissRowNotice));
+            if attach_ref && n.link.is_none() {
+                dismiss_btn = dismiss_btn.element_ref(&self.row_notice_btn_focus);
+            }
+            notice_actions.push(KeyedView::new("dismiss", dismiss_btn.content("Dismiss")));
+            let notice_view = StackPanel::new().spacing(4.0).children((
+                bar,
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .keyed_children(notice_actions),
+            ));
+            items.push(KeyedView::new("row-notice", notice_view));
+        }
+
         // Primary row actions: Edit Layout, Reset (Windows extra), Copy to ▾
         let mut primary_btns: Vec<KeyedView> = Vec::new();
         if !row.inactive {
@@ -1173,63 +1237,6 @@ impl SettingsApp {
             ));
         }
 
-        if let Some(p) = m.pending_paste.as_ref().filter(|p| !row.inactive && p.device == row.device) {
-            let apply_ref = if !*paste_ref_used {
-                *paste_ref_used = true;
-                Some(&self.paste_apply_focus)
-            } else {
-                None
-            };
-            items.push(KeyedView::new("paste-confirm", paste_confirmation(p, apply_ref, cx)));
-        }
-        if let Some(entry) = m.undo.as_ref().filter(|u| !row.inactive && u.device == row.device) {
-            let undo_ref = if !*undo_ref_used {
-                *undo_ref_used = true;
-                Some(&self.undo_focus)
-            } else {
-                None
-            };
-            items.push(KeyedView::new("undo", undo_view(&entry.message, undo_ref, cx)));
-        }
-        if let Some(n) = m.row_notice.as_ref().filter(|n| n.row_key == row_key) {
-            let attach_ref = !*row_notice_ref_used;
-            *row_notice_ref_used = true;
-            let bar = InfoBar::new()
-                .automation_name(if n.is_err { "Grid problem" } else { "Grid copied" })
-                .message(n.text.clone())
-                .severity(if n.is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
-                .is_open(true)
-                .is_closable(false);
-            let mut notice_actions: Vec<KeyedView> = Vec::new();
-            if let Some((label, url)) = &n.link {
-                let mut link_btn = HyperlinkButton::new()
-                    .automation_name(label.clone())
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .on_click(cx.message(Msg::OpenUrl(url.clone())));
-                if attach_ref {
-                    link_btn = link_btn.element_ref(&self.row_notice_link_focus);
-                }
-                notice_actions
-                    .push(KeyedView::new("link", link_btn.content(label.clone()).tooltip(url.clone())));
-            }
-            let mut dismiss_btn = Button::new()
-                .style(ButtonStyle::Subtle)
-                .automation_name(if n.is_err { "Dismiss grid problem" } else { "Dismiss grid message" })
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(cx.message(Msg::DismissRowNotice));
-            if attach_ref && n.link.is_none() {
-                dismiss_btn = dismiss_btn.element_ref(&self.row_notice_btn_focus);
-            }
-            notice_actions.push(KeyedView::new("dismiss", dismiss_btn.content("Dismiss")));
-            let notice_view = StackPanel::new().spacing(4.0).children((
-                bar,
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .keyed_children(notice_actions),
-            ));
-            items.push(KeyedView::new("row-notice", notice_view));
-        }
         card(StackPanel::new().spacing(8.0).keyed_children(items))
     }
 
