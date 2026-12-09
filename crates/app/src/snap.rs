@@ -337,8 +337,22 @@ pub fn handle_placement_verify(st: &mut AppState) {
         }
         PlacementVerdict::Clamped => {
             log::info!("window {:?} clamped to {} (target {})", pending.hwnd, actual, pending.job.target);
+            keep_clamped_window_on_work_area(st, pending.hwnd, &actual, &pending.job.target);
             st.drag.handle(DragInput::PlacementDone { window: WindowId(pending.hwnd.as_u64()) });
             finish_placement(st, &pending, &actual);
+        }
+    }
+}
+
+/// The app kept a larger (minimum) size than the zone: move it so it ends at the taskbar instead
+/// of hanging under it or off the bottom of the screen (same rule as the Mac's Dock).
+fn keep_clamped_window_on_work_area(st: &AppState, hwnd: Hwnd, actual: &PixelRect, target: &PixelRect) {
+    let c = target.center();
+    let Some(m) = monitor_at(&st.monitors, c) else { return };
+    if let Some(p) = newborg_core::placement::keep_inside_origin(actual, target, &m.work) {
+        let moved = PixelRect::new(p.x, p.y, actual.width, actual.height);
+        if let Err(e) = winpos::reapply_visible(hwnd, &moved) {
+            log::debug!("keep-inside move failed: {e}");
         }
     }
 }

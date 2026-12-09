@@ -95,6 +95,28 @@ impl PlacementJob {
     }
 }
 
+/// Where to move a window whose app kept a larger size than `target` (minimum size) so it stays
+/// on the work area instead of hanging under the taskbar / off the bottom of the screen: the
+/// target's top-left, pulled up/left just enough to keep the whole frame inside `work` (never
+/// above/left of it). `None` when it is already there (±1 px) or `work` is empty.
+pub fn keep_inside_origin(
+    actual: &PixelRect,
+    target: &PixelRect,
+    work: &PixelRect,
+) -> Option<crate::PixelPoint> {
+    if !work.is_positive() {
+        return None;
+    }
+    let x = target.min_x().min(work.max_x() - actual.width).max(work.min_x());
+    let y = target.min_y().min(work.max_y() - actual.height).max(work.min_y());
+    if (x - actual.min_x()).abs() <= PlacementJob::TOLERANCE
+        && (y - actual.min_y()).abs() <= PlacementJob::TOLERANCE
+    {
+        return None;
+    }
+    Some(crate::PixelPoint::new(x, y))
+}
+
 /// Keeps a window rectangle's relative position when moving it to another monitor's work
 /// area, scaling its size by the work-area ratio, then clamps it inside the target.
 pub fn move_to_work_area(frame: &PixelRect, from: &PixelRect, to: &PixelRect) -> PixelRect {
@@ -155,5 +177,32 @@ mod tests {
             PixelRect::new(2120, 200, 1600, 1200)
         );
         assert_eq!(center_in(&PixelRect::new(0, 0, 800, 600), &from), PixelRect::new(560, 220, 800, 600));
+    }
+
+    #[test]
+    fn clamped_tall_window_is_pulled_up_to_the_taskbar() {
+        // 1920x1080 at 100 %, taskbar 48 px: bottom zone 516 px tall, app minimum 700 px.
+        let work = PixelRect::new(0, 0, 1920, 1032);
+        let target = PixelRect::new(0, 516, 960, 516);
+        let actual = PixelRect::new(0, 516, 960, 700);
+        let p = keep_inside_origin(&actual, &target, &work).unwrap();
+        assert_eq!((p.x, p.y), (0, 332));
+        assert!(work.contains_rect(&PixelRect::new(p.x, p.y, actual.width, actual.height)));
+    }
+
+    #[test]
+    fn keep_inside_leaves_fitting_windows_and_never_goes_above_the_work_area() {
+        let work = PixelRect::new(-1920, 40, 1920, 1040); // left monitor, taskbar on top
+        let target = PixelRect::new(-1920, 40, 960, 1040);
+        assert_eq!(keep_inside_origin(&target, &target, &work), None);
+        // Wider than the zone but still on screen: stays.
+        assert_eq!(keep_inside_origin(&PixelRect::new(-1920, 40, 1200, 1040), &target, &work), None);
+        // Taller than the whole work area: top stays at the work area's top.
+        assert_eq!(keep_inside_origin(&PixelRect::new(-1920, 40, 960, 1400), &target, &work), None);
+        // Right column wider than its zone: pulled left.
+        let right = PixelRect::new(-960, 40, 960, 1040);
+        let p = keep_inside_origin(&PixelRect::new(-960, 40, 1100, 1040), &right, &work).unwrap();
+        assert_eq!((p.x, p.y), (-1100, 40));
+        assert_eq!(keep_inside_origin(&target, &target, &PixelRect::default()), None);
     }
 }
