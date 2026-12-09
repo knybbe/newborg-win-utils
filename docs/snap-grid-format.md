@@ -66,9 +66,12 @@ Pixel size different => refuse, friendly text:
 copied to a screen with the same pixel size.`
 
 Placement on the target (target usable rect `T`, source usable rect `S`):
-1. If every zone rect fits inside `T`: copy the rectangles EXACTLY (no change), `usableRect = T`.
-2. Otherwise scale proportionally from `S` to `T` on EDGES so shared edges stay shared and nothing
-   can start to overlap: for every zone, x0/x1/y0/y1 each map as
+1. If every zone rect fits inside `T` AND no zone is flush with a side of `S` that differs from the
+   same side of `T` (left: `zone.x == S.x` while `S.x != T.x`; likewise right, top, bottom): copy the
+   rectangles EXACTLY (no change), `usableRect = T`.
+2. Otherwise (including a grid that fills `S` copied to a larger or shifted `T`, which used to leave
+   a strip with no zone) scale proportionally from `S` to `T` on EDGES so shared edges stay shared and nothing
+   can start to overlap and the grid tiles `T` exactly like it tiled `S` (no gap): for every zone, x0/x1/y0/y1 each map as
    `x' = T.x + roundHalfUp((x - S.x) * T.width / S.width)` (and likewise for y with heights),
    computed with 64-bit integers (`roundHalfUp(a/b) = (2a + b) / (2b)` for a >= 0, b > 0). Zone width
    = x1' - x0'. If any scaled zone is not at least 1 px in both directions, refuse ("too small").

@@ -321,8 +321,19 @@ pub fn scale_zones(zones: &[Zone], from: &PixelRect, to: &PixelRect) -> Result<V
     Ok(out)
 }
 
-/// Places zones saved for `source_usable` into `target_usable`: exact copy when every zone fits,
-/// else proportional edge scaling. Returns the zones and whether they were adjusted. The result
+/// True when copying `zones` unchanged from usable `s` into usable `t` would leave a strip with no
+/// zone: some zone is flush with a side of `s` and that side of `t` is elsewhere (e.g. a grid that
+/// fills the desktop above a 48 px taskbar, pasted on a screen whose usable area reaches the bottom).
+pub fn flush_edges_move(zones: &[Zone], s: &PixelRect, t: &PixelRect) -> bool {
+    (s.min_x() != t.min_x() && zones.iter().any(|z| z.rect.min_x() == s.min_x()))
+        || (s.max_x() != t.max_x() && zones.iter().any(|z| z.rect.max_x() == s.max_x()))
+        || (s.min_y() != t.min_y() && zones.iter().any(|z| z.rect.min_y() == s.min_y()))
+        || (s.max_y() != t.max_y() && zones.iter().any(|z| z.rect.max_y() == s.max_y()))
+}
+
+/// Places zones saved for `source_usable` into `target_usable`: exact copy when every zone fits
+/// and no zone is flush with a usable side that moves (`flush_edges_move`), else proportional
+/// edge scaling, so the copy tiles the target exactly like the source (no overlap, no new gap). Returns the zones and whether they were adjusted. The result
 /// always validates against `target_usable` (`name` is only used for validation).
 pub fn fit_zones(
     name: &str,
@@ -330,7 +341,9 @@ pub fn fit_zones(
     source_usable: &PixelRect,
     target_usable: &PixelRect,
 ) -> Result<(Vec<Zone>, bool), GridTransferError> {
-    let (zones, adjusted) = if zones.iter().all(|z| target_usable.contains_rect(&z.rect)) {
+    let (zones, adjusted) = if zones.iter().all(|z| target_usable.contains_rect(&z.rect))
+        && !flush_edges_move(zones, source_usable, target_usable)
+    {
         (zones.to_vec(), false)
     } else {
         (scale_zones(zones, source_usable, target_usable)?, true)
@@ -598,6 +611,13 @@ mod tests {
         v.to_string()
     }
 
+    /// No overlap, all inside `area`, and together they cover it (no gap).
+    fn assert_tiles(zones: &[Zone], area: &PixelRect) {
+        assert!(no_overlaps(zones), "overlap in {zones:?}");
+        assert!(zones.iter().all(|z| area.contains_rect(&z.rect)), "outside {area}: {zones:?}");
+        assert_eq!(zones.iter().map(|z| z.rect.area()).sum::<i64>(), area.area(), "gap in {area}");
+    }
+
     fn no_overlaps(zones: &[Zone]) -> bool {
         zones.iter().enumerate().all(|(i, a)| zones[i + 1..].iter().all(|b| !a.rect.intersects(&b.rect)))
     }
@@ -767,11 +787,38 @@ mod tests {
         assert_eq!(p.layout.zones, t.layout.zones);
         assert_eq!(p.layout.display_key, lg_100());
         assert_eq!(p.layout.name, "Home");
-        // Fits inside a larger usable area too: unchanged rects, usableRect = target.
-        let p = plan_import(&t, &lg_100(), "LG", &rect(0, 0, 3840, 2160), None).unwrap();
-        assert!(!p.adjusted && !p.replaces);
-        assert_eq!(p.layout.usable_rect, rect(0, 0, 3840, 2160));
-        assert_eq!(p.layout.zones, t.layout.zones);
+        // 0.1.16: a grid that fills its usable area grows into a larger one (no 48 px strip
+        // without a zone at the bottom).
+        let full = rect(0, 0, 3840, 2160);
+        let p = plan_import(&t, &lg_100(), "LG", &full, None).unwrap();
+        assert!(p.adjusted && !p.replaces);
+        assert_eq!(p.layout.usable_rect, full);
+        assert!(p.layout.zones.iter().all(|z| z.rect.min_y() == 0 && z.rect.max_y() == 2160));
+        let xs: Vec<i32> = p.layout.zones.iter().map(|z| z.rect.min_x()).collect();
+        assert_eq!(xs, vec![0, 1280, 2560]);
+        assert_tiles(&p.layout.zones, &full);
+    }
+
+    #[test]
+    fn exact_copy_when_no_zone_touches_a_moved_side() {
+        let s = rect(0, 50, 3840, 2110);
+        let zones =
+            vec![Zone::new("a", rect(400, 300, 1500, 1200)), Zone::new("b", rect(1900, 300, 1500, 1200))];
+        let (out, adjusted) = fit_zones("x", &zones, &s, &rect(0, 0, 3840, 2112)).unwrap();
+        assert!(!adjusted);
+        assert_eq!(out, zones);
+    }
+
+    #[test]
+    fn mac_grid_onto_shorter_menu_bar_grows_without_gap() {
+        let t = decode(GOLDEN_MAC).unwrap();
+        let target = rect(0, 25, 3840, 2135);
+        let p = plan_import(&t, &dell(), "DELL", &target, None).unwrap();
+        assert!(p.adjusted);
+        // 1055 * 2135 / 2110 = 1067.5 -> 1068 (same numbers as the Mac test).
+        assert_eq!(p.layout.zones[0].rect, rect(0, 25, 3840, 1068));
+        assert_eq!(p.layout.zones[1].rect, rect(0, 1093, 3840, 1067));
+        assert_tiles(&p.layout.zones, &target);
     }
 
     #[test]
