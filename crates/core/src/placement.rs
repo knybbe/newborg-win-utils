@@ -117,25 +117,6 @@ pub fn keep_inside_origin(
     Some(crate::PixelPoint::new(x, y))
 }
 
-/// Keeps a window rectangle's relative position when moving it to another monitor's work
-/// area, scaling its size by the work-area ratio, then clamps it inside the target.
-pub fn move_to_work_area(frame: &PixelRect, from: &PixelRect, to: &PixelRect) -> PixelRect {
-    let sx = f64::from(to.width) / f64::from(from.width.max(1));
-    let sy = f64::from(to.height) / f64::from(from.height.max(1));
-    let x = to.x + (f64::from(frame.x - from.x) * sx).round() as i32;
-    let y = to.y + (f64::from(frame.y - from.y) * sy).round() as i32;
-    let w = ((f64::from(frame.width) * sx).round() as i32).max(1);
-    let h = ((f64::from(frame.height) * sy).round() as i32).max(1);
-    PixelRect::new(x, y, w, h).clamped_into(to)
-}
-
-/// Centres a frame in a work area (shrinking it to fit).
-pub fn center_in(frame: &PixelRect, work: &PixelRect) -> PixelRect {
-    let w = frame.width.min(work.width);
-    let h = frame.height.min(work.height);
-    PixelRect::new(work.x + (work.width - w) / 2, work.y + (work.height - h) / 2, w, h)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,17 +147,6 @@ mod tests {
         assert_eq!(j.verify(&bad), PlacementVerdict::Retry);
         assert_eq!(j.verify(&bad), PlacementVerdict::Retry);
         assert_eq!(j.verify(&bad), PlacementVerdict::Clamped);
-    }
-
-    #[test]
-    fn move_between_monitors() {
-        let from = PixelRect::new(0, 0, 1920, 1040);
-        let to = PixelRect::new(1920, 0, 3840, 2080);
-        assert_eq!(
-            move_to_work_area(&PixelRect::new(100, 100, 800, 600), &from, &to),
-            PixelRect::new(2120, 200, 1600, 1200)
-        );
-        assert_eq!(center_in(&PixelRect::new(0, 0, 800, 600), &from), PixelRect::new(560, 220, 800, 600));
     }
 
     #[test]

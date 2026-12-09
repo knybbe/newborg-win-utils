@@ -473,7 +473,7 @@ pub struct SettingsModel {
     pub tray_running: bool,
     pub notice: Option<(String, bool)>,
     /// Hotkey registration results written by the tray (`hotkeys-status.json`), read on open and
-    /// when the Window Menu or Screenshot page is shown (never polled).
+    /// when the Screenshot page is shown (never polled).
     pub hotkey_status: HotkeyStatusFile,
     /// PowerToys FancyZones, if running. Detected when the window opens and whenever the Snap
     /// page is shown (never polled); the warning itself is derived from this and the current

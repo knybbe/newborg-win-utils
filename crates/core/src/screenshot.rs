@@ -158,6 +158,9 @@ impl WindowSizePreset {
     }
 }
 
+/// Title of the exact-size presets (Mac "Exact size (points)"; Windows sizes are physical px).
+pub const EXACT_SIZE_TITLE: &str = "Exact size (pixels)";
+
 /// Which dimension is kept when applying an aspect ratio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,7 +172,7 @@ pub enum DimensionPreservation {
 impl DimensionPreservation {
     pub const ALL: [DimensionPreservation; 2] = [Self::PreserveWidth, Self::PreserveHeight];
 
-    /// Window menu / Settings wording (Mac segmented-control help texts).
+    /// Settings / flyout wording (Mac segmented-control help texts).
     pub fn menu_label(self) -> &'static str {
         match self {
             Self::PreserveWidth => "Keep width, adjust height",

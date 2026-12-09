@@ -1,5 +1,5 @@
-//! Pure selection predicate for foreground target window tracking (flyout, Window Menu,
-//! and screenshot actions).
+//! Pure selection predicate for foreground target window tracking (flyout and screenshot
+//! actions).
 //!
 //! `newborg-platform::winpos` reads the Win32 window properties and feeds [`TargetCandidate`]
 //! into [`evaluate_target`] / [`is_trackable_target`], so all accept/reject rules live here

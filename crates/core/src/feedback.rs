@@ -29,7 +29,7 @@ pub fn size_differs(target: &PixelRect, actual: &PixelRect) -> bool {
     (actual.width - target.width).abs() > 1 || (actual.height - target.height).abs() > 1
 }
 
-/// Result line after a resize from the Window menu (later also the tray flyout).
+/// Result line after a resize from the tray flyout.
 pub fn resize_message(target: &PixelRect, actual: &PixelRect) -> String {
     if size_differs(target, actual) {
         format!("The app kept the window at {} × {} px.", actual.width, actual.height)

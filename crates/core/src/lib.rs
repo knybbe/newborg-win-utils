@@ -28,6 +28,7 @@ pub mod layout;
 pub mod layout_rows;
 pub mod library;
 pub mod logfile;
+pub mod menu;
 pub mod placement;
 pub mod raster;
 pub mod screenshot;
@@ -38,7 +39,6 @@ pub mod store;
 pub mod target;
 pub mod tray;
 pub mod update;
-pub mod window_menu;
 
 pub use geometry::{PixelPoint, PixelRect};
 

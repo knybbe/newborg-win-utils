@@ -173,8 +173,6 @@ pub enum TrayCommand {
     CaptureRegion,
     /// Trigger foreground window screenshot capture.
     CaptureWindow,
-    /// Show the native window menu for the foreground window.
-    ShowWindowMenu,
     /// Resize the target window to an aspect ratio (`AspectRatio::id`), keeping width or height.
     /// The target is the foreground window (the phase-B flyout passes the remembered one).
     ResizeTargetAspect { id: String, keep: DimensionPreservation },

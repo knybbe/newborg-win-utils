@@ -22,8 +22,6 @@ mod selftest;
 mod snap;
 #[cfg(windows)]
 mod state;
-#[cfg(windows)]
-mod window_menu;
 
 #[cfg(windows)]
 fn main() {

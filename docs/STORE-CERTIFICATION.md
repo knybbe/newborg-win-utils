@@ -99,9 +99,7 @@ for local sideloading and WACK testing.)
 > 2. **Screenshot:** Capture the active window (tight visible frame without shadow) or an interactive
 >    screen region (with optional aspect-ratio lock) directly to the clipboard and optionally to
 >    `Pictures\Newborg Screenshots`.
-> 3. **Window menu:** Compact native popup menu anchored near the active window's title bar for
->    Always on top, Move to display, Snap to zone, Resize presets, Center, and Window capture.
-> 4. **Displays:** Multi-monitor arrangement presets (Left, Right, Tent, Top Strip) for dual-extra-screen
+> 3. **Displays:** Multi-monitor arrangement presets (Left, Right, Tent, Top Strip) for dual-extra-screen
 >    setups (e.g. ASUS Zenbook Duo), applied with a 15-second Keep/Revert confirmation that reverts
 >    automatically if not confirmed.
 >
@@ -139,8 +137,8 @@ for local sideloading and WACK testing.)
 > 1. **Launch & Tray:** Launch *Newborg Win Utils* from Start. Confirm the four-zone icon appears
 >    in the system tray notification area (no unwanted full-screen window opens on first run).
 > 2. **Open Settings:** Click the tray icon and choose **Settings…** (or double-click the tray icon).
->    Verify the native WinUI 3 Settings window opens with General, Snap, Screenshot, Window menu,
->    Displays, and About sections, and closes cleanly while leaving the tray icon active.
+>    Verify the native WinUI 3 Settings window opens with General, Screenshot, Snap,
+>    Displays, and About & Updates sections, and closes cleanly while leaving the tray icon active.
 > 3. **Window Snapping:** Open Notepad or Explorer. Start dragging its title bar, hold **Shift**,
 >    move the cursor over a zone (and try near the border between two zones to see them combine),
 >    and release the mouse button while holding Shift. Confirm the window snaps cleanly to the zone.
@@ -151,11 +149,9 @@ for local sideloading and WACK testing.)
 > 5. **Screenshot:** Press `Ctrl+Alt+Shift+W` (window capture) or `Ctrl+Alt+Shift+R` (region
 >    capture; drag a rectangle, press `A` to cycle aspect lock, or `Esc` to cancel). Paste into Paint
 >    to confirm the image was copied to the clipboard.
-> 6. **Window Menu:** Focus any normal app window and press `Ctrl+Alt+Shift+M` (or click tray ->
->    **Window menu**). Toggle **Always on top**, try **Center on display**, or pick a **Resize** preset.
-> 7. **Displays:** In Settings -> **Displays**, verify connected monitors are listed. If fewer than
+> 6. **Displays:** In Settings -> **Displays**, verify connected monitors are listed. If fewer than
 >    2 extra displays are connected, verify Duo presets are cleanly disabled with an explanation.
-> 8. **Caps2Ctrl (optional):** In Settings -> **General** -> **Keyboard**, turn **Caps2Ctrl** on, approve the UAC
+> 7. **Caps2Ctrl (optional):** In Settings -> **General** -> **Keyboard**, turn **Caps2Ctrl** on, approve the UAC
 >    prompt, and confirm the "Sign out or restart Windows to finish turning Caps2Ctrl on." message (the change
 >    applies after sign-out). Turn it off again the same way. Declining the prompt shows "Nothing changed".
-> 9. **Quit:** Click the tray icon -> **Quit** and verify the tray icon disappears and the process exits.
+> 8. **Quit:** Click the tray icon -> **Quit** and verify the tray icon disappears and the process exits.

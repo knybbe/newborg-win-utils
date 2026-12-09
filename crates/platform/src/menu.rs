@@ -1,9 +1,9 @@
 //! Native Win32 popup menus (`CreatePopupMenu` + `TrackPopupMenuEx`) shared by the tray menu
-//! and the Window menu.
+//! and the layout editor's template menu.
 
 use crate::util::{wide, Hwnd};
 use newborg_core::geometry::PixelPoint;
-use newborg_core::window_menu::MenuItem;
+use newborg_core::menu::MenuItem;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{

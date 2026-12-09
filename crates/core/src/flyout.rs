@@ -445,24 +445,22 @@ pub fn render_arrangement_diagram(
     c
 }
 
-/// The six pages of the Settings window (navigation order), identified by the tags used for the
+/// The five pages of the Settings window (navigation order), identified by the tags used for the
 /// `--page <tag>` argument and `TrayCommand::OpenSettingsPage`. This is the single list of valid
 /// tags: anything else is rejected before it reaches a command line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
     General,
     Screenshot,
-    WindowMenu,
     Snap,
     Displays,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 6] = [
+    pub const ALL: [SettingsPage; 5] = [
         SettingsPage::General,
         SettingsPage::Screenshot,
-        SettingsPage::WindowMenu,
         SettingsPage::Snap,
         SettingsPage::Displays,
         SettingsPage::About,
@@ -472,7 +470,6 @@ impl SettingsPage {
         match self {
             Self::General => "general",
             Self::Screenshot => "screenshot",
-            Self::WindowMenu => "window_menu",
             Self::Snap => "snap",
             Self::Displays => "displays",
             Self::About => "about",
@@ -688,7 +685,9 @@ mod tests {
     #[test]
     fn settings_page_tags_are_the_six_pages() {
         let tags: Vec<&str> = SettingsPage::ALL.iter().map(|p| p.tag()).collect();
-        assert_eq!(tags, ["general", "screenshot", "window_menu", "snap", "displays", "about"]);
+        assert_eq!(tags, ["general", "screenshot", "snap", "displays", "about"]);
+        // The removed Window Menu page (0.1.16): its old tag opens Settings on the default page.
+        assert_eq!(SettingsPage::from_tag("window_menu"), None);
         for p in SettingsPage::ALL {
             assert_eq!(SettingsPage::from_tag(p.tag()), Some(p));
         }

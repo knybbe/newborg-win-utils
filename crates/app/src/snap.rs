@@ -239,12 +239,6 @@ fn apply_outputs(st: &mut AppState, outputs: newborg_core::drag::Outputs) {
     }
 }
 
-/// Applies placement with DWM border compensation and schedules 50 ms verification retries
-/// (silent; used for Move to display, Center, Snap to zone from the Window menu).
-pub fn start_placement(st: &mut AppState, hwnd: Hwnd, target: PixelRect) {
-    start_placement_with_feedback(st, hwnd, target, PlacementFeedback::Silent, None);
-}
-
 /// Applies placement with DWM border compensation, verification retries, and user feedback
 /// (Snap drag failure toasts near the pointer, or resize status toast + sound + optional capture).
 pub fn start_placement_with_feedback(

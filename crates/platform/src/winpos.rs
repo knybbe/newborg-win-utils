@@ -24,10 +24,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DrawIconEx, EnumWindows, GetAncestor, GetClassLongPtrW, GetClassNameW, GetForegroundWindow,
     GetShellWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindowVisible, IsZoomed, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    WindowFromPoint, DI_NORMAL, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE, HICON,
-    HWND_NOTOPMOST, HWND_TOPMOST, ICON_BIG, ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WM_GETICON,
-    WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WindowFromPoint, DI_NORMAL, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, GWL_STYLE, HICON, ICON_BIG,
+    ICON_SMALL, ICON_SMALL2, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SW_RESTORE, WM_GETICON, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
 };
 
 pub fn foreground_window() -> Hwnd {
@@ -214,7 +214,7 @@ pub fn is_newborg_window(h: Hwnd) -> bool {
 }
 
 /// True when `h` is a normal non-Newborg, non-shell visible top-level window that the tray should
-/// remember as the target for flyout / Window Menu / screenshot actions.
+/// remember as the target for flyout / screenshot actions.
 pub fn is_trackable_target(h: Hwnd) -> bool {
     if h.is_null() || !crate::window::is_window(h) {
         return false;
@@ -465,23 +465,6 @@ pub fn measure_insets(h: Hwnd) -> FrameInsets {
 
 pub fn is_topmost(h: Hwnd) -> bool {
     ex_style(h) & WS_EX_TOPMOST.0 != 0
-}
-
-pub fn set_topmost(h: Hwnd, on: bool) -> bool {
-    let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    // SAFETY: z-order change only.
-    unsafe {
-        SetWindowPos(
-            h.raw(),
-            Some(after),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-        )
-    }
-    .is_ok()
 }
 
 struct EnumState {

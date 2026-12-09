@@ -11,14 +11,14 @@ use newborg_core::duo::{self, Arrangement};
 use newborg_core::features::{self, Module};
 use newborg_core::flyout::{self, DuoBadgeKind, ThemeOverride};
 use newborg_core::gridtransfer::ADJUSTED_NOTE;
-use newborg_core::hotkeys::{self, HotkeyAction, WindowMenuShortcut};
+use newborg_core::hotkeys::{self, HotkeyAction};
 use newborg_core::ipc::TrayCommand;
 use newborg_core::layout_rows;
 use newborg_core::library::ImportConflict;
+use newborg_core::screenshot::EXACT_SIZE_TITLE;
 use newborg_core::screenshot::{AspectRatio, WindowSizePreset};
 use newborg_core::settings::SnapModifier;
 use newborg_core::update::{self, UpdateCheckResult};
-use newborg_core::window_menu::EXACT_SIZE_TITLE;
 use newborg_platform::process::SETTINGS_WINDOW_TITLE;
 use newborg_platform::{flyout as plat_flyout, input, monitors, paths};
 use windows_reactor::*;
@@ -102,9 +102,6 @@ pub enum Msg {
     OpenScreenshots,
     ToggleHotkey(HotkeyAction, bool),
     SetHotkeyCombo(HotkeyAction, Option<usize>),
-    // Window Menu
-    ToggleWindowMenu(bool),
-    SetWindowMenuShortcut(Option<usize>),
     RefreshHotkeyStatus,
     // Displays
     ToggleDisplays(bool),
@@ -231,7 +228,7 @@ impl Component for SettingsApp {
                 match self.page {
                     Page::Snap => self.model.refresh_conflicts(),
                     Page::General => self.model.refresh_keyboard(),
-                    Page::WindowMenu | Page::Screenshot => self.model.refresh_hotkey_status(),
+                    Page::Screenshot => self.model.refresh_hotkey_status(),
                     Page::About => self.model.refresh_diagnostics(),
                     _ => {}
                 }
@@ -244,7 +241,7 @@ impl Component for SettingsApp {
                 if module == Module::Displays {
                     self.model.refresh_hardware();
                 }
-                if matches!(module, Module::WindowMenu | Module::Screenshot | Module::Snap) {
+                if matches!(module, Module::Screenshot | Module::Snap) {
                     schedule_hotkey_status_refresh(context);
                 }
             }
@@ -408,17 +405,6 @@ impl Component for SettingsApp {
                 }
             }
             Msg::SetHotkeyCombo(_, None) => {}
-            Msg::ToggleWindowMenu(on) => {
-                self.model.save_and_notify(|s| s.window_menu.enabled = on);
-                schedule_hotkey_status_refresh(context);
-            }
-            Msg::SetWindowMenuShortcut(Some(idx)) => {
-                if let Some(&sc) = WindowMenuShortcut::ALL.get(idx) {
-                    self.model.save_and_notify(|s| s.window_menu.shortcut = sc);
-                    schedule_hotkey_status_refresh(context);
-                }
-            }
-            Msg::SetWindowMenuShortcut(None) => {}
             Msg::RefreshHotkeyStatus => self.model.refresh_hotkey_status(),
             Msg::ToggleDisplays(on) => {
                 self.model.save_and_notify(|s| s.displays.enabled = on);
@@ -508,17 +494,15 @@ impl Component for SettingsApp {
         let nav_items = [
             nav_item(Page::General, features::NAV_LABELS[0], Symbol::Setting, self.page),
             nav_item(Page::Screenshot, features::NAV_LABELS[1], Symbol::Camera, self.page),
-            nav_item(Page::WindowMenu, features::NAV_LABELS[2], Symbol::More, self.page),
-            nav_item(Page::Snap, features::NAV_LABELS[3], Symbol::TwoPage, self.page),
-            nav_item(Page::Displays, features::NAV_LABELS[4], Symbol::Video, self.page),
-            nav_item(Page::About, features::NAV_LABELS[5], Symbol::Help, self.page),
+            nav_item(Page::Snap, features::NAV_LABELS[2], Symbol::TwoPage, self.page),
+            nav_item(Page::Displays, features::NAV_LABELS[3], Symbol::Video, self.page),
+            nav_item(Page::About, features::NAV_LABELS[4], Symbol::Help, self.page),
         ];
 
         let page_content = match self.page {
             Page::General => self.view_general(cx),
             Page::Snap => self.view_snap(cx),
             Page::Screenshot => self.view_screenshot(cx),
-            Page::WindowMenu => self.view_window_menu(cx),
             Page::Displays => self.view_displays(cx),
             Page::About => self.view_about(cx),
         };
@@ -649,7 +633,6 @@ impl SettingsApp {
             .map(|module| {
                 let sym = match module {
                     Module::Screenshot => Symbol::Camera,
-                    Module::WindowMenu => Symbol::More,
                     Module::Snap => Symbol::TwoPage,
                     Module::Displays => Symbol::Video,
                 };
@@ -1415,103 +1398,6 @@ impl SettingsApp {
             card(StackPanel::new().spacing(4.0).keyed_children(preset_views)),
             section_heading_icon("Global hotkeys", Symbol::Keyboard),
             StackPanel::new().spacing(8.0).keyed_children(hotkey_cards),
-        ))
-    }
-
-    fn view_window_menu(&self, cx: &mut ViewContext<Self>) -> View {
-        let wm = &self.model.settings.value.window_menu;
-        let sc_idx = WindowMenuShortcut::ALL.iter().position(|&s| s == wm.shortcut).unwrap_or(0);
-        let sc_labels: Vec<String> = WindowMenuShortcut::ALL.iter().map(|s| s.label()).collect();
-        let active_label = wm.shortcut.label();
-        let in_use = wm.enabled && self.model.hotkey_status.in_use(HotkeyAction::WindowMenu, &active_label);
-
-        let mut card_items: Vec<KeyedView> = vec![
-            KeyedView::new(
-                "enabled",
-                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(16.0).children(
-                    (
-                        TextBlock::new()
-                            .grid_column(0)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .text("Enabled")
-                            .font_weight(FontWeight::SEMI_BOLD),
-                        Border::new()
-                            .grid_column(1)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .horizontal_alignment(HorizontalAlignment::Right)
-                            .content(
-                                ToggleSwitch::new()
-                                    .automation_name("Window Menu")
-                                    .is_on(wm.enabled)
-                                    .on_toggled(cx.callback(Msg::ToggleWindowMenu)),
-                            ),
-                    ),
-                ),
-            ),
-            KeyedView::new(
-                "shortcut",
-                Grid::new().columns([GridLength::Star(1.0), GridLength::Auto]).column_spacing(16.0).children(
-                    (
-                        TextBlock::new()
-                            .grid_column(0)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .text("Shortcut")
-                            .font_weight(FontWeight::SEMI_BOLD),
-                        Border::new()
-                            .grid_column(1)
-                            .vertical_alignment(VerticalAlignment::Center)
-                            .horizontal_alignment(HorizontalAlignment::Right)
-                            .content(
-                                ComboBox::new()
-                                    .automation_name("Window Menu shortcut")
-                                    .width(200.0)
-                                    .items_source(sc_labels)
-                                    .selected_index(sc_idx)
-                                    .on_selection_changed(cx.callback(Msg::SetWindowMenuShortcut)),
-                            ),
-                    ),
-                ),
-            ),
-        ];
-        if in_use {
-            card_items.push(KeyedView::new(
-                "in-use",
-                TextBlock::new()
-                    .text(hotkeys::SHORTCUT_IN_USE)
-                    .font_size(12.0)
-                    .foreground(Brush::Theme(ThemeBrush::SystemCritical))
-                    .text_wrapping(TextWrapping::Wrap),
-            ));
-        }
-
-        StackPanel::new().spacing(8.0).children((
-            page_header("Window Menu", "Compact action menu anchored at the foreground window's title bar."),
-            section_heading_icon("Window Menu", Symbol::More),
-            card(StackPanel::new().spacing(12.0).keyed_children(card_items)),
-            card(
-                StackPanel::new().spacing(6.0).children((
-                    TextBlock::new().text("Available actions").font_weight(FontWeight::SEMI_BOLD),
-                    TextBlock::new()
-                        .text("• Always on top (toggle with checkmark)")
-                        .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text("• Move to display (scales proportionally to target work area)")
-                        .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text("• Snap to zone (single zones and adjacent combined halves)")
-                        .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text("• Aspect ratio (13 presets, keep width or keep height)")
-                        .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text("• Exact size (pixels) and Custom size… (min 50 px)")
-                        .text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new().text("• Center on current display").text_wrapping(TextWrapping::Wrap),
-                    TextBlock::new()
-                        .text("• Capture this window (tight visible frame, no shadow)")
-                        .text_wrapping(TextWrapping::Wrap),
-                )),
-            ),
         ))
     }
 

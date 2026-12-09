@@ -1,6 +1,6 @@
 [package]
 name = "newborg-win-utils"
-description = "Newborg Win Utils: zone snapping, screenshots, window menu and display presets for Windows."
+description = "Newborg Win Utils: zone snapping, screenshots and display presets for Windows."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -7,7 +7,6 @@ use crate::editor;
 use crate::screenshot::{self, TIMER_TOAST_HIDE};
 use crate::snap::{self, TIMER_FALLBACK_POLL, TIMER_PLACEMENT_VERIFY, TIMER_SESSION};
 use crate::state::AppState;
-use crate::window_menu;
 use newborg_core::diagnostics::{
     harvest_wer_reports, MAX_SIMULATE_HANG_MS, MIN_SIMULATE_HANG_MS, WER_HARVEST_DELAY_MS,
 };
@@ -17,8 +16,8 @@ use newborg_core::flyout::SettingsPage;
 use newborg_core::health::{HealthAction, RecoveryDecision, RecoveryTarget, RecoveryTrigger};
 use newborg_core::hotkeys::{format_tray_hotkey_label, HotkeyAction};
 use newborg_core::ipc::TrayCommand;
+use newborg_core::menu::MenuItem;
 use newborg_core::raster::{draw_app_glyph, Canvas, Color};
-use newborg_core::window_menu::MenuItem;
 use newborg_platform::diagnostics::HangWatchdog;
 use newborg_platform::gdi::{create_icon_from_canvas, small_icon_size, HiconGuard};
 use newborg_platform::hotkey::HotkeySet;
@@ -54,7 +53,6 @@ const TIMER_WER_HARVEST: usize = 3;
 const CMD_TOGGLE_SNAP: u32 = 10;
 const CMD_REGION_SHOT: u32 = 11;
 const CMD_WINDOW_SHOT: u32 = 12;
-const CMD_WINDOW_MENU: u32 = 13;
 const CMD_OPEN_SETTINGS: u32 = 14;
 const CMD_QUIT: u32 = 15;
 const CMD_EDIT_DISPLAY_BASE: u32 = 100;
@@ -222,7 +220,7 @@ fn toggle_flyout(app: &Rc<RefCell<AppState>>) {
     }
 }
 
-fn build_tray_menu(st: &AppState, window_menu_target: Option<Hwnd>) -> Vec<MenuItem> {
+fn build_tray_menu(st: &AppState) -> Vec<MenuItem> {
     let mut items = Vec::new();
     items.push(MenuItem::Command {
         id: CMD_TOGGLE_SNAP,
@@ -254,7 +252,6 @@ fn build_tray_menu(st: &AppState, window_menu_target: Option<Hwnd>) -> Vec<MenuI
         id: CMD_REGION_SHOT,
         label: format_tray_hotkey_label(
             "Region screenshot",
-            None,
             &region_combo,
             st.hotkey_status(HotkeyAction::RegionCapture),
         ),
@@ -266,26 +263,11 @@ fn build_tray_menu(st: &AppState, window_menu_target: Option<Hwnd>) -> Vec<MenuI
         id: CMD_WINDOW_SHOT,
         label: format_tray_hotkey_label(
             "Window screenshot",
-            None,
             &window_combo,
             st.hotkey_status(HotkeyAction::WindowCapture),
         ),
         checked: false,
         enabled: st.settings.value.screenshot.enabled,
-    });
-    let wm_combo = st.settings.value.hotkey_combo(HotkeyAction::WindowMenu).label();
-    let wm_has_target = window_menu_target.is_some();
-    let wm_hint = (st.settings.value.window_menu.enabled && !wm_has_target).then_some("Click a window first");
-    items.push(MenuItem::Command {
-        id: CMD_WINDOW_MENU,
-        label: format_tray_hotkey_label(
-            "Window Menu",
-            wm_hint,
-            &wm_combo,
-            st.hotkey_status(HotkeyAction::WindowMenu),
-        ),
-        checked: false,
-        enabled: st.settings.value.window_menu.enabled && wm_has_target,
     });
 
     items.push(MenuItem::Separator);
@@ -323,12 +305,11 @@ fn build_tray_menu(st: &AppState, window_menu_target: Option<Hwnd>) -> Vec<MenuI
 }
 
 fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
-    let (owner, wm_target, shot_target, items) = {
+    let (owner, shot_target, items) = {
         let mut st = app.borrow_mut();
         st.refresh_monitors();
-        let wm_target = st.tracked_target_window(false);
         let shot_target = st.tracked_target_window(true);
-        (st.controller, wm_target, shot_target, build_tray_menu(&st, wm_target))
+        (st.controller, shot_target, build_tray_menu(&st))
     };
     let Some(pt) = input::cursor_pos() else { return };
     let Some(chosen) = menu::show_popup(owner, pt, &items) else { return };
@@ -353,13 +334,6 @@ fn show_tray_menu(app: &Rc<RefCell<AppState>>) {
                 screenshot::capture_window(&mut st, target);
             } else {
                 screenshot::capture_foreground_window(&mut st);
-            }
-        }
-        CMD_WINDOW_MENU => {
-            if let Some(target) = wm_target {
-                window_menu::show_for_target(app, target);
-            } else {
-                window_menu::show_for_foreground(app);
             }
         }
         CMD_OPEN_SETTINGS => open_settings(app),
@@ -443,7 +417,6 @@ fn handle_tray_command(app: &Rc<RefCell<AppState>>, cmd: TrayCommand) {
         TrayCommand::SwapDuoScreens => displays::swap_duo_screens(&mut app.borrow_mut()),
         TrayCommand::CaptureRegion => screenshot::open_region_capture(app),
         TrayCommand::CaptureWindow => screenshot::capture_tracked_window(&mut app.borrow_mut()),
-        TrayCommand::ShowWindowMenu => window_menu::show_for_foreground(app),
         TrayCommand::ResizeTargetAspect { id, keep } => {
             screenshot::resize_foreground_to_aspect(&mut app.borrow_mut(), &id, keep);
         }
@@ -755,7 +728,6 @@ impl WindowHandler for ControllerHandler {
                             screenshot::capture_foreground_window(&mut self.app.borrow_mut())
                         }
                         HotkeyAction::RegionCapture => screenshot::open_region_capture(&self.app),
-                        HotkeyAction::WindowMenu => window_menu::show_for_foreground(&self.app),
                         HotkeyAction::LayoutEditor => {
                             let mon = {
                                 let mut st = self.app.borrow_mut();

@@ -44,7 +44,7 @@
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Newborg Win Utils"
-        Description="Zone snapping, screenshots, window menu, and display presets for Windows."
+        Description="Zone snapping, screenshots, and display presets for Windows."
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

@@ -7,7 +7,7 @@ use newborg_core::duo::{self, Arrangement, DuoConnection, Endpoint};
 use newborg_core::editing::{Axis, EdgeSnapper, LayoutEditError, LayoutEditor, LayoutTemplate, ZoneEdge};
 use newborg_core::geometry::{PixelPoint, PixelRect};
 use newborg_core::layout::{LayoutDocument, Zone, ZoneLayout};
-use newborg_core::placement::{move_to_work_area, FrameInsets};
+use newborg_core::placement::FrameInsets;
 use newborg_core::screenshot::{
     aspect_target_size, calculate_adjusted_frame, region_rect, AspectRatio, DimensionPreservation, RectF,
     WindowSizePreset,
@@ -249,10 +249,8 @@ fn placement() {
         assert_eq!(i, de::<FrameInsets>(&c["expectInsets"]), "{}", name(c));
         assert_eq!(i.outer_for_visible(&de(&c["target"])), de::<PixelRect>(&c["expectOuter"]), "{}", name(c));
     }
-    for c in v["moveToWorkArea"].as_array().unwrap() {
-        let got = move_to_work_area(&de(&c["frame"]), &de(&c["from"]), &de(&c["to"]));
-        assert_eq!(got, de::<PixelRect>(&c["expect"]), "{c}");
-    }
+    // `moveToWorkArea` cases are the Mac title-bar menu's "Move to display"; Windows has no
+    // window menu since 0.1.16, so they are not checked here.
 }
 
 #[test]

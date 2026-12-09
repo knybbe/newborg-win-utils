@@ -9,24 +9,19 @@ use serde::{Deserialize, Serialize};
 pub enum HotkeyAction {
     WindowCapture,
     RegionCapture,
-    WindowMenu,
     LayoutEditor,
 }
 
 impl HotkeyAction {
-    pub const ALL: [HotkeyAction; 4] = [
-        HotkeyAction::WindowCapture,
-        HotkeyAction::RegionCapture,
-        HotkeyAction::WindowMenu,
-        HotkeyAction::LayoutEditor,
-    ];
+    pub const ALL: [HotkeyAction; 3] =
+        [HotkeyAction::WindowCapture, HotkeyAction::RegionCapture, HotkeyAction::LayoutEditor];
 
-    /// Id passed to `RegisterHotKey` (0x0000–0xBFFF for applications).
+    /// Id passed to `RegisterHotKey` (0x0000–0xBFFF for applications). 0x4E03 belonged to the
+    /// Window Menu (removed in 0.1.16) and is not reused.
     pub fn id(self) -> i32 {
         match self {
             Self::WindowCapture => 0x4E01,
             Self::RegionCapture => 0x4E02,
-            Self::WindowMenu => 0x4E03,
             Self::LayoutEditor => 0x4E04,
         }
     }
@@ -39,7 +34,6 @@ impl HotkeyAction {
         match self {
             Self::WindowCapture => "Capture window",
             Self::RegionCapture => "Capture region",
-            Self::WindowMenu => "Window Menu",
             Self::LayoutEditor => "Edit layout",
         }
     }
@@ -61,11 +55,6 @@ impl HotkeyAction {
                 HotkeyCombo { ctrl: true, alt: true, shift: true, win: false, key: 'R' },
                 HotkeyCombo { ctrl: true, alt: true, shift: true, win: false, key: 'S' },
                 HotkeyCombo { ctrl: false, alt: true, shift: true, win: true, key: 'R' },
-            ],
-            Self::WindowMenu => &[
-                HotkeyCombo { ctrl: true, alt: true, shift: true, win: false, key: 'M' },
-                HotkeyCombo { ctrl: true, alt: true, shift: true, win: false, key: ' ' },
-                HotkeyCombo { ctrl: false, alt: true, shift: false, win: true, key: 'M' },
             ],
             Self::LayoutEditor => &[
                 HotkeyCombo { ctrl: true, alt: true, shift: true, win: false, key: 'E' },
@@ -139,56 +128,37 @@ impl HotkeyCombo {
     }
 }
 
-/// Shortcut choices for the Window Menu (Mac: ⌃⌥M, ⌃⌥Space, ⌃⌥⌘M). Plain Ctrl+Alt+letter is
-/// avoided: it is AltGr on Nordic and other European layouts.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum WindowMenuShortcut {
-    #[default]
-    CtrlAltShiftM,
-    CtrlAltShiftSpace,
-    WinAltM,
-}
-
-impl WindowMenuShortcut {
-    pub const ALL: [WindowMenuShortcut; 3] = [Self::CtrlAltShiftM, Self::CtrlAltShiftSpace, Self::WinAltM];
-
-    pub fn combo(self) -> HotkeyCombo {
-        match self {
-            Self::CtrlAltShiftM => HotkeyCombo { ctrl: true, alt: true, shift: true, win: false, key: 'M' },
-            Self::CtrlAltShiftSpace => {
-                HotkeyCombo { ctrl: true, alt: true, shift: true, win: false, key: ' ' }
-            }
-            Self::WinAltM => HotkeyCombo { ctrl: false, alt: true, shift: false, win: true, key: 'M' },
-        }
-    }
-
-    pub fn label(self) -> String {
-        self.combo().label()
-    }
-
-    pub fn from_combo(combo: HotkeyCombo) -> Option<WindowMenuShortcut> {
-        Self::ALL.into_iter().find(|s| s.combo() == combo)
-    }
-}
-
-/// Formats a tray popup menu label for a hotkeyed command (`title`, optional disabled suffix such
-/// as `"Click a window first"`, and the live binding / availability status).
-pub fn format_tray_hotkey_label(
-    title: &str,
-    disabled_hint: Option<&str>,
-    combo_label: &str,
-    status: HotkeyStatus,
-) -> String {
-    let left = match disabled_hint {
-        Some(hint) => format!("{title} ({hint})"),
-        None => title.to_string(),
-    };
+/// Formats a tray popup menu label for a hotkeyed command (`title` and the live binding /
+/// availability status).
+pub fn format_tray_hotkey_label(title: &str, combo_label: &str, status: HotkeyStatus) -> String {
     match status {
-        HotkeyStatus::Registered => format!("{left}\t{combo_label}"),
-        HotkeyStatus::Unavailable => format!("{left}\t{combo_label} (unavailable)"),
-        HotkeyStatus::Disabled => left,
+        HotkeyStatus::Registered => format!("{title}\t{combo_label}"),
+        HotkeyStatus::Unavailable => format!("{title}\t{combo_label} (unavailable)"),
+        HotkeyStatus::Disabled => title.to_string(),
     }
+}
+
+/// Deserializes a map keyed by [`HotkeyAction`], skipping keys that are not (or no longer)
+/// actions — e.g. `"windowMenu"` in files written before 0.1.16 — instead of failing the file.
+pub fn lenient_action_map<'de, D, V>(d: D) -> Result<std::collections::BTreeMap<HotkeyAction, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: serde::de::DeserializeOwned,
+{
+    let raw = std::collections::BTreeMap::<String, serde_json::Value>::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let action = serde_json::from_value(serde_json::Value::String(k)).ok()?;
+            Some((action, serde_json::from_value(v).ok()?))
+        })
+        .collect())
+}
+
+/// Deserializes status entries, skipping any that don't parse (an obsolete action).
+fn lenient_entries<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<HotkeyStatusEntry>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 /// Mac wording under a shortcut that could not be registered.
@@ -208,6 +178,7 @@ pub struct HotkeyStatusEntry {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HotkeyStatusFile {
+    #[serde(deserialize_with = "lenient_entries")]
     pub entries: Vec<HotkeyStatusEntry>,
 }
 
@@ -256,35 +227,33 @@ mod tests {
     }
 
     #[test]
-    fn window_menu_shortcuts() {
-        let labels: Vec<String> = WindowMenuShortcut::ALL.iter().map(|s| s.label()).collect();
-        assert_eq!(labels, ["Ctrl+Alt+Shift+M", "Ctrl+Alt+Shift+Space", "Win+Alt+M"]);
-        assert_eq!(WindowMenuShortcut::default(), WindowMenuShortcut::CtrlAltShiftM);
-        assert_eq!(WindowMenuShortcut::CtrlAltShiftSpace.combo().virtual_key(), 0x20);
-        assert_eq!(WindowMenuShortcut::WinAltM.combo().win32_modifiers(), 0x4009);
-        // No plain Ctrl+Alt+letter (AltGr on Nordic layouts).
-        for s in WindowMenuShortcut::ALL {
-            let c = s.combo();
-            assert!(!(c.ctrl && c.alt && !c.shift && !c.win));
-        }
-    }
-
-    #[test]
     fn status_file() {
         let f = HotkeyStatusFile {
             entries: vec![HotkeyStatusEntry {
-                action: HotkeyAction::WindowMenu,
-                label: "Win+Alt+M".into(),
+                action: HotkeyAction::LayoutEditor,
+                label: "Win+Alt+E".into(),
                 status: HotkeyStatus::Unavailable,
             }],
         };
         let back = HotkeyStatusFile::parse(f.encode().as_bytes()).unwrap();
         assert_eq!(back, f);
-        assert!(back.in_use(HotkeyAction::WindowMenu, "Win+Alt+M"));
-        assert!(!back.in_use(HotkeyAction::WindowMenu, "Ctrl+Alt+Shift+M"));
-        assert!(!back.in_use(HotkeyAction::RegionCapture, "Win+Alt+M"));
+        assert!(back.in_use(HotkeyAction::LayoutEditor, "Win+Alt+E"));
+        assert!(!back.in_use(HotkeyAction::LayoutEditor, "Ctrl+Alt+Shift+E"));
+        assert!(!back.in_use(HotkeyAction::RegionCapture, "Win+Alt+E"));
         assert_eq!(HotkeyStatusFile::parse(b"junk"), None);
         assert_eq!(HotkeyStatusFile::parse(b"{}"), Some(HotkeyStatusFile::default()));
+    }
+
+    /// A status file written before 0.1.16 still reads; the Window Menu entry is dropped.
+    #[test]
+    fn status_file_from_before_window_menu_removal() {
+        let old = br#"{"entries":[
+            {"action":"windowMenu","label":"Ctrl+Alt+Shift+M","status":"unavailable"},
+            {"action":"regionCapture","label":"Ctrl+Alt+Shift+R","status":"unavailable"}]}"#;
+        let f = HotkeyStatusFile::parse(old).unwrap();
+        assert_eq!(f.entries.len(), 1);
+        assert!(f.in_use(HotkeyAction::RegionCapture, "Ctrl+Alt+Shift+R"));
+        assert_eq!(HotkeyAction::from_id(0x4E03), None);
     }
 
     #[test]
@@ -300,50 +269,21 @@ mod tests {
                 seen.push(c);
             }
         }
-        // WindowMenu choices stay 1-to-1 with WindowMenuShortcut::ALL.
-        let wm_combos: Vec<HotkeyCombo> = WindowMenuShortcut::ALL.iter().map(|s| s.combo()).collect();
-        assert_eq!(HotkeyAction::WindowMenu.choices(), wm_combos.as_slice());
-        for s in WindowMenuShortcut::ALL {
-            assert_eq!(WindowMenuShortcut::from_combo(s.combo()), Some(s));
-        }
     }
 
     #[test]
     fn tray_hotkey_label_formatting() {
         assert_eq!(
-            format_tray_hotkey_label("Window screenshot", None, "Win+Alt+W", HotkeyStatus::Registered),
+            format_tray_hotkey_label("Window screenshot", "Win+Alt+W", HotkeyStatus::Registered),
             "Window screenshot\tWin+Alt+W"
         );
         assert_eq!(
-            format_tray_hotkey_label(
-                "Window screenshot",
-                None,
-                "Ctrl+Alt+Shift+W",
-                HotkeyStatus::Unavailable
-            ),
+            format_tray_hotkey_label("Window screenshot", "Ctrl+Alt+Shift+W", HotkeyStatus::Unavailable),
             "Window screenshot\tCtrl+Alt+Shift+W (unavailable)"
         );
         assert_eq!(
-            format_tray_hotkey_label("Region screenshot", None, "Ctrl+Alt+Shift+R", HotkeyStatus::Disabled),
+            format_tray_hotkey_label("Region screenshot", "Ctrl+Alt+Shift+R", HotkeyStatus::Disabled),
             "Region screenshot"
-        );
-        assert_eq!(
-            format_tray_hotkey_label(
-                "Window Menu",
-                Some("Click a window first"),
-                "Ctrl+Alt+Shift+M",
-                HotkeyStatus::Registered
-            ),
-            "Window Menu (Click a window first)\tCtrl+Alt+Shift+M"
-        );
-        assert_eq!(
-            format_tray_hotkey_label(
-                "Window Menu",
-                Some("Click a window first"),
-                "Ctrl+Alt+Shift+M",
-                HotkeyStatus::Unavailable
-            ),
-            "Window Menu (Click a window first)\tCtrl+Alt+Shift+M (unavailable)"
         );
     }
 }

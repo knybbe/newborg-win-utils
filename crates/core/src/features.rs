@@ -3,35 +3,33 @@
 
 use crate::settings::{AppSettings, SnapModifier};
 
-/// The four modules in the Mac Features order.
+/// The Windows modules in the Mac Features order (the Mac's Title-bar Menus has no Windows
+/// counterpart since 0.1.16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Module {
     Screenshot,
-    WindowMenu,
     Snap,
     Displays,
 }
 
 impl Module {
-    pub const ALL: [Module; 4] = [Module::Screenshot, Module::WindowMenu, Module::Snap, Module::Displays];
+    pub const ALL: [Module; 3] = [Module::Screenshot, Module::Snap, Module::Displays];
 
     pub fn title(self) -> &'static str {
         match self {
             Self::Screenshot => "Screenshot",
-            Self::WindowMenu => "Window Menu",
             Self::Snap => "Snap",
             Self::Displays => "Displays",
         }
     }
 
-    /// Mac summaries, adapted to Windows where the Mac one does not apply (Window Menu,
-    /// Displays) and to the chosen Snap key.
+    /// Mac summaries, adapted to Windows where the Mac one does not apply (Displays) and to the
+    /// chosen Snap key.
     pub fn summary(self, modifier: SnapModifier) -> String {
         match self {
             Self::Screenshot => {
                 "Resize windows to exact sizes and ratios, then copy a crisp, shadow-free capture.".into()
             }
-            Self::WindowMenu => "Puts window actions right at the window’s title bar: always on top, move, snap, resize and capture.".into(),
             Self::Snap => format!(
                 "Hold {} while dragging a window to drop it into pixel-exact zones. Drag between zones to fill both.",
                 modifier.label()
@@ -46,7 +44,6 @@ impl Module {
     pub fn is_enabled(self, s: &AppSettings) -> bool {
         match self {
             Self::Screenshot => s.screenshot.enabled,
-            Self::WindowMenu => s.window_menu.enabled,
             Self::Snap => s.snap.enabled,
             Self::Displays => s.displays.enabled,
         }
@@ -55,7 +52,6 @@ impl Module {
     pub fn set_enabled(self, s: &mut AppSettings, on: bool) {
         match self {
             Self::Screenshot => s.screenshot.enabled = on,
-            Self::WindowMenu => s.window_menu.enabled = on,
             Self::Snap => s.snap.enabled = on,
             Self::Displays => s.displays.enabled = on,
         }
@@ -64,8 +60,7 @@ impl Module {
 
 /// Settings navigation labels in order (Screenshot is a Windows page, placed where the Mac
 /// Features order puts it).
-pub const NAV_LABELS: [&str; 6] =
-    ["General", "Screenshot", "Window Menu", "Snap", "Displays", "About & Updates"];
+pub const NAV_LABELS: [&str; 5] = ["General", "Screenshot", "Snap", "Displays", "About & Updates"];
 
 pub const SETTINGS_LOAD_ERROR: &str =
     "Your settings file couldn’t be read, so Newborg is using the last good copy. The original file was left as it is.";
@@ -95,7 +90,7 @@ mod tests {
     #[test]
     fn features_order_and_wording() {
         let titles: Vec<&str> = Module::ALL.iter().map(|m| m.title()).collect();
-        assert_eq!(titles, ["Screenshot", "Window Menu", "Snap", "Displays"]);
+        assert_eq!(titles, ["Screenshot", "Snap", "Displays"]);
         assert_eq!(
             Module::Screenshot.summary(SnapModifier::Shift),
             "Resize windows to exact sizes and ratios, then copy a crisp, shadow-free capture."
@@ -103,7 +98,8 @@ mod tests {
         assert!(Module::Snap.summary(SnapModifier::Ctrl).starts_with("Hold Ctrl while dragging"));
         assert!(Module::Displays.summary(SnapModifier::Shift).contains("above your PC’s screen"));
         assert_eq!(NAV_LABELS[0], "General");
-        assert_eq!(NAV_LABELS[5], "About & Updates");
+        assert_eq!(NAV_LABELS[4], "About & Updates");
+        assert!(!NAV_LABELS.contains(&"Window Menu"));
         assert_eq!(version_line("0.1.15"), "Version 0.1.15");
         assert_eq!(build_line("1a2b3c4"), "Build 1a2b3c4");
         assert!(!crate::BUILD_COMMIT.is_empty());
@@ -117,6 +113,6 @@ mod tests {
             m.set_enabled(&mut s, false);
             assert!(!m.is_enabled(&s));
         }
-        assert!(!s.screenshot.enabled && !s.window_menu.enabled && !s.snap.enabled && !s.displays.enabled);
+        assert!(!s.screenshot.enabled && !s.snap.enabled && !s.displays.enabled);
     }
 }

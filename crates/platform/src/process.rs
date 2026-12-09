@@ -211,7 +211,7 @@ pub fn launch_settings_exe() -> Result<(), String> {
 }
 
 /// Launches `newborg-settings.exe`, optionally selecting a starting page (`--page <tag>`). Only
-/// a [`SettingsPage`] can be passed, so the command line only ever carries one of its six tags.
+/// a [`SettingsPage`] can be passed, so the command line only ever carries one of its five tags.
 pub fn launch_settings_exe_page(page: Option<SettingsPage>) -> Result<(), String> {
     // If settings is already open, just bring it to front without spawning a process.
     let title = wide(SETTINGS_WINDOW_TITLE);

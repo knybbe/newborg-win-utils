@@ -53,7 +53,7 @@ pub fn accent_color() -> Color {
     Color::ACCENT_FALLBACK
 }
 
-/// Makes this process's Win32 popup menus (tray menu, window menu, editor template menu) follow
+/// Makes this process's Win32 popup menus (tray menu, editor template menu) follow
 /// light/dark mode. Uses the uxtheme `SetPreferredAppMode` (ordinal 135, Windows 10 1903+) and
 /// `FlushMenuThemes` (ordinal 136) entry points that Explorer and many desktop apps use; they are
 /// undocumented, so every step is optional and failure simply leaves the classic light menus.

@@ -42,7 +42,6 @@ pub struct FlyoutInit {
 #[derive(Clone, Debug)]
 pub enum FlyoutMsg {
     OpenSettings(Option<SettingsPage>),
-    ToggleWindowMenu(bool),
     SelectTab(FlyoutTab),
     EnableModule(Module),
     // Screenshot
@@ -314,9 +313,6 @@ impl Component for FlyoutApp {
                 let _ = ipc::send_tray_command(&cmd);
                 let _ = context.window().request_close();
             }
-            FlyoutMsg::ToggleWindowMenu(on) => {
-                self.save_settings_and_reload(|s| s.window_menu.enabled = on);
-            }
             FlyoutMsg::SelectTab(tab) => {
                 if self.tab != tab {
                     self.tab = tab;
@@ -504,34 +500,6 @@ impl FlyoutApp {
     }
 
     fn view_top_controls(&self, cx: &mut ViewContext<Self>) -> View {
-        let window_menu_row = Grid::new()
-            .horizontal_alignment(HorizontalAlignment::Stretch)
-            .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-            .column_spacing(8.0)
-            .children((
-                SymbolIcon::new()
-                    .grid_column(0)
-                    .symbol(Symbol::More)
-                    .vertical_alignment(VerticalAlignment::Center),
-                TextBlock::new()
-                    .grid_column(1)
-                    .text("Window Menu")
-                    .font_size(13.0)
-                    .vertical_alignment(VerticalAlignment::Center),
-                Border::new()
-                    .grid_column(2)
-                    .horizontal_alignment(HorizontalAlignment::Right)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .content(
-                        ToggleSwitch::new()
-                            .min_width(0.0)
-                            .horizontal_alignment(HorizontalAlignment::Right)
-                            .automation_name("Window Menu")
-                            .is_on(self.settings.value.window_menu.enabled)
-                            .on_toggled(cx.callback(FlyoutMsg::ToggleWindowMenu)),
-                    ),
-            ));
-
         let tab_btn = |col: i32, tab: FlyoutTab, symbol: Symbol, cx: &mut ViewContext<Self>| {
             let selected = self.tab == tab;
             Button::new()
@@ -560,7 +528,7 @@ impl FlyoutApp {
                 )
         };
 
-        let tabs = Border::new()
+        Border::new()
             .background(ThemeBrush::CardBackground)
             .border_brush(ThemeBrush::CardStroke)
             .border_thickness(Thickness::uniform(1.0))
@@ -575,9 +543,7 @@ impl FlyoutApp {
                         tab_btn(1, FlyoutTab::Snap, Symbol::TwoPage, cx),
                         tab_btn(2, FlyoutTab::Displays, Symbol::Video, cx),
                     )),
-            );
-
-        StackPanel::new().spacing(8.0).children((window_menu_row, tabs))
+            )
     }
 
     fn view_panel(&self, cx: &mut ViewContext<Self>) -> View {

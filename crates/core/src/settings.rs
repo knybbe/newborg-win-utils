@@ -1,9 +1,11 @@
 //! `settings.json`. Every field has a default so older/newer files load (unknown keys are
-//! ignored; missing keys take defaults).
+//! ignored; missing keys take defaults). Obsolete keys from older versions — the `windowMenu`
+//! section and `windowMenu` hotkey entries (Window Menu removed in 0.1.16) — are ignored and
+//! dropped on the next save.
 
 use crate::feedback::{custom_size_ok, DEFAULT_CUSTOM_SIZE};
 use crate::flyout::FlyoutTab;
-use crate::hotkeys::{HotkeyAction, HotkeyCombo, WindowMenuShortcut};
+use crate::hotkeys::{lenient_action_map, HotkeyAction, HotkeyCombo};
 use crate::screenshot::DimensionPreservation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -70,10 +72,10 @@ pub struct ScreenshotSettings {
     pub capture_after_resize: bool,
     /// Aspect lock for region capture (`AspectRatio::id`), `None` = free.
     pub region_aspect: Option<String>,
-    /// Keep width / Keep height for aspect-ratio resizes (Window menu ▸ Aspect ratio).
+    /// Keep width / Keep height for aspect-ratio resizes (flyout ▸ Aspect ratio).
     pub preservation: DimensionPreservation,
     pub show_confirmation: bool,
-    /// Last custom size applied (Window menu ▸ Exact size ▸ Custom size…), default 1920 × 1080.
+    /// Last custom size applied (flyout ▸ Exact size ▸ Custom size…), default 1920 × 1080.
     pub custom_width: i32,
     pub custom_height: i32,
 }
@@ -90,19 +92,6 @@ impl Default for ScreenshotSettings {
             custom_width: DEFAULT_CUSTOM_SIZE.0,
             custom_height: DEFAULT_CUSTOM_SIZE.1,
         }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct WindowMenuSettings {
-    pub enabled: bool,
-    pub shortcut: WindowMenuShortcut,
-}
-
-impl Default for WindowMenuSettings {
-    fn default() -> Self {
-        WindowMenuSettings { enabled: true, shortcut: WindowMenuShortcut::default() }
     }
 }
 
@@ -155,14 +144,14 @@ pub struct AppSettings {
     pub schema_version: i64,
     pub snap: SnapSettings,
     pub screenshot: ScreenshotSettings,
-    pub window_menu: WindowMenuSettings,
     pub displays: DisplaysSettings,
     pub keyboard: KeyboardSettings,
     pub feedback: FeedbackSettings,
-    /// Hotkey enable toggles.
+    /// Hotkey enable toggles (unknown/obsolete actions are skipped when reading).
+    #[serde(deserialize_with = "lenient_action_map")]
     pub hotkeys: BTreeMap<HotkeyAction, bool>,
-    /// User-chosen hotkey combinations (absent = default; WindowMenu stays synced with `window_menu.shortcut`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// User-chosen hotkey combinations (absent = default; unknown/obsolete actions skipped).
+    #[serde(default, deserialize_with = "lenient_action_map", skip_serializing_if = "BTreeMap::is_empty")]
     pub hotkey_combos: BTreeMap<HotkeyAction, HotkeyCombo>,
     pub settings_window: Option<WindowPlacement>,
     /// Last active tab in the tray flyout (Mac `@AppStorage("popoverTab")`).
@@ -175,7 +164,6 @@ impl Default for AppSettings {
             schema_version: 1,
             snap: SnapSettings::default(),
             screenshot: ScreenshotSettings::default(),
-            window_menu: WindowMenuSettings::default(),
             displays: DisplaysSettings::default(),
             keyboard: KeyboardSettings::default(),
             feedback: FeedbackSettings::default(),
@@ -191,7 +179,6 @@ impl AppSettings {
     pub fn hotkey_enabled(&self, a: HotkeyAction) -> bool {
         let module_on = match a {
             HotkeyAction::WindowCapture | HotkeyAction::RegionCapture => self.screenshot.enabled,
-            HotkeyAction::WindowMenu => self.window_menu.enabled,
             HotkeyAction::LayoutEditor => self.snap.enabled,
         };
         module_on && self.hotkeys.get(&a).copied().unwrap_or(true)
@@ -204,10 +191,7 @@ impl AppSettings {
                 return combo;
             }
         }
-        match action {
-            HotkeyAction::WindowMenu => self.window_menu.shortcut.combo(),
-            other => other.combo(),
-        }
+        action.combo()
     }
 
     /// Sets the user-chosen shortcut for `action` (ignored unless it is one of `action.choices()`).
@@ -215,12 +199,7 @@ impl AppSettings {
         if combo.is_altgr() || !action.choices().contains(&combo) {
             return;
         }
-        if action == HotkeyAction::WindowMenu {
-            if let Some(sc) = WindowMenuShortcut::from_combo(combo) {
-                self.window_menu.shortcut = sc;
-            }
-            self.hotkey_combos.remove(&action);
-        } else if combo == action.combo() {
+        if combo == action.combo() {
             self.hotkey_combos.remove(&action);
         } else {
             self.hotkey_combos.insert(action, combo);
@@ -232,11 +211,6 @@ impl AppSettings {
         self.schema_version = 1;
         self.snap.band = self.snap.clamped_band();
         self.hotkey_combos.retain(|action, combo| !combo.is_altgr() && action.choices().contains(combo));
-        if let Some(wm) = self.hotkey_combos.remove(&HotkeyAction::WindowMenu) {
-            if let Some(sc) = WindowMenuShortcut::from_combo(wm) {
-                self.window_menu.shortcut = sc;
-            }
-        }
         if let Some(id) = &self.screenshot.region_aspect {
             if crate::screenshot::AspectRatio::by_id(id).is_none() {
                 self.screenshot.region_aspect = None;
@@ -267,13 +241,14 @@ mod tests {
 
     #[test]
     fn partial_and_unknown_fields() {
-        let s: AppSettings =
-            serde_json::from_str(r#"{"snap":{"modifier":"alt"},"future":1,"hotkeys":{"windowMenu":false}}"#)
-                .unwrap();
+        let s: AppSettings = serde_json::from_str(
+            r#"{"snap":{"modifier":"alt"},"future":1,"hotkeys":{"regionCapture":false}}"#,
+        )
+        .unwrap();
         assert_eq!(s.snap.modifier, SnapModifier::Alt);
         assert!(s.snap.enabled);
-        assert!(!s.hotkey_enabled(HotkeyAction::WindowMenu));
-        assert!(s.hotkey_enabled(HotkeyAction::RegionCapture));
+        assert!(!s.hotkey_enabled(HotkeyAction::RegionCapture));
+        assert!(s.hotkey_enabled(HotkeyAction::WindowCapture));
     }
 
     #[test]
@@ -300,21 +275,19 @@ mod tests {
     fn phase_a_settings_defaults_and_round_trip() {
         let s = AppSettings::default();
         assert!(s.feedback.play_sounds);
-        assert_eq!(s.window_menu.shortcut, WindowMenuShortcut::CtrlAltShiftM);
-        assert_eq!(s.hotkey_combo(HotkeyAction::WindowMenu).label(), "Ctrl+Alt+Shift+M");
         assert_eq!((s.screenshot.custom_width, s.screenshot.custom_height), (1920, 1080));
         let s: AppSettings = serde_json::from_str(
             r#"{"feedback":{"playSounds":false},"windowMenu":{"shortcut":"winAltM"},"screenshot":{"preservation":"preserveHeight","customWidth":10}}"#,
         )
         .unwrap();
         assert!(!s.feedback.play_sounds);
-        assert_eq!(s.hotkey_combo(HotkeyAction::WindowMenu).label(), "Win+Alt+M");
         assert_eq!(s.hotkey_combo(HotkeyAction::RegionCapture).label(), "Ctrl+Alt+Shift+R");
         assert_eq!(s.screenshot.preservation, DimensionPreservation::PreserveHeight);
         let s = s.sanitized();
         assert_eq!((s.screenshot.custom_width, s.screenshot.custom_height), (1920, 1080));
         let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"playSounds\":false") && json.contains("\"shortcut\":\"winAltM\""));
+        assert!(json.contains("\"playSounds\":false"));
+        assert!(!json.contains("windowMenu"), "obsolete section is dropped on save: {json}");
     }
 
     #[test]
@@ -342,16 +315,12 @@ mod tests {
         let alt_w = HotkeyAction::WindowCapture.choices()[1];
         let alt_r = HotkeyAction::RegionCapture.choices()[2];
         let alt_e = HotkeyAction::LayoutEditor.choices()[1];
-        let alt_m = HotkeyAction::WindowMenu.choices()[1];
         s.set_hotkey_combo(HotkeyAction::WindowCapture, alt_w);
         s.set_hotkey_combo(HotkeyAction::RegionCapture, alt_r);
         s.set_hotkey_combo(HotkeyAction::LayoutEditor, alt_e);
-        s.set_hotkey_combo(HotkeyAction::WindowMenu, alt_m);
         assert_eq!(s.hotkey_combo(HotkeyAction::WindowCapture), alt_w);
         assert_eq!(s.hotkey_combo(HotkeyAction::RegionCapture), alt_r);
         assert_eq!(s.hotkey_combo(HotkeyAction::LayoutEditor), alt_e);
-        assert_eq!(s.hotkey_combo(HotkeyAction::WindowMenu), alt_m);
-        assert_eq!(s.window_menu.shortcut, WindowMenuShortcut::CtrlAltShiftSpace);
 
         let json = serde_json::to_string(&s).unwrap();
         let back: AppSettings = serde_json::from_str(&json).unwrap();
@@ -365,5 +334,34 @@ mod tests {
         );
         let clean = dirty.sanitized();
         assert_eq!(clean.hotkey_combo(HotkeyAction::WindowCapture), HotkeyAction::WindowCapture.combo());
+    }
+
+    /// A settings.json written by 0.1.15 (Window Menu on, its own shortcut and hotkey entries)
+    /// loads without error; everything else is kept and the obsolete keys are ignored.
+    #[test]
+    fn settings_from_before_window_menu_removal_still_load() {
+        let old = r#"{
+            "schemaVersion": 1,
+            "snap": {"enabled": true, "modifier": "ctrl"},
+            "screenshot": {"enabled": true, "customWidth": 1280, "customHeight": 720},
+            "windowMenu": {"enabled": false, "shortcut": "winAltM"},
+            "hotkeys": {"windowCapture": true, "regionCapture": false, "windowMenu": true, "layoutEditor": true},
+            "hotkeyCombos": {"windowMenu": {"ctrl": false, "alt": true, "shift": false, "win": true, "key": "M"},
+                             "layoutEditor": {"ctrl": true, "alt": true, "shift": true, "win": false, "key": "L"}},
+            "flyoutTab": "snap"
+        }"#;
+        let s: AppSettings = serde_json::from_str(old).unwrap();
+        assert_eq!(s.snap.modifier, SnapModifier::Ctrl);
+        assert_eq!((s.screenshot.custom_width, s.screenshot.custom_height), (1280, 720));
+        assert!(!s.hotkey_enabled(HotkeyAction::RegionCapture));
+        assert!(s.hotkey_enabled(HotkeyAction::WindowCapture));
+        assert_eq!(s.hotkeys.len(), 3);
+        assert_eq!(s.hotkey_combo(HotkeyAction::LayoutEditor).label(), "Ctrl+Alt+Shift+L");
+        assert_eq!(s.hotkey_combos.len(), 1);
+        assert_eq!(s.flyout_tab, FlyoutTab::Snap);
+        let json = serde_json::to_string(&s.sanitized()).unwrap();
+        assert!(!json.contains("windowMenu"), "{json}");
+        let again: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(again.hotkey_combo(HotkeyAction::LayoutEditor).label(), "Ctrl+Alt+Shift+L");
     }
 }

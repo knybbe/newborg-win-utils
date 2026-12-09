@@ -20,9 +20,6 @@ A crash-resistant, native Rust desktop utility for Windows 10/11 (Windows port o
   `BitBlt`/`PrintWindow` fallback), interactive virtual-screen region capture with live pixel
   dimensions and aspect-ratio lock, standard window resize presets, clipboard (`CF_DIBV5` + `PNG`)
   and optional `Pictures\Newborg Screenshots` saving.
-- **Window Menu:** Native popup menu anchored at the foreground window's title bar (`Ctrl+Alt+Shift+M`):
-  Always on top, Move to display, Snap to zone (including combined halves), Resize presets, Center,
-  and Capture.
 - **Displays (Zenbook Duo presets):** Left, Right, Tent, and Top Strip arrangements applied via
   `SetDisplayConfig` with a 15-second Keep/Revert confirmation that reverts automatically if not
   confirmed.
@@ -45,7 +42,6 @@ A crash-resistant, native Rust desktop utility for Windows 10/11 (Windows port o
 |---|---|
 | `Ctrl+Alt+Shift+W` | Capture foreground window |
 | `Ctrl+Alt+Shift+R` | Capture screen region |
-| `Ctrl+Alt+Shift+M` | Open Window menu |
 | `Ctrl+Alt+Shift+E` | Open Layout editor on current display |
 
 ## Build

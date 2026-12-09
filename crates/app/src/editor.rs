@@ -13,9 +13,9 @@ use newborg_core::editor_session::{
 use newborg_core::geometry::PixelPoint as Origin;
 use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::layout::ZoneLayout;
+use newborg_core::menu::MenuItem;
 use newborg_core::raster::{Canvas, Color};
 use newborg_core::snap_style::editor as style;
-use newborg_core::window_menu::MenuItem;
 use newborg_platform::gdi::{draw_text_on_canvas, TextAlign};
 use newborg_platform::input::{modifier_down, ModifierKey};
 use newborg_platform::layered::LayeredSurface;
