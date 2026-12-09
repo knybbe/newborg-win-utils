@@ -177,7 +177,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "newborg-core"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "proptest",
  "serde",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "newborg-platform"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "log",
  "newborg-core",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "newborg-settings"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "embed-resource",
  "log",
@@ -210,7 +210,7 @@ dependencies = [
 
 [[package]]
 name = "newborg-win-utils"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "embed-resource",
  "log",

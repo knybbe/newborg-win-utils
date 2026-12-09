@@ -10,7 +10,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "0.1.15.0",
+    [string]$Version = "0.1.16.0",
     [string]$IdentityName = "KimNyberg.NewborgWinUtils",
     [string]$Publisher = "CN=Newborg Dev",
     [string]$PublisherDisplayName = "Kim Nyberg",

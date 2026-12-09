@@ -19,10 +19,10 @@ Example: [`docs/update-feed-example.json`](update-feed-example.json)
 ```json
 {
   "schemaVersion": 1,
-  "version": "0.1.15",
+  "version": "0.1.16",
   "minimumWindows": "10.0.19041",
-  "releaseNotes": "Aspect-ratio and custom window sizes in the Window menu.\nSnap layouts: Import… and Export All…, thumbnails and Copy to.\nCheck for Updates on About & Updates (manual only).\nSounds and pointer toasts after resizing, capturing and snapping.",
-  "msixbundleURL": "https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/NewborgWinUtils_0.1.15.0_x64_arm64.msixbundle",
+  "releaseNotes": "Snap: copied and pasted grids fill the target screen edge to edge (no gaps, no overlap).\nSnap: windows whose app keeps a minimum size stay above the taskbar.\nSnap: the layout editor and drag preview are translucent, like on the Mac.",
+  "msixbundleURL": "https://knybbe.github.io/newborg-labs/microsoft/newborg-win-utils/NewborgWinUtils_0.1.16.0_x64_arm64.msixbundle",
   "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
 }
 ```

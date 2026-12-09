@@ -72,7 +72,7 @@ When building the submission bundle, pass your Microsoft Partner Center values t
 
 ```powershell
 .\scripts\build-msix.ps1 `
-  -Version "0.1.15.0" `
+  -Version "0.1.16.0" `
   -IdentityName "<PartnerCenter.PackageIdentityName>" `
   -Publisher "<CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX>" `
   -PublisherDisplayName "<Your Partner Center Publisher Display Name>"
