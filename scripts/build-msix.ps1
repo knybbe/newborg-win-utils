@@ -15,6 +15,7 @@ param(
     [string]$Publisher = "CN=Newborg Dev",
     [string]$PublisherDisplayName = "Kim Nyberg",
     [string]$Arm64BinDir = "",
+    [string]$X64BinDir = "",
     [switch]$SkipArm64,
     [string]$CertThumbprint = ""
 )
@@ -88,10 +89,15 @@ function Stage-And-Pack([string]$Arch, [string]$BinDir) {
 Push-Location $RepoRoot
 try {
     # 1. Build x64 release binaries
-    Write-Host "Building x86_64-pc-windows-msvc release binaries..."
-    & cargo build --release --target x86_64-pc-windows-msvc --bin newborg-win-utils --bin newborg-settings
-    if ($LASTEXITCODE -ne 0) { throw "x64 cargo build failed (exit $LASTEXITCODE)" }
-    $x64Bin = Join-Path $RepoRoot "target\x86_64-pc-windows-msvc\release"
+    if ($X64BinDir) {
+        Write-Host "Using prebuilt x64 binaries from $X64BinDir (no compile)"
+        $x64Bin = $X64BinDir
+    } else {
+        Write-Host "Building x86_64-pc-windows-msvc release binaries..."
+        & cargo build --release --target x86_64-pc-windows-msvc --bin newborg-win-utils --bin newborg-settings
+        if ($LASTEXITCODE -ne 0) { throw "x64 cargo build failed (exit $LASTEXITCODE)" }
+        $x64Bin = Join-Path $RepoRoot "target\x86_64-pc-windows-msvc\release"
+    }
     $builtPackages = @(Stage-And-Pack "x64" $x64Bin)
 
     # 2. Build or import ARM64 release binaries
