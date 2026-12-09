@@ -34,6 +34,7 @@ pub const IGNORED_SYSTEM_CLASSES: &[&str] = &[
     "ApplicationManager_DesktopShellWindow",
     "MultitaskingViewFrame",
     "Windows.UI.Input.InputSite.WindowClass",
+    "Microsoft.UI.Content.PopupWindowSiteBridge",
 ];
 
 /// Why a candidate window was rejected as a tracked foreground target.
@@ -329,5 +330,10 @@ mod tests {
         assert_eq!(choose_flyout_target(Some(5), &z), Some(5));
         assert_eq!(choose_flyout_target(None, &z), None);
         assert_eq!(choose_flyout_target(Some(1), &[]), None);
+    }
+
+    #[test]
+    fn xaml_popup_bridge_is_ignored() {
+        assert!(is_ignored_system_class("Microsoft.UI.Content.PopupWindowSiteBridge"));
     }
 }

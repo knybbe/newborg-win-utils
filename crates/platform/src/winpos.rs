@@ -527,7 +527,9 @@ pub fn visible_windows(skip: &[Hwnd]) -> Vec<(Hwnd, PixelRect)> {
 pub fn z_ordered_targets() -> Vec<newborg_core::target::ZEntry> {
     let mut out = Vec::new();
     for (h, _) in visible_windows(&[]) {
-        if !is_trackable_target(h) {
+        // Windows that cannot be activated (WS_EX_NOACTIVATE: XAML popup bridges, IME and
+        // tooltip-like popups) are never what the user "last used", even when they sit on top.
+        if ex_style(h) & WS_EX_NOACTIVATE.0 != 0 || !is_trackable_target(h) {
             continue;
         }
         let topmost = is_topmost(h);
