@@ -609,14 +609,14 @@ impl Component for SettingsApp {
                     Grid::new().rows([GridLength::Auto, GridLength::Star(1.0)]).children((
                         ScrollViewer::new()
                             .grid_row(0)
-                            .max_height(250.0)
+                            .max_height(320.0)
                             .vertical_scroll_bar_visibility(ScrollBarVisibility::Auto)
                             .horizontal_scroll_bar_visibility(ScrollBarVisibility::Disabled)
                             .content(
                                 StackPanel::new()
                                     .spacing(8.0)
                                     .margin(if has_pinned {
-                                        Thickness::new(24.0, 12.0, 24.0, 0.0)
+                                        Thickness::new(24.0, 12.0, 24.0, 4.0)
                                     } else {
                                         Thickness::uniform(0.0)
                                     })
