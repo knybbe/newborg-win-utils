@@ -181,6 +181,8 @@ pub struct UndoEntry {
 /// A short result shown inside one display row.
 #[derive(Clone, Debug)]
 pub struct RowNotice {
+    /// Screen row the notice belongs to (kept for callers; the notice is shown once at the top of Layouts).
+    #[allow(dead_code)]
     pub row_key: String,
     pub text: String,
     pub is_err: bool,

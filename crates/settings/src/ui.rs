@@ -791,19 +791,61 @@ impl SettingsApp {
             .undo
             .as_ref()
             .filter(|u| !self.model.display_rows.iter().any(|r| !r.inactive && r.device == u.device));
-        let mut undo_ref_used = false;
-        let mut paste_ref_used = false;
-        let mut row_notice_ref_used = false;
         if let Some(entry) = orphan_undo {
-            undo_ref_used = true;
             display_cards
                 .push(KeyedView::new("undo-orphan", undo_view(&entry.message, Some(&self.undo_focus), cx)));
         }
+        // N1: Snap feedback (paste preview, undo, row notices) is shown at the top of the Layouts
+        // list, right under the "Layouts" heading, so it is visible in the default window without
+        // scrolling. Inside the screen cards it landed below the fold.
+
+        if let Some(p) = self.model.pending_paste.as_ref() {
+            display_cards.push(KeyedView::new(
+                "paste-confirm",
+                paste_confirmation(p, Some(&self.paste_apply_focus), cx),
+            ));
+        }
+        if let Some(entry) = self.model.undo.as_ref().filter(|_| orphan_undo.is_none()) {
+            display_cards.push(KeyedView::new("undo", undo_view(&entry.message, Some(&self.undo_focus), cx)));
+        }
+        if let Some(n) = self.model.row_notice.as_ref() {
+            let bar = InfoBar::new()
+                .automation_name(if n.is_err { "Grid problem" } else { "Grid copied" })
+                .message(n.text.clone())
+                .severity(if n.is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
+                .is_open(true)
+                .is_closable(false);
+            let mut notice_actions: Vec<KeyedView> = Vec::new();
+            if let Some((label, url)) = &n.link {
+                let mut link_btn = HyperlinkButton::new()
+                    .automation_name(label.clone())
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .on_click(cx.message(Msg::OpenUrl(url.clone())));
+                link_btn = link_btn.element_ref(&self.row_notice_link_focus);
+                notice_actions
+                    .push(KeyedView::new("link", link_btn.content(label.clone()).tooltip(url.clone())));
+            }
+            let mut dismiss_btn = Button::new()
+                .style(ButtonStyle::Subtle)
+                .automation_name(if n.is_err { "Dismiss grid problem" } else { "Dismiss grid message" })
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .on_click(cx.message(Msg::DismissRowNotice));
+            if n.link.is_none() {
+                dismiss_btn = dismiss_btn.element_ref(&self.row_notice_btn_focus);
+            }
+            notice_actions.push(KeyedView::new("dismiss", dismiss_btn.content("Dismiss")));
+            let notice_view = StackPanel::new().spacing(4.0).children((
+                bar,
+                StackPanel::new()
+                    .orientation(Orientation::Horizontal)
+                    .spacing(8.0)
+                    .keyed_children(notice_actions),
+            ));
+            display_cards.push(KeyedView::new("row-notice", notice_view));
+        }
+
         for row in &self.model.display_rows {
-            let card_view = KeyedView::new(
-                row.source.row_key(),
-                self.display_card(row, &mut paste_ref_used, &mut undo_ref_used, &mut row_notice_ref_used, cx),
-            );
+            let card_view = KeyedView::new(row.source.row_key(), self.display_card(row, cx));
             if row.inactive {
                 inactive_cards.push(card_view);
             } else {
@@ -985,16 +1027,7 @@ impl SettingsApp {
     /// One display row on the Snap page: connected (thumbnail, status, Edit Layout / Reset /
     /// Copy to ▾ / Copy Grid / Paste Grid…) or inactive (greyed thumbnail, Inactive badge,
     /// Copy to ▾ / Copy Grid / reason).
-    fn display_card(
-        &self,
-        row: &DisplayRow,
-        paste_ref_used: &mut bool,
-        undo_ref_used: &mut bool,
-        row_notice_ref_used: &mut bool,
-        cx: &mut ViewContext<Self>,
-    ) -> View {
-        let m = &self.model;
-        let row_key = row.source.row_key();
+    fn display_card(&self, row: &DisplayRow, cx: &mut ViewContext<Self>) -> View {
         let mut items: Vec<KeyedView> = Vec::new();
 
         let title = if row.is_primary { format!("{} (Primary)", row.name) } else { row.name.clone() };
@@ -1084,67 +1117,6 @@ impl SettingsApp {
             StackPanel::new().spacing(2.0).keyed_children(info_lines)
         };
         items.push(KeyedView::new("header", header));
-
-        // N1: feedback (paste preview, undo, row notice) sits above the row's buttons so it is
-        // visible in the default window without scrolling when the user clicked those buttons.
-
-        if let Some(p) = m.pending_paste.as_ref().filter(|p| !row.inactive && p.device == row.device) {
-            let apply_ref = if !*paste_ref_used {
-                *paste_ref_used = true;
-                Some(&self.paste_apply_focus)
-            } else {
-                None
-            };
-            items.push(KeyedView::new("paste-confirm", paste_confirmation(p, apply_ref, cx)));
-        }
-        if let Some(entry) = m.undo.as_ref().filter(|u| !row.inactive && u.device == row.device) {
-            let undo_ref = if !*undo_ref_used {
-                *undo_ref_used = true;
-                Some(&self.undo_focus)
-            } else {
-                None
-            };
-            items.push(KeyedView::new("undo", undo_view(&entry.message, undo_ref, cx)));
-        }
-        if let Some(n) = m.row_notice.as_ref().filter(|n| n.row_key == row_key) {
-            let attach_ref = !*row_notice_ref_used;
-            *row_notice_ref_used = true;
-            let bar = InfoBar::new()
-                .automation_name(if n.is_err { "Grid problem" } else { "Grid copied" })
-                .message(n.text.clone())
-                .severity(if n.is_err { InfoBarSeverity::Warning } else { InfoBarSeverity::Success })
-                .is_open(true)
-                .is_closable(false);
-            let mut notice_actions: Vec<KeyedView> = Vec::new();
-            if let Some((label, url)) = &n.link {
-                let mut link_btn = HyperlinkButton::new()
-                    .automation_name(label.clone())
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .on_click(cx.message(Msg::OpenUrl(url.clone())));
-                if attach_ref {
-                    link_btn = link_btn.element_ref(&self.row_notice_link_focus);
-                }
-                notice_actions
-                    .push(KeyedView::new("link", link_btn.content(label.clone()).tooltip(url.clone())));
-            }
-            let mut dismiss_btn = Button::new()
-                .style(ButtonStyle::Subtle)
-                .automation_name(if n.is_err { "Dismiss grid problem" } else { "Dismiss grid message" })
-                .horizontal_alignment(HorizontalAlignment::Left)
-                .on_click(cx.message(Msg::DismissRowNotice));
-            if attach_ref && n.link.is_none() {
-                dismiss_btn = dismiss_btn.element_ref(&self.row_notice_btn_focus);
-            }
-            notice_actions.push(KeyedView::new("dismiss", dismiss_btn.content("Dismiss")));
-            let notice_view = StackPanel::new().spacing(4.0).children((
-                bar,
-                StackPanel::new()
-                    .orientation(Orientation::Horizontal)
-                    .spacing(8.0)
-                    .keyed_children(notice_actions),
-            ));
-            items.push(KeyedView::new("row-notice", notice_view));
-        }
 
         // Primary row actions: Edit Layout, Reset (Windows extra), Copy to ▾
         let mut primary_btns: Vec<KeyedView> = Vec::new();
