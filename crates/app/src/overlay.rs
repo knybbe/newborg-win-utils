@@ -7,6 +7,7 @@ use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::layout::Zone;
 use newborg_core::raster::{Canvas, Color};
 use newborg_core::selection::ZoneSelection;
+use newborg_core::snap_style::preview;
 use newborg_platform::gdi::{draw_text_on_canvas, TextAlign};
 use newborg_platform::layered::{create_clickthrough_overlay, create_nonactivating_layered, LayeredSurface};
 use newborg_platform::messages::WM_NB_UNDO_DUO;
@@ -99,15 +100,17 @@ impl SnapOverlays {
         let Some(ov) = self.get_or_create(monitor) else { return };
         ov.canvas.resize(monitor.bounds.width, monitor.bounds.height);
 
-        let gap = scale_px(6, monitor.scale_percent).max(3);
-        let radius = scale_px(10, monitor.scale_percent).max(4) as f32;
-        let stroke = scale_px(2, monitor.scale_percent).max(1) as f32;
-        let active_stroke = scale_px(3, monitor.scale_percent).max(2) as f32;
+        // Mac `ZonePreviewView` look (see `snap_style::preview`): translucent zones.
+        let sp = monitor.scale_percent;
+        let gap = scale_px(preview::ZONE_INSET, sp).max(3);
+        let radius = scale_px(preview::ZONE_RADIUS, sp).max(4) as f32;
+        let stroke = (preview::ZONE_STROKE * sp as f32 / 100.0).max(1.0);
+        let active_stroke = (preview::SELECTED_STROKE * sp as f32 / 100.0).max(2.0);
 
-        let zone_fill = Color::rgba(28, 32, 40, 128);
-        let zone_border = Color::rgba(255, 255, 255, 110);
-        let sel_fill = accent.with_alpha(115);
-        let sel_border = Color::rgba(255, 255, 255, 220);
+        let zone_fill = preview::ZONE_FILL;
+        let zone_border = preview::ZONE_BORDER;
+        let sel_fill = accent.with_alpha(preview::SELECTED_FILL_ALPHA);
+        let sel_border = accent.with_alpha(255);
 
         for (i, z) in zones.iter().enumerate() {
             let inset = z.rect.expanded(-gap);
@@ -115,17 +118,13 @@ impl SnapOverlays {
                 continue;
             }
             let is_part = sel_ids.contains(&z.id);
-            ov.canvas.fill_rounded_rect(&inset, radius, if is_part { sel_fill } else { zone_fill });
-            ov.canvas.stroke_rounded_rect(
-                &inset,
-                radius,
-                stroke,
-                if is_part { accent.with_alpha(230) } else { zone_border },
-            );
+            // Like the Mac: every zone plain, the target drawn once on top (no double tint).
+            ov.canvas.fill_rounded_rect(&inset, radius, zone_fill);
+            ov.canvas.stroke_rounded_rect(&inset, radius, stroke, zone_border);
             if show_numbers && !is_part {
                 let num = format!("{}", i + 1);
                 let pill_r = PixelRect::new(inset.center().x - 24, inset.center().y - 18, 48, 36);
-                ov.canvas.fill_rounded_rect(&pill_r, 14.0, Color::rgba(20, 22, 28, 175));
+                ov.canvas.fill_rounded_rect(&pill_r, 14.0, preview::PILL);
                 draw_text_on_canvas(
                     &mut ov.canvas,
                     &num,
@@ -141,7 +140,7 @@ impl SnapOverlays {
         if let Some(sel) = selection {
             let inset = sel.rect.expanded(-gap);
             if inset.is_positive() {
-                ov.canvas.fill_rounded_rect(&inset, radius, accent.with_alpha(95));
+                ov.canvas.fill_rounded_rect(&inset, radius, sel_fill);
                 ov.canvas.stroke_rounded_rect(&inset, radius, active_stroke, sel_border);
                 if show_numbers {
                     let label = if sel.zone_ids.len() > 1 {
@@ -152,12 +151,12 @@ impl SnapOverlays {
                     let pw = scale_px(210, monitor.scale_percent);
                     let ph = scale_px(36, monitor.scale_percent);
                     let pill = PixelRect::new(inset.center().x - pw / 2, inset.center().y - ph / 2, pw, ph);
-                    ov.canvas.fill_rounded_rect(&pill, (ph / 2) as f32, Color::rgba(16, 18, 24, 215));
+                    ov.canvas.fill_rounded_rect(&pill, (ph / 2) as f32, preview::PILL);
                     draw_text_on_canvas(
                         &mut ov.canvas,
                         &label,
                         &pill,
-                        scale_px(16, monitor.scale_percent),
+                        scale_px(preview::PILL_TEXT_SIZE, sp),
                         true,
                         TextAlign::Center,
                         Color::WHITE,

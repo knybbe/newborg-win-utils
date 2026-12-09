@@ -33,6 +33,7 @@ pub mod raster;
 pub mod screenshot;
 pub mod selection;
 pub mod settings;
+pub mod snap_style;
 pub mod store;
 pub mod target;
 pub mod tray;

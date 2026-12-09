@@ -10,22 +10,25 @@ use newborg_core::editor_session::{
     EditorSession, DISCARD_BUTTON, DISCARD_TEXT, DISCARD_TITLE, KEEP_EDITING_BUTTON, NAME_PLACEHOLDER,
     START_FROM,
 };
+use newborg_core::geometry::PixelPoint as Origin;
 use newborg_core::geometry::{scale_px, PixelPoint, PixelRect};
 use newborg_core::layout::ZoneLayout;
 use newborg_core::raster::{Canvas, Color};
+use newborg_core::snap_style::editor as style;
 use newborg_core::window_menu::MenuItem;
-use newborg_platform::gdi::{draw_text_on_canvas, paint_canvas_to_window, TextAlign};
+use newborg_platform::gdi::{draw_text_on_canvas, TextAlign};
 use newborg_platform::input::{modifier_down, ModifierKey};
+use newborg_platform::layered::LayeredSurface;
 use newborg_platform::util::lparam_point;
 use newborg_platform::window::wm::{
     SW_SHOW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WS_POPUP, WS_VISIBLE,
 };
 use newborg_platform::window::{
-    create_window, destroy, invalidate, release_capture, set_capture, set_cursor, set_focus, show, vk,
-    ClassBackground, CursorKind, WindowHandler, WindowSpec,
+    create_window, destroy, release_capture, set_capture, set_cursor, set_focus, show, vk, ClassBackground,
+    CursorKind, WindowHandler, WindowSpec,
 };
-use newborg_platform::{dialogs, menu, window, winpos, Hwnd};
+use newborg_platform::{dialogs, menu, winpos, Hwnd};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -65,6 +68,9 @@ struct EditorInner {
     hovered_btn: Option<ToolAction>,
     hovered_edge: Option<(String, ZoneEdge)>,
     cursor: CursorKind,
+    /// Per-pixel-alpha presentation (`UpdateLayeredWindow`): the editor is translucent like the
+    /// Mac's, so the desktop and windows show through the zones.
+    surface: LayeredSurface,
 }
 
 impl EditorInner {
@@ -99,6 +105,7 @@ impl EditorInner {
             hovered_btn: None,
             hovered_edge: None,
             cursor: CursorKind::Arrow,
+            surface: LayeredSurface::new(),
         };
         inner.layout_toolbar();
         inner
@@ -151,73 +158,78 @@ impl EditorInner {
         self.buttons.iter().find(|b| b.rect.contains_point(p)).map(|b| b.action)
     }
 
+    /// Hands the canvas to the layered window (no WM_PAINT: layered windows updated with
+    /// `UpdateLayeredWindow` are composed by DWM).
+    fn present(&mut self, hwnd: Hwnd) {
+        if hwnd.is_null() {
+            return;
+        }
+        let origin = Origin::new(self.monitor.bounds.x, self.monitor.bounds.y);
+        if let Err(e) = self.surface.present(hwnd, origin, &self.canvas) {
+            log::warn!("layout editor present failed: {e}");
+        }
+    }
+
     fn render(&mut self) {
         let s = self.monitor.scale_percent;
         let w = self.monitor.bounds.width;
         let h = self.monitor.bounds.height;
         self.canvas.resize(w, h);
-        // Dark translucent-feeling workspace backdrop
-        self.canvas.clear(Color::rgba(22, 24, 30, 255));
+        // Translucent backdrop and zones (Mac `EditorCanvasView.draw`, see `snap_style`).
+        self.canvas.clear(style::BACKDROP);
 
-        // Usable work area frame
+        // Usable work area outline
         let u = self.session.usable();
-        self.canvas.fill_rect(&u, Color::rgba(30, 34, 42, 255));
-        self.canvas.stroke_rounded_rect(&u, 4.0, 1.5, Color::rgba(255, 255, 255, 40));
+        self.canvas.stroke_rounded_rect(&u, 0.0, scale_px(1, s).max(1) as f32, style::USABLE_BORDER);
 
-        let gap = scale_px(4, s).max(2);
-        let rad = scale_px(8, s) as f32;
-        let stroke = scale_px(2, s).max(1) as f32;
+        let gap = scale_px(style::ZONE_INSET, s).max(2);
+        let rad = scale_px(style::ZONE_RADIUS, s) as f32;
+        let thin = (style::ZONE_STROKE * s as f32 / 100.0).max(1.0);
+        let thick = (style::SELECTED_STROKE * s as f32 / 100.0).max(2.0);
         let layout = self.session.layout().clone();
 
-        for (i, z) in layout.zones.iter().enumerate() {
+        for z in &layout.zones {
             let sel = self.session.selection.contains(&z.id);
             let inset = z.rect.expanded(-gap);
             if !inset.is_positive() {
                 continue;
             }
-            let fill = if sel { self.accent.with_alpha(95) } else { Color::rgba(46, 52, 64, 230) };
-            let border = if sel { self.accent } else { Color::rgba(190, 200, 220, 120) };
+            let fill =
+                if sel { self.accent.with_alpha(style::SELECTED_FILL_ALPHA) } else { style::ZONE_FILL };
+            let border = if sel { self.accent.with_alpha(255) } else { style::ZONE_BORDER };
             self.canvas.fill_rounded_rect(&inset, rad, fill);
-            self.canvas.stroke_rounded_rect(&inset, rad, if sel { stroke + 1.0 } else { stroke }, border);
+            self.canvas.stroke_rounded_rect(&inset, rad, if sel { thick } else { thin }, border);
 
-            let title = format!("Zone {}", i + 1);
-            let dims = format!("{} × {} px", z.rect.width, z.rect.height);
+            // "W × H" big, "px · x, y" small (Mac wording); hidden when the zone is too small.
+            let (big, small) = style::labels(&z.rect);
+            let big_px = scale_px(style::label_size(inset.width * 100 / s.max(1) as i32), s);
+            let small_px = scale_px(style::SUB_LABEL_SIZE, s);
+            let big_h = big_px * 3 / 2;
+            let small_h = small_px * 3 / 2;
+            if inset.height < big_h + small_h + 8 || inset.width < big_px * 4 {
+                continue;
+            }
             let c = inset.center();
-            let title_r =
-                PixelRect::new(inset.x + 8, c.y - scale_px(24, s), inset.width - 16, scale_px(24, s));
-            let dims_r = PixelRect::new(inset.x + 8, c.y + scale_px(2, s), inset.width - 16, scale_px(20, s));
+            let big_r = PixelRect::new(inset.x + 8, c.y - big_h + scale_px(2, s), inset.width - 16, big_h);
+            let small_r = PixelRect::new(inset.x + 8, c.y + scale_px(2, s), inset.width - 16, small_h);
             draw_text_on_canvas(
                 &mut self.canvas,
-                &title,
-                &title_r,
-                scale_px(18, s),
+                &big,
+                &big_r,
+                big_px,
                 true,
                 TextAlign::Center,
-                Color::WHITE,
+                style::LABEL,
             );
             draw_text_on_canvas(
                 &mut self.canvas,
-                &dims,
-                &dims_r,
-                scale_px(13, s),
+                &small,
+                &small_r,
+                small_px,
                 false,
                 TextAlign::Center,
-                Color::rgba(210, 218, 232, 230),
+                style::SUB_LABEL,
             );
-            if sel {
-                let pos = format!("x {}, y {}", z.rect.x, z.rect.y);
-                let pos_r =
-                    PixelRect::new(inset.x + 8, c.y + scale_px(24, s), inset.width - 16, scale_px(18, s));
-                draw_text_on_canvas(
-                    &mut self.canvas,
-                    &pos,
-                    &pos_r,
-                    scale_px(12, s),
-                    false,
-                    TextAlign::Center,
-                    Color::rgba(180, 210, 255, 220),
-                );
-            }
         }
 
         // Highlight hovered/active linked divider
@@ -419,8 +431,14 @@ impl EditorHandler {
 
     /// Re-renders the canvas and requests a repaint.
     fn redraw(&self, hwnd: Hwnd) {
-        self.inner.borrow_mut().render();
-        invalidate(hwnd);
+        let mut g = self.inner.borrow_mut();
+        g.render();
+        g.present(hwnd);
+    }
+
+    /// Presents the already rendered canvas.
+    fn present(&self, hwnd: Hwnd) {
+        self.inner.borrow_mut().present(hwnd);
     }
 
     fn run_action(&self, hwnd: Hwnd, action: ToolAction) {
@@ -525,15 +543,9 @@ impl WindowHandler for EditorHandler {
     fn on_message(&self, hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> Option<isize> {
         match msg {
             WM_ERASEBKGND => Some(1),
-            WM_PAINT => {
-                // The one guard held across a message-sending call: BeginPaint may send
-                // WM_ERASEBKGND / WM_NCPAINT, which never touch `inner` (handled above / by
-                // DefWindowProc), and a shared borrow cannot conflict with another shared one.
-                // `try_borrow` keeps painting panic-free even if that ever changes.
-                let Ok(g) = self.inner.try_borrow() else { return None };
-                paint_canvas_to_window(hwnd, &g.canvas);
-                Some(0)
-            }
+            // Layered (UpdateLayeredWindow) windows are composed by DWM, not painted;
+            // DefWindowProc validates any stray WM_PAINT.
+            WM_PAINT => None,
             WM_SETCURSOR => {
                 let cursor = self.inner.borrow().cursor;
                 set_cursor(cursor);
@@ -547,7 +559,7 @@ impl WindowHandler for EditorHandler {
                     g.session.drag_edge_to(p, snap);
                     g.render();
                     drop(g);
-                    invalidate(hwnd);
+                    self.present(hwnd);
                     return Some(0);
                 }
                 let old_btn = g.hovered_btn;
@@ -576,7 +588,7 @@ impl WindowHandler for EditorHandler {
                 if changed {
                     g.render();
                     drop(g);
-                    invalidate(hwnd);
+                    self.present(hwnd);
                 }
                 Some(0)
             }
@@ -589,7 +601,7 @@ impl WindowHandler for EditorHandler {
                     g.editing_name = true;
                     g.render();
                     drop(g);
-                    invalidate(hwnd);
+                    self.present(hwnd);
                     return Some(0);
                 }
                 // Bind first: an `if let` on `self.inner.borrow()...` would keep the shared
@@ -611,7 +623,7 @@ impl WindowHandler for EditorHandler {
                 let mut g = self.inner.borrow_mut();
                 if g.toolbar_rect.contains_point(p) {
                     drop(g);
-                    invalidate(hwnd);
+                    self.present(hwnd);
                     return Some(0);
                 }
                 let tol = scale_px(8, g.monitor.scale_percent).max(5);
@@ -627,7 +639,7 @@ impl WindowHandler for EditorHandler {
                 g.session.click_zone(p, extend);
                 g.render();
                 drop(g);
-                invalidate(hwnd);
+                self.present(hwnd);
                 Some(0)
             }
             WM_LBUTTONUP => {
@@ -637,7 +649,7 @@ impl WindowHandler for EditorHandler {
                     g.render();
                     drop(g);
                     release_capture();
-                    invalidate(hwnd);
+                    self.present(hwnd);
                 }
                 Some(0)
             }
@@ -647,7 +659,7 @@ impl WindowHandler for EditorHandler {
                     if g.editing_name && g.session.type_name_char(ch) {
                         g.render();
                         drop(g);
-                        invalidate(hwnd);
+                        self.present(hwnd);
                     }
                 }
                 Some(0)
@@ -667,14 +679,14 @@ impl WindowHandler for EditorHandler {
                             g.editing_name = false;
                             g.render();
                             drop(g);
-                            invalidate(hwnd);
+                            self.present(hwnd);
                         }
                         vk::BACK => {
                             let mut g = self.inner.borrow_mut();
                             if g.session.name_backspace() {
                                 g.render();
                                 drop(g);
-                                invalidate(hwnd);
+                                self.present(hwnd);
                             }
                         }
                         vk::KEY_S if ctrl => {
@@ -715,7 +727,7 @@ impl WindowHandler for EditorHandler {
                         g.session.nudge(-step);
                         g.render();
                         drop(g);
-                        invalidate(hwnd);
+                        self.present(hwnd);
                         return Some(0);
                     }
                     vk::RIGHT | vk::DOWN => {
@@ -723,7 +735,7 @@ impl WindowHandler for EditorHandler {
                         g.session.nudge(step);
                         g.render();
                         drop(g);
-                        invalidate(hwnd);
+                        self.present(hwnd);
                         return Some(0);
                     }
                     _ => {}
@@ -768,7 +780,9 @@ pub fn open_for_monitor(app: &Rc<RefCell<AppState>>, monitor: MonitorInfo) {
         class_name: "NewborgWinUtils.LayoutEditor",
         title: "Newborg Layout Editor",
         style: (WS_POPUP | WS_VISIBLE).0,
-        ex_style: 0x0000_0008, // WS_EX_TOPMOST
+        // WS_EX_LAYERED | WS_EX_TOPMOST: per-pixel alpha via UpdateLayeredWindow (translucent
+        // zones like the Mac). The backdrop is never fully transparent, so every pixel is clickable.
+        ex_style: 0x0008_0000 | 0x0000_0008,
         x: monitor.bounds.x,
         y: monitor.bounds.y,
         width: monitor.bounds.width,
@@ -779,12 +793,13 @@ pub fn open_for_monitor(app: &Rc<RefCell<AppState>>, monitor: MonitorInfo) {
         icon: None,
     };
 
-    match create_window(&spec, handler) {
+    match create_window(&spec, Rc::clone(&handler) as Rc<dyn WindowHandler>) {
         Ok(hwnd) => {
+            // First frame before showing: a layered window has no content until then.
+            handler.present(hwnd);
             show(hwnd, SW_SHOW.0);
             let _ = winpos::activate(hwnd);
             set_focus(hwnd);
-            window::invalidate(hwnd);
         }
         Err(e) => {
             log::error!("failed to open layout editor: {e}");
