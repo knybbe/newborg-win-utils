@@ -1,7 +1,12 @@
 # Newborg Win Utils
 
-A crash-resistant, native Rust desktop utility for Windows 10/11 (Windows port of
-[Newborg Mac Utils](https://github.com/knybbe/newborg-mac-utils)).
+A crash-resistant, native Rust tray utility for Windows 10/11 (x64 and ARM64) that snaps windows into
+custom pixel-exact zones, takes clean window and region screenshots and switches Zenbook Duo display
+arrangements. It is the Windows counterpart of
+[Newborg Mac Utils](https://github.com/knybbe/newborg-mac-utils). No telemetry, no account.
+
+Download and release notes: <https://knybbe.github.io/newborg-labs/microsoft/> ·
+Licence: [MIT](LICENSE) · [Code signing policy](#code-signing-policy)
 
 ## Features
 
@@ -43,6 +48,20 @@ A crash-resistant, native Rust desktop utility for Windows 10/11 (Windows port o
 | `Ctrl+Alt+Shift+W` | Capture foreground window |
 | `Ctrl+Alt+Shift+R` | Capture screen region |
 | `Ctrl+Alt+Shift+E` | Open Layout editor on current display |
+
+## Install
+
+1. Download `NewborgWinUtils_<version>_x64_arm64.msixbundle` and its `.sha256` file from the
+   [Microsoft Labs page](https://knybbe.github.io/newborg-labs/microsoft/) or from this repository's
+   [Releases](https://github.com/knybbe/newborg-win-utils/releases), and check the hash with
+   `Get-FileHash`.
+2. Releases signed with the SignPath Foundation certificate install with a double-click. Preview
+   builds signed with the self-signed test certificate need that public `.cer` imported once into
+   *Trusted People* first (steps on the Labs page).
+3. The app needs the Windows App Runtime 2.x framework package; Windows tells you if it is missing.
+
+Uninstall from *Settings → Apps → Installed apps*. Settings and logs under
+`%LOCALAPPDATA%\NewborgWinUtils` are left behind and can be deleted by hand.
 
 ## Build
 
@@ -90,6 +109,17 @@ substitutes placeholders in [`packaging/Package.appxmanifest`](packaging/Package
   -PublisherDisplayName "Your Publisher Display Name"
 ```
 
+### Release workflow and signing
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) builds the x64 and ARM64 binaries and
+the MSIX bundle on GitHub-hosted Windows runners. It runs only on a version tag push (`0.1.16.0`)
+or by hand (*Actions → Release build → Run workflow*); there are no scheduled or pull-request
+triggers. The bundle is uploaded as an unsigned workflow artifact. When the SignPath repository
+settings exist (see [docs/SIGNPATH.md](docs/SIGNPATH.md)), the workflow also submits it to SignPath
+for signing; without them that step is skipped. The MSIX publisher is a build parameter
+(`-Publisher`, or the `SIGNPATH_PUBLISHER` repository variable in CI), so local test-signed builds
+keep working unchanged.
+
 ## Automated Self-Tests
 
 ```powershell
@@ -123,11 +153,29 @@ Any value of `NEWBORG_CAPS2CTRL_TEST_KEY` that does not start with `HKCU\` is ig
 - [docs/STORE-CERTIFICATION.md](docs/STORE-CERTIFICATION.md) — WACK checklist, x64/ARM64 test plan, and Partner Center certification notes
 - [docs/update-feed.md](docs/update-feed.md) — manual update feed schema and validation rules
 - [PRIVACY.md](PRIVACY.md) — privacy policy
-- [NOTICE.md](NOTICE.md) — third-party notices and attributions
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — third-party licences and attributions
+- [docs/SIGNPATH.md](docs/SIGNPATH.md) — how release signing with SignPath is wired up
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by
+[SignPath Foundation](https://signpath.org) (applies once the project's SignPath Foundation
+application is approved; until then releases carry the self-signed test certificate described on
+the Labs page).
+
+- **Committers, reviewers and approvers:** [Kim Nyberg](https://github.com/knybbe) (sole maintainer).
+  Every signing request is approved manually by the approver.
+- **What is signed:** only MSIX bundles built by the release workflow from this repository's source
+  on GitHub-hosted runners. Nothing else is signed with this certificate.
+- **Privacy:** this program will not transfer any information to other networked systems unless
+  specifically requested by the user or the person installing or operating it. The only network
+  request is *Check for Updates*, which you press yourself; see [PRIVACY.md](PRIVACY.md).
+
+Full policy: <https://knybbe.github.io/newborg-labs/microsoft/code-signing-policy/>
 
 ## License
 
-MIT License — see [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE). Third-party licences: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## ARM64 builds without Visual Studio ARM64 tools
 

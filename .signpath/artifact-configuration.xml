@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration for Newborg Win Utils (the project's initial/default configuration).
+     The GitHub workflow uploads one MSIX bundle; GitHub wraps it in a ZIP archive. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <msix-file path="NewborgWinUtils_*_x64_arm64.msixbundle">
+      <authenticode-sign hash-algorithm="sha256" />
+    </msix-file>
+  </zip-file>
+</artifact-configuration>

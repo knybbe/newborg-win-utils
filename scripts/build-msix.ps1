@@ -12,6 +12,8 @@
 param(
     [string]$Version = "0.1.16.0",
     [string]$IdentityName = "KimNyberg.NewborgWinUtils",
+    # Must equal the signing certificate's subject exactly (Windows refuses a package whose Publisher
+    # differs). Local test signing keeps the default; CI passes the SignPath certificate subject.
     [string]$Publisher = "CN=Newborg Dev",
     [string]$PublisherDisplayName = "Kim Nyberg",
     [string]$Arm64BinDir = "",
@@ -70,12 +72,16 @@ function Stage-And-Pack([string]$Arch, [string]$BinDir) {
     Copy-Item $settingsExe (Join-Path $stage "newborg-settings.exe")
     Copy-Item -Recurse $AssetsSrc (Join-Path $stage "Assets")
 
-    $manifest = (Get-Content -Raw -Encoding UTF8 $TemplatePath) `
-        -replace '\{ARCH\}', $Arch `
-        -replace '\{VERSION\}', $Version `
-        -replace '\{IDENTITY_NAME\}', $IdentityName `
-        -replace '\{PUBLISHER\}', $Publisher `
-        -replace '\{PUBLISHER_DISPLAY_NAME\}', $PublisherDisplayName
+    # Values go into XML attributes: escape them (a SignPath/CA certificate subject such as
+    # CN="SignPath Foundation", O=... contains double quotes). Plain .Replace() avoids regex
+    # replacement-string surprises with '$' in values.
+    $esc = { param([string]$v) [System.Security.SecurityElement]::Escape($v) }
+    $manifest = Get-Content -Raw -Encoding UTF8 $TemplatePath
+    $manifest = $manifest.Replace('{ARCH}', (& $esc $Arch))
+    $manifest = $manifest.Replace('{VERSION}', (& $esc $Version))
+    $manifest = $manifest.Replace('{IDENTITY_NAME}', (& $esc $IdentityName))
+    $manifest = $manifest.Replace('{PUBLISHER}', (& $esc $Publisher))
+    $manifest = $manifest.Replace('{PUBLISHER_DISPLAY_NAME}', (& $esc $PublisherDisplayName))
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText((Join-Path $stage "AppxManifest.xml"), $manifest, $utf8NoBom)
 

@@ -1,0 +1,7 @@
+# SignPath pipeline policy for signing policy "release-signing" (project newborg-win-utils).
+# Enforces that releases are signed only from GitHub-hosted runners and from fresh (non re-run) builds.
+github-build-policies:
+  version: '1.0'
+  disallow_reruns: true
+  runners:
+    require_github_hosted: true

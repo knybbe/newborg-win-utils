@@ -1,7 +1,7 @@
 //! Screenshot math. `AspectRatio`, `WindowSizePreset`, `DimensionPreservation` and
 //! `calculate_adjusted_frame` are adapted from MacScreenshot
 //! (<https://github.com/knybbe/MacScreenshot>, commit cf35b00, MIT, © 2026 knybbe — see
-//! NOTICE.md) via Newborg Mac Utils. Region-selection math and the PNG header check are new.
+//! THIRD_PARTY_NOTICES.md) via Newborg Mac Utils. Region-selection math and the PNG header check are new.
 
 use crate::geometry::{PixelPoint, PixelRect};
 use serde::{Deserialize, Serialize};

@@ -1,0 +1,141 @@
+name: Release build
+
+# Builds the x64 + ARM64 MSIX bundle on GitHub-hosted Windows runners and, when SignPath is
+# configured, submits it for signing. Runs only on a version tag push or by hand: no schedule,
+# no pull_request trigger, no performance / load / end-to-end tests.
+
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "MSIX version x.y.z.w (empty = Cargo workspace version + .0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build MSIX bundle (x64 + ARM64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $cargo = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag') { $v = $env:GITHUB_REF_NAME }
+          elseif ($env:INPUT_VERSION) { $v = $env:INPUT_VERSION }
+          else { $v = "$cargo.0" }
+          if ($v -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw "Bad version '$v'" }
+          if ($v -ne "$cargo.0") { Write-Warning "Version $v differs from Cargo workspace version $cargo" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Rust toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc
+          rustup default stable
+          rustc --version
+
+      - name: Build x64
+        shell: pwsh
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc --bin newborg-win-utils --bin newborg-settings
+
+      - name: Build ARM64
+        shell: pwsh
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc --bin newborg-win-utils --bin newborg-settings
+
+      - name: Package MSIX bundle
+        shell: pwsh
+        env:
+          # Exact subject of the SignPath certificate, set after SignPath approves the project.
+          # Empty = default test publisher (an unsigned bundle that only local test signing can use).
+          MSIX_PUBLISHER: ${{ vars.SIGNPATH_PUBLISHER }}
+          MSIX_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $params = @{
+            Version     = $env:MSIX_VERSION
+            X64BinDir   = 'target\x86_64-pc-windows-msvc\release'
+            Arm64BinDir = 'target\aarch64-pc-windows-msvc\release'
+          }
+          if ($env:MSIX_PUBLISHER) { $params.Publisher = $env:MSIX_PUBLISHER }
+          & .\scripts\build-msix.ps1 @params
+          $bundle = Get-ChildItem artifacts -Filter *.msixbundle | Select-Object -First 1
+          if (-not $bundle) { throw "No msixbundle produced" }
+          $hash = (Get-FileHash $bundle.FullName -Algorithm SHA256).Hash.ToLower()
+          "Unsigned $($bundle.Name): SHA-256 $hash" >> $env:GITHUB_STEP_SUMMARY
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item $bundle.FullName dist\
+
+      - name: Upload unsigned bundle
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: newborg-win-utils-unsigned
+          path: dist/*.msixbundle
+          if-no-files-found: error
+          retention-days: 30
+
+  sign:
+    name: Sign with SignPath
+    needs: build
+    runs-on: ubuntu-latest   # SignPath Foundation requires GitHub-hosted runners for every job
+    timeout-minutes: 30
+    steps:
+      # No-op until SignPath approves the project and the repository settings below exist.
+      - name: Check SignPath configuration
+        id: gate
+        env:
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        run: |
+          if [ -n "$SIGNPATH_ORGANIZATION_ID" ] && [ -n "$SIGNPATH_API_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "SignPath is not configured (variable SIGNPATH_ORGANIZATION_ID or secret SIGNPATH_API_TOKEN missing); signing skipped. The unsigned bundle is a workflow artifact." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Submit signing request
+        if: steps.gate.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'newborg-win-utils' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed
+
+      - name: Upload signed bundle
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: newborg-win-utils-signed
+          path: signed/**/*.msixbundle
+          if-no-files-found: error
+          retention-days: 90
